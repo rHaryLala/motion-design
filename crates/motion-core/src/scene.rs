@@ -5,7 +5,7 @@ use crate::globe;
 use crate::model::*;
 use crate::presets::*;
 use crate::text::{LAYOUTS, Layout};
-use crate::video::Video;
+use crate::video::{Shot, Video};
 use std::sync::{Arc, LazyLock};
 use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Transform};
 
@@ -188,7 +188,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                 Some(take) => p.videos.get(&i.asset).map(|v| {
                     let s = l.scale.at(t);
                     let (x, y) = (area.w() * s.x * fx.sx / v.width as f32, area.h() * s.y * fx.sy / v.height as f32);
-                    moment(v, take.source(t, v.duration), view.k * view.zoom * x.abs().max(y.abs()), view.pictures)
+                    moment(v, take.shot(t, v.duration), view.k * view.zoom * x.abs().max(y.abs()), view.pictures)
                 }),
             };
             if let Some(asset) = asset {
@@ -203,7 +203,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
 }
 
 /// Image d'une vidéo, ou un motif gris quand son fichier manque.
-fn moment(v: &Video, t: f64, scale: f32, pictures: Pictures) -> Arc<Asset> {
+fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures) -> Arc<Asset> {
     static GRAY: LazyLock<Arc<Asset>> = LazyLock::new(|| {
         let mut pm = tiny_skia::Pixmap::new(320, 180).unwrap();
         for (i, c) in pm.data_mut().chunks_exact_mut(4).enumerate() {
@@ -213,8 +213,8 @@ fn moment(v: &Video, t: f64, scale: f32, pictures: Pictures) -> Arc<Asset> {
         Arc::new(Asset::plain(pm))
     });
     let found = match pictures {
-        Pictures::Exact => v.picture(t, scale),
-        Pictures::Light => v.sketch(t, scale),
+        Pictures::Exact => v.picture(shot, scale),
+        Pictures::Light => v.sketch(shot, scale),
         Pictures::Skip => None,
     };
     found.unwrap_or_else(|| GRAY.clone())

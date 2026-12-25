@@ -5,7 +5,7 @@ use motion_core::audio::Mix;
 use motion_core::export::{self, Settings};
 use motion_core::render::{Options, render};
 use motion_core::{
-    Asset, Color, Fill, ImageProps, Kind, Layer, Project, Scene, Take, Transition, TransitionKind, Video, vec2,
+    Asset, Color, Fill, ImageProps, Kind, Layer, Project, Scene, Shot, Take, Transition, TransitionKind, Video, vec2,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -229,6 +229,75 @@ fn a_replaced_file_gets_a_new_copy_and_a_full_disk_is_no_drama() {
     c.prepare(&path.join("impossible"));
     wait(&c);
     assert_eq!(number(&c.sketch(0.52, 1.0).unwrap()), (10, true));
+}
+
+/// Les huit cases du numéro, de 0 à 1.
+fn cells(a: &Asset) -> [f32; 8] {
+    let (w, h) = (a.image.width(), a.image.height());
+    std::array::from_fn(|i| {
+        let green = a.image.pixel((2 * i as u32 + 1) * w / 16, h * 3 / 4).unwrap().green();
+        ((green as f32 - 16.0) / 219.0).clamp(0.0, 1.0)
+    })
+}
+
+/// Part de l'image impaire dans un mélange : la dernière case change à chaque image.
+fn odd(a: &Asset) -> f32 {
+    cells(a)[7]
+}
+
+#[test]
+fn a_slow_motion_short_of_pictures_melts_them_together() {
+    let slow = |t: f64, speed: f64| Shot { t, soft: Some(speed) };
+    let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.07, "{what} : {a} au lieu de {b}");
+    for name in GOOD {
+        let v = open(name);
+        for i in [0, 1, 14, 15, 31, 57] {
+            for x in [0.0, 0.25, 0.5, 0.75] {
+                let a = v.picture(slow((i as f64 + x) / 30.0, 0.5), 1.0).unwrap();
+                let want = if i % 2 == 0 { x } else { 1.0 - x };
+                near(odd(&a), want as f32, &format!("{name}, image {i} + {x}"));
+            }
+            // Sans adoucir, ou assez fluide : une seule image, entière.
+            let t = (i as f64 + 0.5) / 30.0;
+            for a in [v.picture(t, 1.0), v.picture(slow(t, 0.8), 1.0)] {
+                assert_eq!(number(&a.unwrap()).0, i as u32, "{name}");
+            }
+        }
+        // Rien après la dernière image.
+        assert_eq!(number(&v.picture(slow(1.99, 0.5), 1.0).unwrap()).0, 59, "{name}");
+        assert_eq!(v.fault(), None);
+    }
+
+    // Filmée à 120 images par seconde, elle reste nette à un quart de sa vitesse.
+    let v = Arc::new(open("rapide.mp4"));
+    assert!((v.rate() - 120.0).abs() < 1.0, "{}", v.rate());
+    for i in [3, 40, 101] {
+        let t = (i as f64 + 0.5) / 120.0;
+        assert_eq!(number(&v.picture(slow(t, 0.25), 1.0).unwrap()).0, i);
+        near(odd(&v.picture(slow(t, 0.1), 1.0).unwrap()), 0.5, "à un dixième");
+    }
+    // La copie légère a moins d'images : elle les fond, pour montrer un mouvement aussi régulier.
+    v.prepare(&temp("copie-rapide"));
+    wait(&v);
+    let (mut last, mut mixed) = ([0.0; 8], 0);
+    for i in 0..200 {
+        let a = v.sketch(slow(0.1 + i as f64 * 0.001, 0.25), 1.0).unwrap();
+        let now = cells(&a);
+        mixed += now.iter().any(|c| (0.1..0.9).contains(c)) as u32;
+        let step = now.iter().zip(last).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(i == 0 || step < 0.12, "{i} : {last:?} puis {now:?}");
+        last = now;
+    }
+    assert!(mixed > 150, "{mixed}");
+
+    // Écran immobile pendant une seconde : l'image reste nette, le fondu attend le dernier moment.
+    let v = open("pause.mp4");
+    assert!((v.rate() - 30.0).abs() < 0.5, "{}", v.rate());
+    for t in [0.48, 0.9, 1.4] {
+        assert_eq!(number(&v.picture(slow(t, 0.5), 1.0).unwrap()).0, 14, "{t}");
+    }
+    near(odd(&v.picture(slow(1.5 - 0.5 / 30.0, 0.5), 1.0).unwrap()), 0.5, "fin de pause");
+    assert_eq!(number(&v.picture(slow(1.5, 0.5), 1.0).unwrap()).0, 15);
 }
 
 // ---------------------------------------------------------------- dans un projet
@@ -467,6 +536,35 @@ fn the_export_shows_every_original_picture_once_and_in_order() {
         let start = (0..400).map(|i| i as f64 * 0.005).find(|t| a.peak(*t, *t) > 0.3).unwrap();
         assert!((start - 1.0).abs() < 0.025, "{name} : {start}");
     }
+}
+
+#[test]
+fn a_slow_or_fast_export_reads_the_video_once() {
+    let take = Take { smooth: false, ..Take::default() };
+    let mut p = project(&file("images-b.mp4"), 4.0);
+    p.scenes[0].layers.push(clip(2, 50, 0.0, 4.0, Take { speed: 0.5, ..take }));
+    let (_, all) = exported(&p, "export-lent");
+    assert_eq!(all, (0..120).map(|i| i / 2).collect::<Vec<u32>>());
+    assert_eq!(p.videos[&50].jumps(), 1);
+    // Fondues, une image sur deux est un mélange, et on ne lit toujours la vidéo qu'une fois.
+    let mut p = project(&file("images-b.mp4"), 4.0);
+    p.scenes[0].layers.push(clip(2, 50, 0.0, 4.0, Take { speed: 0.5, ..Take::default() }));
+    let (film, _) = exported(&p, "export-adouci");
+    for i in 0..118 {
+        let want = [0.0, 0.5, 1.0, 0.5][i % 4];
+        let got = odd(&film.picture(i as f64 / 30.0, 1.0).unwrap());
+        assert!((got - want).abs() < 0.08, "image {i} : {got}");
+    }
+    assert_eq!(p.videos[&50].jumps(), 1);
+
+    p.scenes[0].duration = 1.0;
+    p.scenes[0].layers = vec![clip(2, 50, 0.0, 1.0, Take { speed: 2.0, ..take })];
+    let (film, all) = exported(&p, "export-rapide");
+    assert_eq!(all, (0..30).map(|i| i * 2).collect::<Vec<u32>>());
+    // Le claquement à 1 s s'entend à 0,5 s.
+    let a = film.sound().unwrap();
+    let start = (0..200).map(|i| i as f64 * 0.005).find(|t| a.peak(*t, *t) > 0.3).unwrap();
+    assert!((start - 0.5).abs() < 0.035, "{start}");
 }
 
 #[test]

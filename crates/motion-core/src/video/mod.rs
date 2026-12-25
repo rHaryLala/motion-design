@@ -53,6 +53,20 @@ struct Opened {
     pacing: AtomicBool,
 }
 
+/// Instant à montrer dans une vidéo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    pub t: f64,
+    /// Vitesse d'un ralenti dont les images peuvent se fondre entre elles.
+    pub soft: Option<f64>,
+}
+
+impl From<f64> for Shot {
+    fn from(t: f64) -> Shot {
+        Shot { t, soft: None }
+    }
+}
+
 /// Même fichier, dans le même état.
 impl PartialEq for Video {
     fn eq(&self, o: &Video) -> bool {
@@ -176,21 +190,33 @@ impl Video {
         self.file.as_ref().map(|f| &f.poster)
     }
 
-    /// Image montrée à l'instant `t` du fichier, prise dans l'original.
+    /// Images par seconde, hors arrêts.
+    pub fn rate(&self) -> f64 {
+        self.file.as_ref().map_or(30.0, |f| 1.0 / f.index.usual)
+    }
+
+    /// Image montrée à cet instant du fichier, prise dans l'original.
     /// `scale` : pixels affichés par pixel de vidéo.
-    pub fn picture(&self, t: f64, scale: f32) -> Option<Arc<Asset>> {
+    pub fn picture(&self, shot: impl Into<Shot>, scale: f32) -> Option<Arc<Asset>> {
         let f = self.file.as_ref()?;
         let shrink = (1.0 / scale.max(1e-4)).log2().floor().clamp(0.0, 5.0) as u32;
-        self.exact(f, f.index.at(t), shrink)
+        match f.ranks(shot.into()) {
+            (a, None) => self.exact(f, a, shrink),
+            (a, Some((b, k))) => melt(self.exact(f, a, shrink)?, self.exact(f, b, shrink)?, k),
+        }
     }
 
     /// Même image, prise dans la copie légère si elle est prête ou en préparation.
-    pub fn sketch(&self, t: f64, scale: f32) -> Option<Arc<Asset>> {
-        let f = self.file.as_ref()?;
-        match f.light.get().filter(|l| !l.failed()) {
-            Some(l) => Some(l.picture(f.index.at(t)).unwrap_or_else(|| f.poster.clone())),
-            None => self.picture(t, scale),
-        }
+    pub fn sketch(&self, shot: impl Into<Shot>, scale: f32) -> Option<Arc<Asset>> {
+        let (f, shot) = (self.file.as_ref()?, shot.into());
+        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.picture(shot, scale) };
+        let one = |n: usize| l.picture(n);
+        let two = shot.soft.and_then(|speed| {
+            let (a, b) = l.around(f.index.begun(shot.t))?;
+            let k = f.index.share(a, b, shot.t, speed, f.index.usual.max(1.0 / light::FPS));
+            (k > FAINT).then(|| if k < 1.0 - FAINT { melt(one(a)?, one(b)?, k) } else { one(b) })
+        });
+        two.unwrap_or_else(|| one(f.index.at(shot.t))).or_else(|| Some(f.poster.clone()))
     }
 
     fn exact(&self, f: &Opened, n: usize, shrink: u32) -> Option<Arc<Asset>> {
@@ -221,9 +247,9 @@ impl Video {
 
     /// Annonce un export qui montrera ces instants, depuis `workers` cœurs à la fois.
     /// `layers` : passages de cette vidéo visibles ensemble.
-    pub fn expect(&self, times: impl Iterator<Item = f64>, workers: usize, layers: usize) {
+    pub fn expect(&self, shots: impl Iterator<Item = Shot>, workers: usize, layers: usize) {
         if let Some(f) = &self.file {
-            let set = times.map(|t| f.index.at(t)).collect();
+            let set = shots.map(|s| f.ranks(s)).flat_map(|(a, b)| [a, b.map_or(a, |b| b.0)]).collect();
             let mut pool = lock(&f.pool);
             pool.pass = Some((set, workers * 3 * layers.max(1)));
             pool.fault = None;
@@ -345,6 +371,37 @@ fn why(e: &str) -> String {
     } else {
         "ses images sont abîmées".into()
     }
+}
+
+/// Part en dessous de laquelle un mélange ne se voit pas.
+const FAINT: f32 = 0.04;
+
+impl Opened {
+    /// Rang de l'image à montrer, et de la suivante avec sa part quand elles se fondent.
+    fn ranks(&self, shot: Shot) -> (usize, Option<(usize, f32)>) {
+        let (index, alone) = (&self.index, self.index.at(shot.t));
+        let Some(speed) = shot.soft else { return (alone, None) };
+        let a = index.begun(shot.t);
+        if a + 1 >= index.len() {
+            return (alone, None);
+        }
+        let k = index.share(a, a + 1, shot.t, speed, index.usual);
+        match k {
+            _ if k < FAINT => (alone, None),
+            _ if k > 1.0 - FAINT => (a + 1, None),
+            _ => (a, Some((a + 1, k))),
+        }
+    }
+}
+
+/// Mélange deux images de même taille ; `k` est la part de la seconde.
+fn melt(a: Arc<Asset>, b: Arc<Asset>, k: f32) -> Option<Arc<Asset>> {
+    let mut pm = a.image.clone();
+    let k = (k * 256.0).round() as u16;
+    for (d, s) in pm.data_mut().iter_mut().zip(b.image.data()) {
+        *d = ((*d as u16 * (256 - k) + *s as u16 * k + 128) >> 8) as u8;
+    }
+    Some(Arc::new(Asset::plain(pm)))
 }
 
 impl Pool {

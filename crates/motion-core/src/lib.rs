@@ -21,4 +21,4 @@ pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
 pub use model::*;
 pub use rhythm::Beat;
-pub use video::Video;
+pub use video::{Shot, Video};

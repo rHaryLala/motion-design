@@ -3,7 +3,7 @@
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::presets::{LoopMotion, Motion};
-use crate::video::Video;
+use crate::video::{Shot, Video};
 use base64::Engine;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -404,6 +404,11 @@ impl Take {
     pub fn source(&self, x: f64, total: f64) -> f64 {
         let (x, span) = (self.skip + x * self.speed, total - self.from);
         if self.looped && span > 0.05 { self.from + x.rem_euclid(span) } else { (self.from + x).min(total) }
+    }
+
+    /// Image à montrer `x` secondes après le début du calque.
+    pub fn shot(&self, x: f64, total: f64) -> Shot {
+        Shot { t: self.source(x, total), soft: (self.smooth && self.speed < 1.0).then_some(self.speed) }
     }
 
     /// Durée à l'écran de ce qui reste à montrer, sans boucle ni image fixe.

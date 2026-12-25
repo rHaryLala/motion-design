@@ -7,6 +7,7 @@ mod mp4;
 use crate::audio::{Mix, RATE, to_i16, wav};
 use crate::model::{ImageProps, Kind, Project};
 use crate::render::{Options, Quality, render};
+use crate::video::Shot;
 use openh264::OpenH264API;
 use openh264::encoder::{
     BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, QpRange,
@@ -198,7 +199,7 @@ struct Pass<'a>(&'a Project);
 
 impl Pass<'_> {
     fn new(p: &Project, fps: u32, n: u32, workers: u32) -> Pass<'_> {
-        let mut uses: BTreeMap<u64, (Vec<f64>, usize)> = p.videos.keys().map(|id| (*id, (Vec::new(), 0))).collect();
+        let mut uses: BTreeMap<u64, (Vec<Shot>, usize)> = p.videos.keys().map(|id| (*id, (Vec::new(), 0))).collect();
         for i in 0..n {
             let Some((k, lt)) = p.locate(i as f64 / fps as f64) else { break };
             let s = &p.scenes[k];
@@ -209,7 +210,7 @@ impl Pass<'_> {
                 for l in s.layers.iter().filter(|l| l.active_at(lt)) {
                     let Kind::Image(ImageProps { asset, video: Some(take), .. }) = &l.kind else { continue };
                     let (Some(v), Some(u)) = (p.videos.get(asset), uses.get_mut(asset)) else { continue };
-                    u.0.push(take.source(lt - l.start, v.duration));
+                    u.0.push(take.shot(lt - l.start, v.duration));
                     let c = now.entry(*asset).or_default();
                     *c += 1;
                     u.1 = u.1.max(*c);

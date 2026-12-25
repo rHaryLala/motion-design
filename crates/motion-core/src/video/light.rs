@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 const SIDE: usize = 1600;
 const LONG_SIDE: usize = 1000;
 /// Cadence au-delà de laquelle on saute des images.
-const FPS: f64 = 30.0;
+pub const FPS: f64 = 30.0;
 const QUALITY: u8 = 72;
 /// Place maximale de toutes les copies.
 const ROOM: u64 = 3 << 30;
@@ -121,6 +121,18 @@ impl Light {
     pub fn progress(&self) -> Option<f32> {
         let n = self.upto.load(Relaxed);
         (n < self.total && !self.failed()).then(|| n as f32 / self.total as f32)
+    }
+
+    /// Les deux images de la copie qui entourent celle de rang `n`.
+    pub fn around(self: &Arc<Self>, n: usize) -> Option<(usize, usize)> {
+        let spots = self.spots.read().unwrap_or_else(|e| e.into_inner());
+        let i = spots.partition_point(|s| s.rank as usize <= n);
+        if i > 0 && i == spots.len() && !self.has(self.total - 1) {
+            // La suivante arrive : l'aperçu sera refait avec elle.
+            let next = self.upto.load(Relaxed).max(n + 1).min(self.total - 1);
+            WANTED.with(|w| w.borrow_mut().push(Want(self.clone(), next)));
+        }
+        Some((spots.get(i.checked_sub(1)?)?.rank as usize, spots.get(i)?.rank as usize))
     }
 
     /// Image de rang `n`, ou la plus proche déjà prête.

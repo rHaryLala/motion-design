@@ -70,10 +70,15 @@ pub struct Index {
     pub first: usize,
     /// Durée moyenne d'une image.
     pub step: f64,
+    /// Durée habituelle d'une image, sans compter les arrêts d'un enregistrement d'écran.
+    pub usual: f64,
     pub duration: f64,
     /// Nombre d'images que le décodeur doit garder avant d'être sûr de l'ordre d'affichage.
     pub depth: usize,
 }
+
+/// Images par seconde à partir desquelles un mouvement paraît fluide : 24, aux arrondis près.
+const FLUID: f64 = 23.8;
 
 /// Au-delà, le son et la copie légère prendraient trop de place.
 pub const MAX_MINUTES: f64 = 20.0;
@@ -129,11 +134,14 @@ impl Index {
             .map(|i| (i.saturating_sub(16)..i).filter(|j| rank[*j] > rank[i]).count())
             .max()
             .unwrap_or(0);
+        let mut gaps: Vec<f64> = (first + 1..n).map(|r| pts(r) - pts(r - 1)).filter(|d| *d > 1e-4).collect();
+        let half = gaps.len() / 2;
+        let usual = if gaps.is_empty() { step } else { *gaps.select_nth_unstable_by(half, f64::total_cmp).1 };
         for s in &mut t.samples {
             s.pts -= origin;
         }
         t.sound_shift -= origin;
-        Ok(Index { track: t, order, rank, first, step, duration, depth })
+        Ok(Index { track: t, order, rank, first, step, usual, duration, depth })
     }
 
     pub fn len(&self) -> usize {
@@ -150,6 +158,23 @@ impl Index {
         let t = t + (self.step * 0.25).min(0.008);
         let r = self.order.partition_point(|i| self.track.samples[*i as usize].pts <= t);
         r.saturating_sub(1).max(self.first)
+    }
+
+    /// Dernière image commencée à l'instant `t`, sans arrondi.
+    pub fn begun(&self, t: f64) -> usize {
+        let r = self.order.partition_point(|i| self.track.samples[*i as usize].pts <= t + 1e-5);
+        r.saturating_sub(1).max(self.first)
+    }
+
+    /// Part de l'image `b` dans son mélange avec `a`, qui la précède, à l'instant `t` d'une vidéo
+    /// ralentie à `speed`. `usual` : durée habituelle d'une image.
+    pub fn share(&self, a: usize, b: usize, t: f64, speed: f64, usual: f64) -> f32 {
+        let (from, to) = (self.pts(a), self.pts(b));
+        // Une image restée longtemps à l'écran ne se fond qu'à la fin de son arrêt.
+        let gap = to - from;
+        let span = gap.min(usual * 1.1);
+        // Dans un MKV, les durées sont arrondies au millième : on juge sur la plus courte.
+        if span < 1e-4 || speed / gap.min(usual) >= FLUID { 0.0 } else { (1.0 - (to - t) / span).clamp(0.0, 1.0) as f32 }
     }
 
     /// Image complète d'où partir pour décoder l'image de rang `r`.
