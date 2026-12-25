@@ -3,6 +3,7 @@ pub mod film;
 pub mod home;
 pub mod inspector;
 pub mod library;
+pub mod reel;
 pub mod retouch;
 pub mod sounds;
 pub mod stage;

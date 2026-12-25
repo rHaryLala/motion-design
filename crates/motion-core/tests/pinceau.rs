@@ -1,7 +1,7 @@
 //! Le pinceau sur une vidéo, du projet à l'export. `suivi.mp4` montre un carré qui traverse le décor à
 //! 60 images par seconde, puis un tout autre plan à partir de l'image 60 (voir `tools/videos.py`).
 
-use motion_core::cut::{Cut, CutMode, Touch, When};
+use motion_core::cut::{Cut, CutMode, Paint, Touch, When};
 use motion_core::export::{self, Format, Progress, Settings};
 use motion_core::model::*;
 use motion_core::video::{For, Video};
@@ -204,4 +204,27 @@ fn strokes_and_their_ends_are_saved() {
     let t: Touch = serde_json::from_str(r#"{"keep":true,"size":0.1,"points":[{"x":0.5,"y":0.5}]}"#).unwrap();
     assert_eq!(t.when, None);
     assert!(!serde_json::to_string(&t).unwrap().contains("when"));
+}
+
+#[test]
+fn the_brush_window_gets_the_picture_and_its_strokes_apart() {
+    let v = open("suivi.mp4");
+    let c = cut(vec![touch(false, 20, 40.0)]);
+    v.find_trail(For::Preview, &[(0.0, 1.0)], None, None);
+    let times = v.instants();
+    // Une image sur deux à 60 images par seconde.
+    assert_eq!((times.len(), (times[1] * 60.0).round()), (45, 2.0));
+    let (photo, bare, ready) = v.bench(40.0 / 60.0, 1800, true, &c).unwrap();
+    assert!(ready && photo.width() == 240 && photo == bare);
+    finish(&v);
+    let mut paint = Paint::new(240, 136);
+    assert!(v.lay(&mut paint, &c.touches, 40.0 / 60.0));
+    let mut out = bare.clone();
+    paint.over(&mut out, &photo);
+    assert_eq!(out, v.picture_cut(40.0 / 60.0, 1.0, &c).unwrap().image);
+    let (x, y) = square(40);
+    let mark = paint.tint(Color::hex(0xFF0000), 0.5);
+    assert_eq!((alpha(&mark, x, y), alpha(&mark, 0.02, 0.05)), (128, 0));
+    // Plus loin que ce qui est calculé, on le sait.
+    assert!(!v.lay(&mut paint, &[touch(true, 80, 9.0)], 1.0));
 }

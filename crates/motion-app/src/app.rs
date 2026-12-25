@@ -133,7 +133,7 @@ pub struct App {
     /// Boîte de dialogue rattachée à notre fenêtre : elle reste devant.
     picker: rfd::FileDialog,
     asking: bool,
-    ctx: Context,
+    pub ctx: Context,
     after_save: Option<Next>,
     typed: Option<Instant>,
     autosave: (Instant, Project),
@@ -147,7 +147,7 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// Copies légères des vidéos. Elles se refont toutes seules si on les efface.
-fn light_dir() -> PathBuf {
+pub fn light_dir() -> PathBuf {
     data_dir().unwrap_or_else(std::env::temp_dir).join("apercus")
 }
 
@@ -248,20 +248,28 @@ impl App {
         let p = &self.doc.project;
         let photos = p.subjects();
         photos.iter().for_each(|a| a.seek_mask());
-        let auto = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.cut.mode == CutMode::Auto);
-        let films = p.scenes.iter().flat_map(|s| &s.layers).any(auto);
+        // Une couleur unie ne demande rien d'avance, sauf si des coups de pinceau doivent suivre.
+        let slow = |c: &motion_core::Cut| c.mode == CutMode::Auto || c.mode == CutMode::Key && !c.touches.is_empty();
+        let slow = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && slow(&i.cut));
+        let films = p.scenes.iter().flat_map(|s| &s.layers).any(slow);
         // Pendant un geste, les images à faire changent à chaque instant.
         let down = self.ctx.input(|i| i.pointer.any_down());
-        if !down && (films || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
+        // La fenêtre de retouche demande elle-même tout le passage qu'elle montre.
+        let free = !down && self.retouch.is_none();
+        if free && (films || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
             let fps = preview_fps(p);
             let times = (0..p.frame_count(fps)).map(|i| i as f64 / fps as f64);
-            for (id, ranks) in p.people(times) {
+            for (id, ranks) in p.people(times.clone()) {
                 p.videos[&id].find_people(For::Preview, ranks, None, Some(&light_dir()));
+            }
+            for (id, spans) in p.brushed(times) {
+                p.videos[&id].find_trail(For::Preview, &spans, None, Some(&light_dir()));
             }
             self.cut_for = films.then(|| p.clone());
         }
-        let busy = films && p.videos.values().any(|v| v.people_progress(For::Preview).is_some());
-        if busy && self.play.is_none() {
+        let late = |v: &Arc<Video>| v.people_progress(For::Preview).or(v.trail_progress(For::Preview)).is_some();
+        let busy = films && p.videos.values().any(late);
+        if busy && self.play.is_none() && self.retouch.is_none() {
             // Ce qu'on regarde passe en premier.
             for (id, ranks) in p.people(std::iter::once(self.time)) {
                 ranks.first().into_iter().for_each(|n| p.videos[&id].people_first(*n));
@@ -270,11 +278,12 @@ impl App {
         busy || photos.iter().any(|a| !a.mask_done())
     }
 
-    /// Ouvre la retouche au pinceau d'une photo.
+    /// Ouvre la retouche au pinceau d'une photo ou d'une vidéo.
     pub fn open_retouch(&mut self, id: u64) {
         self.play = None;
         self.doc.commit();
         self.retouch = retouch::State::new(self, id);
+        self.cut_for = None;
         if self.retouch.is_some() {
             self.dialog = Dialog::Retouch;
         }

@@ -486,9 +486,14 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
         ui.add_space(LABEL + 6.0);
         ui.label(weak("← plus serré   plus large →").size(11.0));
     });
-    if photo.is_some() {
+    if photo.is_some() || film.is_some_and(|v| !v.is_lost()) {
         let b = Button::new("Retoucher au pinceau…").min_size(vec2(ui.available_width(), 30.0));
-        if ui.add(b).on_hover_text("Peins ce qu'il faut garder ou effacer").clicked() {
+        let tip = if film.is_some() {
+            "Peins ce qu'il faut garder ou effacer sur une image : ton trait suit dans les autres"
+        } else {
+            "Peins ce qu'il faut garder ou effacer"
+        };
+        if ui.add(b).on_hover_text(tip).clicked() {
             *act = Some(Act::Brush);
         }
     }

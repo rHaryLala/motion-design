@@ -23,7 +23,7 @@ use crate::pace::Paced;
 use crate::ramp::Pace;
 use decode::{Planes, Reader};
 use index::{Index, SoundOnly, Tint};
-use crate::cut::{self, Cut, CutMode, Touch};
+use crate::cut::{self, Cut, CutMode, Paint, Touch};
 use crate::want::{Want, wish};
 use light::Handle;
 use matte::Sight;
@@ -33,6 +33,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use tiny_skia::Pixmap;
 
 pub const EXTENSIONS: [&str; 5] = ["mp4", "mov", "m4v", "mkv", "webm"];
 /// Lecteurs ouverts en même temps sur un fichier : deux passages de la même vidéo peuvent se croiser.
@@ -338,6 +339,39 @@ impl Video {
         }
     }
 
+    /// Image à retoucher : entière, puis découpée sans les coups de pinceau. Faux si la découpe manque encore.
+    /// `side` : plus grand côté utile. `fine` : prise dans l'original plutôt que dans la copie légère.
+    pub fn bench(&self, t: f64, side: u32, fine: bool, cut: &Cut) -> Option<(Pixmap, Pixmap, bool)> {
+        let f = self.file.as_ref()?;
+        let n = f.index.at(t);
+        let scale = |w: u32, h: u32| side as f32 / w.max(h) as f32;
+        let light = f.light.get().filter(|l| !fine && !l.failed()).and_then(|l| l.picture(n));
+        // Pendant sa préparation, la copie donne une image voisine : ce n'est pas celle qu'on veut peindre.
+        let light = light.filter(|(m, _)| *m == n).map(|l| l.1);
+        let a = light.or_else(|| {
+            let shrink = (1.0 / scale(self.width, self.height)).log2().floor().clamp(0.0, 5.0) as u32;
+            self.exact(f, n, shrink)
+        })?;
+        let photo = a.level(scale(a.image.width(), a.image.height())).clone();
+        let mask = if cut.mode == CutMode::Auto { f.mask(n) } else { None };
+        let ready = cut.mode != CutMode::Auto || mask.is_some();
+        let bare = cut::bare(&photo, mask.as_deref(), cut);
+        Some((photo, bare, ready))
+    }
+
+    /// Pose des coups de pinceau sur l'image montrée à cet instant. Faux si l'un d'eux n'a pas encore pu suivre.
+    pub fn lay(&self, paint: &mut Paint, touches: &[Touch], t: f64) -> bool {
+        let mut all = true;
+        for touch in touches {
+            match self.place(touch, t) {
+                Place::Here(g) => paint.touch_moved(touch, &g),
+                Place::Gone => {}
+                Place::Unknown => all = false,
+            }
+        }
+        all
+    }
+
     /// Instants des images où l'on peut peindre : toutes, sauf si la cadence dépasse 30 par seconde.
     pub fn instants(&self) -> Vec<f64> {
         let one = |f: &Opened| f.index.spaced().iter().map(|n| f.index.pts(*n as usize)).collect();
@@ -510,16 +544,10 @@ impl Opened {
         let mask = match cut.mode {
             CutMode::Keep => return a,
             CutMode::Key => None,
-            CutMode::Auto => {
-                let Some(matte) = self.matte.get() else { return a };
-                let Some(m) = matte.mask(n) else {
-                    if matte.error().is_none() {
-                        wish(Want::Matte(Arc::clone(matte), n));
-                    }
-                    return a;
-                };
-                Some(m)
-            }
+            CutMode::Auto => match self.mask(n) {
+                None => return a,
+                m => m,
+            },
         };
         let moved = self.trail.get().map_or_else(Vec::new, |l| {
             let place = |t| match l.place(t, n) {
@@ -535,6 +563,16 @@ impl Opened {
             cut.touches.iter().filter_map(place).collect()
         });
         Arc::new(Asset::plain(cut::apply_moved(a.level(scale), mask.as_deref(), cut, &moved)))
+    }
+
+    /// Masque de l'image de rang `n`, s'il est prêt.
+    fn mask(&self, n: usize) -> Option<Arc<cut::Mask>> {
+        let matte = self.matte.get()?;
+        let m = matte.mask(n);
+        if m.is_none() && matte.error().is_none() {
+            wish(Want::Matte(Arc::clone(matte), n));
+        }
+        m
     }
 
     /// Rang de l'image à montrer, et de la suivante avec sa part quand elles se fondent.

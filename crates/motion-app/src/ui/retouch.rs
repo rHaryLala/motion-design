@@ -1,14 +1,15 @@
-//! Retoucher la découpe d'une photo au pinceau, dans une grande fenêtre.
+//! Retoucher la découpe d'une photo ou d'une vidéo au pinceau, dans une grande fenêtre.
 
-use crate::app::{App, Dialog};
+use super::reel::{self, Ready, Reel};
+use crate::app::{App, Dialog, light_dir};
 use crate::theme::*;
 use eframe::egui::*;
-use motion_core::cut::{self, Paint};
+use motion_core::cut::{self, Paint, When};
 use motion_core::tiny_skia::Pixmap;
 use motion_core::{Touch, vec2 as v2};
 
 /// Plus grand côté de l'image de travail.
-const SIDE: u32 = 1800;
+pub const SIDE: u32 = 1800;
 
 pub struct State {
     layer: u64,
@@ -16,10 +17,12 @@ pub struct State {
     photo: Pixmap,
     bare: Pixmap,
     paint: Paint,
-    touches: Vec<Touch>,
-    past: Vec<Vec<Touch>>,
-    future: Vec<Vec<Touch>>,
-    stroke: Option<Touch>,
+    pub touches: Vec<Touch>,
+    /// Change avec les traits.
+    pub rev: u64,
+    pub past: Vec<Vec<Touch>>,
+    pub future: Vec<Vec<Touch>>,
+    pub stroke: Option<Touch>,
     keep: bool,
     /// Largeur du pinceau, en part du plus grand côté.
     size: f32,
@@ -27,12 +30,23 @@ pub struct State {
     pan: Vec2,
     ghost: Option<TextureHandle>,
     shown: Option<TextureHandle>,
+    /// La photo, ou seulement sa découpe, a changé depuis le dernier affichage.
+    fresh: bool,
     stale: bool,
+    /// Pour une vidéo : ses images et le temps.
+    pub reel: Option<Reel>,
 }
 
 impl State {
-    /// Rien si le calque n'est pas une photo prête à être retouchée.
+    /// Rien si le calque n'est pas une image découpée, prête à être retouchée.
     pub fn new(app: &App, layer: u64) -> Option<State> {
+        if let Some((v, c, passage)) = app.doc.footage(layer) {
+            let t = app.doc.footage_at(layer, app.scene_time())?;
+            let (reel, r) = Reel::new(v, c, passage, t, &light_dir(), &app.ctx).filter(|_| !c.is_none())?;
+            let mut s = State::of(layer, r.photo, r.bare);
+            (s.paint, s.touches, s.reel) = (r.paint, c.touches.clone(), Some(reel));
+            return Some(s);
+        }
         let (a, c) = app.doc.picture(layer)?;
         let mask = match c.mode {
             motion_core::CutMode::Keep => return None,
@@ -44,12 +58,19 @@ impl State {
             k *= 2;
         }
         let photo = a.level(1.0 / k as f32).clone();
-        let mut s = State {
+        let mut s = State::of(layer, photo.clone(), cut::bare(&photo, mask, c));
+        s.set(c.touches.clone());
+        Some(s)
+    }
+
+    pub fn of(layer: u64, photo: Pixmap, bare: Pixmap) -> State {
+        State {
             layer,
-            bare: cut::bare(&photo, mask, c),
             paint: Paint::new(photo.width() as usize, photo.height() as usize),
             photo,
+            bare,
             touches: Vec::new(),
+            rev: 0,
             past: Vec::new(),
             future: Vec::new(),
             stroke: None,
@@ -59,33 +80,55 @@ impl State {
             pan: Vec2::ZERO,
             ghost: None,
             shown: None,
+            fresh: true,
             stale: true,
-        };
-        s.set(c.touches.clone());
-        Some(s)
+            reel: None,
+        }
     }
 
-    fn set(&mut self, touches: Vec<Touch>) {
-        self.paint = Paint::new(self.photo.width() as usize, self.photo.height() as usize);
-        touches.iter().for_each(|t| self.paint.touch(t));
+    pub fn set(&mut self, touches: Vec<Touch>) {
         self.touches = touches;
+        self.rev += 1;
+        self.lay();
+    }
+
+    /// Repose tous les traits sur l'image affichée.
+    fn lay(&mut self) {
+        self.paint = Paint::new(self.photo.width() as usize, self.photo.height() as usize);
+        match &self.reel {
+            None => self.touches.iter().for_each(|t| self.paint.touch(t)),
+            Some(f) => _ = f.video.lay(&mut self.paint, &self.touches, f.time()),
+        }
         self.stale = true;
     }
 
-    fn change(&mut self, touches: Vec<Touch>) {
+    /// Une autre image de la vidéo est prête.
+    pub fn receive(&mut self) {
+        let painting = self.stroke.is_some();
+        let Some(r) = self.reel.as_mut().and_then(|f| f.receive(painting)) else { return };
+        let Ready { photo, bare, paint, rev, .. } = r;
+        (self.photo, self.bare, self.paint) = (photo, bare, paint);
+        (self.fresh, self.stale) = (true, true);
+        if rev != self.rev {
+            // Demandée avant le dernier trait.
+            self.lay();
+        }
+    }
+
+    pub fn change(&mut self, touches: Vec<Touch>) {
         self.past.push(self.touches.clone());
         self.future.clear();
         self.set(touches);
     }
 
-    fn undo(&mut self) {
+    pub fn undo(&mut self) {
         if let Some(t) = self.past.pop() {
             self.future.push(self.touches.clone());
             self.set(t);
         }
     }
 
-    fn redo(&mut self) {
+    pub fn redo(&mut self) {
         if let Some(t) = self.future.pop() {
             self.past.push(self.touches.clone());
             self.set(t);
@@ -93,9 +136,13 @@ impl State {
     }
 
     /// Pose un point du trait en cours. `p` : place dans la photo, de 0 à 1.
-    fn draw(&mut self, keep: bool, p: Vec2) {
+    pub fn draw(&mut self, keep: bool, p: Vec2) {
         let size = self.size;
-        let t = self.stroke.get_or_insert_with(|| Touch { keep, size, points: Vec::new(), when: None });
+        if let Some(f) = self.reel.as_mut().filter(|_| self.stroke.is_none()) {
+            f.stop();
+        }
+        let when = self.reel.as_ref().map(|f| When::new(f.time()));
+        let t = self.stroke.get_or_insert_with(|| Touch { keep, size, points: Vec::new(), when });
         let (w, h) = (self.photo.width() as f32, self.photo.height() as f32);
         let long = w.max(h);
         // Des points trop serrés n'ajoutent rien au trait.
@@ -108,17 +155,18 @@ impl State {
     }
 
     /// Fin du geste : le trait est posé.
-    fn release(&mut self) {
+    pub fn release(&mut self) {
         if let Some(t) = self.stroke.take() {
             self.past.push(self.touches.clone());
             self.future.clear();
             self.paint.touch(&t);
             self.touches.push(t);
+            self.rev += 1;
             self.stale = true;
         }
     }
 
-    fn picture(&self) -> Pixmap {
+    pub fn picture(&self) -> Pixmap {
         let mut out = self.bare.clone();
         match &self.stroke {
             None => self.paint.over(&mut out, &self.photo),
@@ -135,8 +183,12 @@ impl State {
         let image = |p: &Pixmap| {
             ColorImage::from_rgba_premultiplied([p.width() as usize, p.height() as usize], p.data())
         };
-        if self.ghost.is_none() {
-            self.ghost = Some(ctx.load_texture("retouche-photo", image(&self.photo), TextureOptions::LINEAR));
+        if std::mem::take(&mut self.fresh) || self.ghost.is_none() {
+            let img = image(&self.photo);
+            match &mut self.ghost {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => self.ghost = Some(ctx.load_texture("retouche-photo", img, TextureOptions::LINEAR)),
+            }
         }
         if std::mem::take(&mut self.stale) || self.shown.is_none() {
             let img = image(&self.picture());
@@ -154,20 +206,31 @@ pub fn show(app: &mut App, ctx: &Context) {
         app.dialog = Dialog::None;
         return;
     };
-    let count = (s.touches.len(), s.past.len(), s.future.len());
+    let rev = s.rev;
+    s.receive();
+    let film = if s.reel.is_some() { reel::HEIGHT } else { 0.0 };
     let screen = ctx.content_rect().size();
     let done = Modal::new(Id::unique("retouche")).frame(modal().inner_margin(Margin::same(16))).show(ctx, |ui| {
         ui.set_width((screen.x - 90.0).clamp(500.0, 1500.0));
         let done = tools(ui, &mut s);
+        reel::keys(ui.ctx(), &mut s);
+        reel::run(ui.ctx(), &mut s);
         ui.add_space(4.0);
-        let size = vec2(ui.available_width(), (screen.y - 190.0).max(220.0));
+        let size = vec2(ui.available_width(), (screen.y - 190.0 - film).max(200.0));
         canvas(ui, &mut s, size);
+        if s.reel.is_some() {
+            ui.add_space(8.0);
+            reel::show(app, ui, &mut s);
+        }
         ui.add_space(2.0);
-        let tip = "Clic droit : l'inverse  •  Molette : zoomer  •  Maj+molette : taille du pinceau  •  Espace : déplacer la vue";
-        ui.label(weak(tip).size(12.0));
+        ui.horizontal(|ui| {
+            let tip = "Clic droit : l'inverse  •  Molette : zoomer  •  Maj+molette : taille du pinceau  •  Espace tenu : déplacer la vue";
+            ui.label(weak(tip).size(12.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| reel::status(ui, &s));
+        });
         done
     });
-    if count != (s.touches.len(), s.past.len(), s.future.len()) {
+    if rev != s.rev {
         app.doc.set_touches(s.layer, s.touches.clone());
     }
     if done.inner {
@@ -265,6 +328,10 @@ fn canvas(ui: &mut Ui, s: &mut State, size: Vec2) {
     // Ce qui est retiré reste visible, très atténué : on voit où peindre.
     p.image(ghost, img, uv, Color32::from_white_alpha(58));
     p.image(shown, img, uv, Color32::WHITE);
+    let size = (s.photo.width(), s.photo.height());
+    if let Some(glow) = s.reel.as_mut().and_then(|f| f.glow(ui.ctx(), &s.touches, s.rev, size)) {
+        p.image(glow, img, uv, Color32::WHITE);
+    }
     p.rect_stroke(img, 0, Stroke::new(1.0, LINE), StrokeKind::Outside);
 
     if let Some(m) = mouse {
@@ -298,23 +365,8 @@ mod tests {
             d.copy_from_slice(if i % 200 < 100 { &[200, 30, 30, 255] } else { &[20, 40, 220, 255] });
         }
         let c = Cut { mode: CutMode::Key, key: Color::hex(0xC81E1E), ..Cut::default() };
-        State {
-            layer: 1,
-            bare: cut::bare(&photo, None, &c),
-            paint: Paint::new(200, 100),
-            photo,
-            touches: Vec::new(),
-            past: Vec::new(),
-            future: Vec::new(),
-            stroke: None,
-            keep: true,
-            size: 0.1,
-            zoom: 1.0,
-            pan: Vec2::ZERO,
-            ghost: None,
-            shown: None,
-            stale: true,
-        }
+        let bare = cut::bare(&photo, None, &c);
+        State { size: 0.1, ..State::of(1, photo, bare) }
     }
 
     #[test]

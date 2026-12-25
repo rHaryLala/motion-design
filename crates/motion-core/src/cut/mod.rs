@@ -225,6 +225,16 @@ impl Paint {
         }
     }
 
+    /// Montre où sont les coups de pinceau, dans une couleur.
+    pub fn tint(&self, c: Color, alpha: f32) -> Pixmap {
+        let mut out = Pixmap::new(self.w as u32, self.h as u32).unwrap();
+        for (d, (keep, erase)) in out.data_mut().chunks_exact_mut(4).zip(&self.marks) {
+            let a = keep.max(*erase) * alpha;
+            d.copy_from_slice(&[c.r as f32 * a, c.g as f32 * a, c.b as f32 * a, 255.0 * a].map(|v| (v + 0.5) as u8));
+        }
+        out
+    }
+
     /// Retouche la découpe `out` de l'image `img`.
     pub fn over(&self, out: &mut Pixmap, img: &Pixmap) {
         let pixels = out.data_mut().chunks_exact_mut(4).zip(img.data().chunks_exact(4));

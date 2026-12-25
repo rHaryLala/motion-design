@@ -418,6 +418,21 @@ impl Doc {
         }
     }
 
+    /// Vidéo d'un calque, réglage de sa découpe, et passage montré, en secondes dans le fichier.
+    pub fn footage(&self, id: u64) -> Option<(&Arc<Video>, &Cut, (f64, f64))> {
+        let l = self.scene().layer(id)?;
+        let Kind::Image(i) = &l.kind else { return None };
+        let (take, v) = (i.video.as_ref()?, self.project.videos.get(&i.asset)?);
+        Some((v, &i.cut, take.passage(l.end - l.start, v.duration)))
+    }
+
+    /// Instant du fichier que montre un calque vidéo à l'instant `t` de la scène.
+    pub fn footage_at(&self, id: u64, t: f64) -> Option<f64> {
+        let l = self.scene().layer(id)?;
+        let take = l.take()?;
+        Some(take.source((t - l.start).clamp(0.0, l.end - l.start), self.footage(id)?.0.duration))
+    }
+
     pub fn set_touches(&mut self, id: u64, touches: Vec<Touch>) {
         if let Some(Kind::Image(i)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
             i.cut.touches = touches;
