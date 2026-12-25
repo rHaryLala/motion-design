@@ -5,7 +5,7 @@ mod aac;
 mod mp4;
 
 use crate::audio::{Mix, RATE, to_i16, wav};
-use crate::model::Project;
+use crate::model::{ImageProps, Kind, Project};
 use crate::render::{Options, Quality, render};
 use openh264::OpenH264API;
 use openh264::encoder::{
@@ -13,6 +13,7 @@ use openh264::encoder::{
     RateControlMode, VuiConfig,
 };
 use openh264::formats::YUVSlices;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::Path;
@@ -110,6 +111,7 @@ pub const CANCELLED: &str = "Export annulé";
 /// Lance l'export et ne rend la main qu'à la fin. `path` est le fichier MP4,
 /// ou le dossier qui recevra les images.
 pub fn run(p: &Project, s: &Settings, path: &Path, prog: &Progress) -> Result<(), String> {
+    find_all(p)?;
     let (w, h) = s.size(p);
     let n = p.frame_count(s.fps);
     prog.total.store(n, Ordering::Relaxed);
@@ -162,6 +164,7 @@ fn samples(n: u32, fps: u32) -> u64 {
 
 /// Enregistre l'image affichée à l'instant `t`.
 pub fn snapshot(p: &Project, t: f64, s: &Settings, path: &Path) -> Result<(), String> {
+    find_all(p)?;
     let (w, h) = Settings { format: Format::Png, ..s.clone() }.size(p);
     let o = Options {
         width: w,
@@ -170,7 +173,60 @@ pub fn snapshot(p: &Project, t: f64, s: &Settings, path: &Path) -> Result<(), St
         transparent: s.transparent,
         quality: Quality::Full,
     };
-    save_png(&render(p, t, &o), path)
+    let _pass = Pass::new(p, 1, 0, 1);
+    let pm = render(p, t, &o);
+    fault(p).map_or(Ok(()), Err)?;
+    save_png(&pm, path)
+}
+
+/// Une image vide à la place d'une vidéo passerait inaperçue : mieux vaut ne pas partir.
+fn find_all(p: &Project) -> Result<(), String> {
+    let names: Vec<_> = p.lost_videos().iter().map(|(_, v)| v.name.clone()).collect();
+    match names[..] {
+        [] => Ok(()),
+        _ => Err(format!("Vidéo introuvable : {}. Retrouve-la ou retire son calque, puis exporte.", names.join(", "))),
+    }
+}
+
+fn fault(p: &Project) -> Option<String> {
+    p.videos.values().find_map(|v| v.fault())
+}
+
+/// Prévient les vidéos des images à venir, pour que chacune ne soit décodée qu'une fois
+/// alors que tous les cœurs y puisent. La mémoire est rendue à la fin.
+struct Pass<'a>(&'a Project);
+
+impl Pass<'_> {
+    fn new(p: &Project, fps: u32, n: u32, workers: u32) -> Pass<'_> {
+        let mut uses: BTreeMap<u64, (Vec<f64>, usize)> = p.videos.keys().map(|id| (*id, (Vec::new(), 0))).collect();
+        for i in 0..n {
+            let Some((k, lt)) = p.locate(i as f64 / fps as f64) else { break };
+            let s = &p.scenes[k];
+            // Pendant la transition, on voit aussi la première image de la scène suivante.
+            let next = p.scenes.get(k + 1).filter(|_| lt >= s.duration - s.transition.dur as f64 - 1e-6);
+            let mut now: BTreeMap<u64, usize> = BTreeMap::new();
+            for (s, lt) in [(s, lt)].into_iter().chain(next.map(|s| (s, 0.0))) {
+                for l in s.layers.iter().filter(|l| l.active_at(lt)) {
+                    let Kind::Image(ImageProps { asset, video: Some(take), .. }) = &l.kind else { continue };
+                    let (Some(v), Some(u)) = (p.videos.get(asset), uses.get_mut(asset)) else { continue };
+                    u.0.push(take.source(lt - l.start, v.duration));
+                    let c = now.entry(*asset).or_default();
+                    *c += 1;
+                    u.1 = u.1.max(*c);
+                }
+            }
+        }
+        for (id, (times, layers)) in uses {
+            p.videos[&id].expect(times.into_iter(), workers as usize, layers);
+        }
+        Pass(p)
+    }
+}
+
+impl Drop for Pass<'_> {
+    fn drop(&mut self) {
+        self.0.videos.values().for_each(|v| v.release());
+    }
 }
 
 fn save_png(pm: &Pixmap, path: &Path) -> Result<(), String> {
@@ -198,6 +254,7 @@ fn frames<T: Send>(
     // En 4K, chaque image en cours occupe plusieurs dizaines de Mo.
     let cap = if o.width as u64 * o.height as u64 > 4_000_000 { 12 } else { 24 };
     let workers = cores.clamp(1, cap).min(n);
+    let _pass = Pass::new(p, fps, n, workers);
     let stop = AtomicBool::new(false);
     std::thread::scope(|sc| {
         let mut lanes = Vec::new();
@@ -231,6 +288,7 @@ fn frames<T: Send>(
                     };
                     return Err(msg.to_string());
                 };
+                fault(p).map_or(Ok(()), Err)?;
                 sink(f)?;
                 prog.done.store(i + 1, Ordering::Relaxed);
             }

@@ -1,8 +1,9 @@
 //! Son : lecture des fichiers, réglages d'un son posé sur la vidéo, et mélange.
 //! La lecture dans l'application et l'export passent par le même `Mix` : ils sonnent pareil.
 
-use crate::model::Project;
+use crate::model::{ImageProps, Kind, Project};
 use crate::rhythm::{Beat, Rhythm};
+use crate::video::Video;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -340,10 +341,15 @@ impl Sound {
 
 // ---------------------------------------------------------------- mélange
 
+/// Fondu trop court pour s'entendre, qui évite un claquement là où une vidéo est coupée.
+const SEAM: f32 = 0.004;
+
 struct Voice {
     audio: Arc<Audio>,
     start: u64,
     end: u64,
+    /// Début de la partie qui tourne en boucle, puis avance dans cette partie.
+    base: u64,
     offset: u64,
     volume: f32,
     fade_in: f32,
@@ -352,35 +358,76 @@ struct Voice {
 }
 
 /// Tous les sons d'un projet, prêts à être additionnés.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Mix {
     voices: Vec<Voice>,
 }
 
+impl PartialEq for Voice {
+    fn eq(&self, o: &Voice) -> bool {
+        let times = |v: &Voice| (v.start, v.end, v.base, v.offset, v.looped);
+        Arc::ptr_eq(&self.audio, &o.audio)
+            && times(self) == times(o)
+            && (self.volume, self.fade_in, self.fade_out) == (o.volume, o.fade_in, o.fade_out)
+    }
+}
+
 impl Mix {
+    /// Tous les sons, en attendant que ceux des vidéos soient lus.
     pub fn new(p: &Project) -> Mix {
+        Mix::with(p, |v| v.sound().cloned())
+    }
+
+    /// Les sons déjà lus : pendant la préparation d'une vidéo, elle est muette.
+    pub fn ready(p: &Project) -> Mix {
+        Mix::with(p, |v| v.sound_ready().cloned())
+    }
+
+    fn with(p: &Project, sound: impl Fn(&Video) -> Option<Arc<Audio>>) -> Mix {
         let at = |t: f64| (t * RATE as f64).round() as u64;
         let total = at(p.duration());
-        let voices = p.sounds.iter().filter(|s| !s.muted && s.volume > 0.0).filter_map(|s| {
-            let audio = p.audios.get(&s.audio)?.clone();
-            let mut end = at(s.end()).min(total);
-            let (start, offset, n) = (at(s.start), at(s.offset), audio.pcm.len() as u64);
-            if !s.looped {
-                end = end.min(start + n.saturating_sub(offset));
-            }
-            (end > start && n > 0).then_some(Voice {
+        let mut voices = Vec::new();
+        for s in p.sounds.iter().filter(|s| !s.muted && s.volume > 0.0) {
+            let Some(audio) = p.audios.get(&s.audio).cloned() else { continue };
+            voices.push(Voice {
                 audio,
-                start,
-                end,
-                offset,
+                start: at(s.start),
+                end: at(s.end()).min(total),
+                base: 0,
+                offset: at(s.offset),
                 volume: s.volume,
                 fade_in: s.fade_in * RATE as f32,
                 // Le fondu suit la fin réelle, même si la vidéo a raccourci.
                 fade_out: s.fade_out * RATE as f32,
                 looped: s.looped,
-            })
-        });
-        Mix { voices: voices.collect() }
+            });
+        }
+        for (i, s) in p.scenes.iter().enumerate() {
+            let from = p.scene_start(i);
+            for l in s.layers.iter().filter(|l| l.visible) {
+                let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { continue };
+                let video = p.videos.get(asset).filter(|_| !t.muted && t.volume > 0.0);
+                let Some((video, audio)) = video.and_then(|v| Some((v, sound(v)?))) else { continue };
+                let span = video.duration - t.from;
+                let looped = t.looped && span > 0.05;
+                voices.push(Voice {
+                    audio,
+                    start: at(from + l.start.max(0.0)),
+                    end: at(from + l.end.min(s.duration)),
+                    base: at(t.from),
+                    offset: at(if looped { t.skip.rem_euclid(span) } else { t.skip.max(0.0) }),
+                    volume: t.volume,
+                    fade_in: SEAM * RATE as f32,
+                    fade_out: SEAM * RATE as f32,
+                    looped,
+                });
+            }
+        }
+        for v in voices.iter_mut().filter(|v| !v.looped) {
+            v.end = v.end.min(v.start + (v.audio.pcm.len() as u64).saturating_sub(v.base + v.offset));
+        }
+        voices.retain(|v| v.end > v.start && v.audio.pcm.len() as u64 > v.base);
+        Mix { voices }
     }
 
     pub fn is_silent(&self) -> bool {
@@ -393,11 +440,11 @@ impl Mix {
         let to = from + out.len() as u64;
         for v in &self.voices {
             let (a, b) = (from.max(v.start), to.min(v.end));
-            let n = v.audio.pcm.len() as u64;
+            let n = v.audio.pcm.len() as u64 - v.base;
             for t in a..b {
                 let (x, left) = (t - v.start, v.end - t);
                 let i = v.offset + x;
-                let s = v.audio.pcm[(if v.looped { i % n } else { i }) as usize];
+                let s = v.audio.pcm[(v.base + if v.looped { i % n } else { i }) as usize];
                 let g = v.volume * ramp(x as f32, v.fade_in) * ramp(left as f32, v.fade_out) / 32767.0;
                 let d = &mut out[(t - from) as usize];
                 d[0] += s[0] as f32 * g;

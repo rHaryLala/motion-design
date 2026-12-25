@@ -3,6 +3,7 @@
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::presets::{LoopMotion, Motion};
+use crate::video::Video;
 use base64::Engine;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -10,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// 2 : ajout des sons.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -358,6 +359,60 @@ pub struct ImageProps {
     pub radius: f32,
     #[serde(default)]
     pub look: PhotoLook,
+    /// Présent si `asset` désigne une vidéo du projet au lieu d'une image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<Take>,
+}
+
+/// Passage d'une vidéo montré par un calque, et son volume.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    /// Début du passage dans le fichier.
+    pub from: f64,
+    /// Avance dans le passage au début du calque. Sert à une boucle dont on a coupé le début.
+    #[serde(default)]
+    pub skip: f64,
+    #[serde(default)]
+    pub looped: bool,
+    pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl Default for Take {
+    fn default() -> Take {
+        Take { from: 0.0, skip: 0.0, looped: false, volume: 1.0, muted: false }
+    }
+}
+
+impl Take {
+    /// Instant du fichier montré `x` secondes après le début du calque. Passé la fin,
+    /// la vidéo reprend au début du passage, ou reste sur sa dernière image.
+    pub fn source(&self, x: f64, total: f64) -> f64 {
+        let (x, span) = (self.skip + x, total - self.from);
+        if self.looped && span > 0.05 { self.from + x.rem_euclid(span) } else { (self.from + x).min(total) }
+    }
+
+    /// Durée qui reste à montrer sans boucle ni image fixe.
+    pub fn left(&self, total: f64) -> f64 {
+        (total - self.from - self.skip).max(0.0)
+    }
+
+    /// Change la fin de vidéo sans changer l'image du début.
+    pub fn set_loop(&mut self, on: bool, total: f64) {
+        self.from = self.source(0.0, total).clamp(0.0, total);
+        (self.skip, self.looped) = (0.0, on);
+    }
+
+    fn advance(&mut self, dt: f64) {
+        if self.looped { self.skip += dt } else { self.from = (self.from + dt).max(0.0) }
+    }
+
+    fn sanitize(&mut self) {
+        let ok = |v: f64| if v.is_finite() { v.clamp(-36_000.0, 36_000.0) } else { 0.0 };
+        (self.from, self.skip) = (ok(self.from).max(0.0), ok(self.skip));
+        self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 4.0) } else { 1.0 };
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -768,9 +823,30 @@ impl Layer {
         }
     }
 
-    /// Rogne le début en laissant les images clés à la même place dans la vidéo.
+    /// Passage de vidéo montré par ce calque.
+    pub fn take(&self) -> Option<&Take> {
+        match &self.kind {
+            Kind::Image(i) => i.video.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn take_mut(&mut self) -> Option<&mut Take> {
+        match &mut self.kind {
+            Kind::Image(i) => i.video.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// Rogne le début en laissant les images clés, et la vidéo, à la même place dans la scène.
+    /// On ne remonte pas avant le début du fichier vidéo.
     pub fn trim_start(&mut self, start: f64) {
+        let first = self.take().filter(|t| !t.looped).map_or(0.0, |t| self.start - t.from);
+        let start = start.max(first.min(self.start));
         let dt = self.start - start;
+        if let Some(t) = self.take_mut() {
+            t.advance(-dt);
+        }
         self.start = start;
         self.shift_keys(dt);
     }
@@ -953,6 +1029,28 @@ fn load_files<'de, D: Deserializer<'de>, T: Send + Sync>(
     })
 }
 
+/// Ce que le projet retient d'une vidéo.
+#[derive(Serialize, Deserialize)]
+struct VideoFile {
+    path: String,
+    width: u32,
+    height: u32,
+    duration: f64,
+}
+
+fn save_videos<S: Serializer>(m: &BTreeMap<u64, Arc<Video>>, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_map(m.iter().map(|(id, v)| {
+        let path = v.path.to_string_lossy().into_owned();
+        (id, VideoFile { path, width: v.width, height: v.height, duration: v.duration })
+    }))
+}
+
+fn load_videos<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, Arc<Video>>, D::Error> {
+    let raw = BTreeMap::<u64, VideoFile>::deserialize(d)?;
+    let one = |v: VideoFile| Arc::new(Video::lost(v.path.into(), v.width, v.height, v.duration));
+    Ok(raw.into_iter().map(|(id, v)| (id, one(v))).collect())
+}
+
 fn save_assets<S: Serializer>(m: &BTreeMap<u64, Arc<Asset>>, s: S) -> Result<S::Ok, S::Error> {
     s.collect_map(m.iter().map(|(id, a)| (id, AssetFile::new(&a.name, &a.bytes))))
 }
@@ -1118,6 +1216,9 @@ pub struct Project {
     pub sounds: Vec<Sound>,
     #[serde(default, serialize_with = "save_audios", deserialize_with = "load_audios")]
     pub audios: BTreeMap<u64, Arc<Audio>>,
+    /// Vidéos des calques. Le fichier projet n'en garde que l'emplacement.
+    #[serde(default, serialize_with = "save_videos", deserialize_with = "load_videos")]
+    pub videos: BTreeMap<u64, Arc<Video>>,
     pub next_id: u64,
 }
 
@@ -1167,6 +1268,7 @@ impl Project {
             assets: BTreeMap::new(),
             sounds: Vec::new(),
             audios: BTreeMap::new(),
+            videos: BTreeMap::new(),
             next_id: 1,
         }
     }
@@ -1186,6 +1288,7 @@ impl Project {
             && self.grain == o.grain
             && self.scenes == o.scenes
             && self.assets.keys().eq(o.assets.keys())
+            && self.videos == o.videos
     }
 
     pub fn new_id(&mut self) -> u64 {
@@ -1236,6 +1339,10 @@ impl Project {
             self.assets.insert(new, a);
             asset_ids.insert(id, new);
         }
+        for (id, v) in std::mem::take(&mut other.videos) {
+            let new = self.keep_video(v);
+            asset_ids.insert(id, new);
+        }
         let n = other.scenes.len();
         for (k, mut s) in other.scenes.into_iter().enumerate() {
             s.id = self.new_id();
@@ -1248,6 +1355,16 @@ impl Project {
             self.scenes.insert((at + k).min(self.scenes.len()), s);
         }
         n
+    }
+
+    /// Range une vidéo dans le projet. Le même fichier n'y est qu'une fois.
+    pub fn keep_video(&mut self, v: Arc<Video>) -> u64 {
+        if let Some((id, _)) = self.videos.iter().find(|(_, x)| **x == v) {
+            return *id;
+        }
+        let id = self.new_id();
+        self.videos.insert(id, v);
+        id
     }
 
     /// Couleurs du projet, sans doublon, de la plus utilisée à la moins utilisée.
@@ -1324,6 +1441,7 @@ impl Project {
             })
             .collect();
         self.assets.retain(|id, _| used.contains(id));
+        self.videos.retain(|id, _| used.contains(id));
         let sounds = &self.sounds;
         self.audios.retain(|id, _| sounds.iter().any(|s| s.audio == *id));
     }
@@ -1332,7 +1450,36 @@ impl Project {
         serde_json::to_string(self).map_err(|e| e.to_string())
     }
 
+    /// Vidéos montrées quelque part dont le fichier est introuvable.
+    pub fn lost_videos(&self) -> Vec<(u64, Arc<Video>)> {
+        let used = |id: u64| {
+            let mut all = self.scenes.iter().flat_map(|s| &s.layers);
+            all.any(|l| l.visible && matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.asset == id))
+        };
+        self.videos.iter().filter(|(id, v)| v.is_lost() && used(**id)).map(|(id, v)| (*id, v.clone())).collect()
+    }
+
+    /// Cherche les vidéos introuvables là où elles étaient, puis à côté du projet, rangé dans `dir`.
+    pub fn find_videos(&mut self, dir: Option<&Path>) {
+        let list: Vec<&mut Arc<Video>> = self.videos.values_mut().filter(|v| v.is_lost()).collect();
+        std::thread::scope(|sc| {
+            for v in list {
+                sc.spawn(move || {
+                    if let Some(found) = v.find(dir) {
+                        *v = Arc::new(found);
+                    }
+                });
+            }
+        });
+    }
+
     pub fn from_json(s: &str) -> Result<Project, String> {
+        let mut p = Project::parse(s)?;
+        p.find_videos(None);
+        Ok(p)
+    }
+
+    fn parse(s: &str) -> Result<Project, String> {
         #[derive(Deserialize)]
         struct Head {
             version: u32,
@@ -1357,12 +1504,13 @@ impl Project {
         }
         for s in &mut self.scenes {
             s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
+            s.layers.iter_mut().filter_map(Layer::take_mut).for_each(Take::sanitize);
         }
         let ids = self.scenes.iter().flat_map(|s| s.layers.iter().map(|l| l.id).chain([s.id]));
         self.sounds.retain(|s| self.audios.contains_key(&s.audio));
         self.sounds.iter_mut().for_each(Sound::sanitize);
         let ids = ids.chain(self.sounds.iter().map(|s| s.id)).chain(self.audios.keys().copied());
-        let max = ids.chain(self.assets.keys().copied()).max();
+        let max = ids.chain(self.assets.keys().chain(self.videos.keys()).copied()).max();
         self.version = FORMAT_VERSION;
         self.next_id = self.next_id.max(max.unwrap_or(0) + 1);
     }
@@ -1377,7 +1525,9 @@ impl Project {
 
     pub fn load(path: &Path) -> Result<Project, String> {
         let s = std::fs::read_to_string(path).map_err(|e| format!("Ouverture impossible : {e}"))?;
-        Project::from_json(&s)
+        let mut p = Project::parse(&s)?;
+        p.find_videos(path.parent());
+        Ok(p)
     }
 }
 
@@ -1453,7 +1603,7 @@ mod tests {
     fn inserted_scenes_bring_their_images_without_id_clash() {
         let img = |asset| {
             let size = vec2(10.0, 10.0).into();
-            Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default() })
+            Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None })
         };
         let png = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
         let mut p = project(vec![Layer::new(1, "a", img(2), 0.0, 5.0)]);

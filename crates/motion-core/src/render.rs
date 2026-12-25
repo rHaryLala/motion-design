@@ -3,7 +3,7 @@
 
 use crate::geom::{Box2, Proj, polygon};
 use crate::model::*;
-use crate::scene::{self, Geom, Item, Paint, View};
+use crate::scene::{self, Geom, Item, Paint, Pictures, View};
 use std::sync::{Arc, Mutex};
 use tiny_skia::{
     BlendMode, FillRule, GradientStop, LinearGradient, Mask, Pixmap, PixmapPaint, Point,
@@ -48,7 +48,8 @@ pub fn render(p: &Project, t: f64, o: &Options) -> Pixmap {
     let Some((i, lt)) = p.locate(t) else { return dst };
     let s = &p.scenes[i];
     let next = p.scenes.get(i + 1);
-    let view = View::new(p, o.width as f32 / p.width as f32);
+    let pictures = if o.quality == Quality::Full { Pictures::Exact } else { Pictures::Light };
+    let view = View { pictures, ..View::new(p, o.width as f32 / p.width as f32) };
     let cam = |lt: f64| View {
         zoom: 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32,
         ..view
@@ -237,7 +238,17 @@ fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, o: &Optio
     if l.motion_blur || fast(&l.enter) || fast(&l.exit) {
         let open = SHUTTER / o.fps;
         let end = l.len() - 1e-4;
-        let later = scene::build(p, l, (t + open).min(end), view);
+        // Une vidéo garde la même image pendant toute l'ouverture : elle a déjà son propre flou.
+        let moved = |dt: f64| {
+            let mut v = scene::build(p, l, (t + dt).min(end), View { pictures: Pictures::Skip, ..view });
+            for (a, b) in v.iter_mut().zip(&items) {
+                if matches!(a.geom, Geom::Image { .. }) {
+                    a.geom = b.geom.clone();
+                }
+            }
+            v
+        };
+        let later = moved(open);
         if later.len() == items.len() {
             let (max, uniform) = travel(&items, &later);
             if max > 1.5 {
@@ -248,10 +259,7 @@ fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, o: &Optio
                     let cap = if o.quality == Quality::Full { 20.0 } else { 5.0 };
                     let n = (max / 2.0).ceil().clamp(2.0, cap) as usize;
                     samples = (1..n)
-                        .map(|i| {
-                            let t = (t + open * i as f64 / n as f64).min(end);
-                            scene::build(p, l, t, view)
-                        })
+                        .map(|i| moved(open * i as f64 / n as f64))
                         .collect();
                 }
             }
@@ -1068,7 +1076,7 @@ mod tests {
             light: Color::hex(0xF0E0C0),
             ..Default::default()
         };
-        let kind = Kind::Image(ImageProps { asset: 9, size: vec2(800.0, 400.0).into(), radius: 0.0, look });
+        let kind = Kind::Image(ImageProps { asset: 9, size: vec2(800.0, 400.0).into(), radius: 0.0, look, video: None });
         let mut l = Layer::new(1, "photo", kind, 0.0, 5.0);
         l.pos = vec2(540.0, 540.0).into();
         let mut p = project(vec![l]);

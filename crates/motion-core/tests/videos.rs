@@ -1,7 +1,12 @@
 //! Lecture de vraies vidéos. Chaque image d'essai porte son numéro en bandes claires et sombres
 //! (voir `tools/videos.py`), et son coin haut gauche est rouge.
 
-use motion_core::{Asset, Video};
+use motion_core::audio::Mix;
+use motion_core::export::{self, Settings};
+use motion_core::render::{Options, render};
+use motion_core::{
+    Asset, Color, Fill, ImageProps, Kind, Layer, Project, Scene, Take, Transition, TransitionKind, Video, vec2,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -224,4 +229,200 @@ fn a_replaced_file_gets_a_new_copy_and_a_full_disk_is_no_drama() {
     c.prepare(&path.join("impossible"));
     wait(&c);
     assert_eq!(number(&c.sketch(0.52, 1.0).unwrap()), (10, true));
+}
+
+// ---------------------------------------------------------------- dans un projet
+
+fn clip(id: u64, video: u64, start: f64, end: f64, take: Take) -> Layer {
+    let size = vec2(160.0, 96.0).into();
+    let kind = Kind::Image(ImageProps { asset: video, size, radius: 0.0, look: Default::default(), video: Some(take) });
+    let mut l = Layer::new(id, "vidéo", kind, start, end);
+    l.pos = vec2(80.0, 48.0).into();
+    (l.enter, l.exit) = (None, None);
+    l
+}
+
+/// Une scène aux dimensions des vidéos d'essai, avec `path` prête sous le numéro 50.
+fn project(path: &Path, seconds: f64) -> Project {
+    let mut p = Project::empty("essai", 160, 96);
+    let mut s = Scene::new(1, "scène", seconds, Fill::solid(Color::hex(0x000000)));
+    s.transition.kind = TransitionKind::Cut;
+    p.scenes.push(s);
+    p.next_id = 100;
+    p.videos.insert(50, Arc::new(Video::open(path).unwrap()));
+    p
+}
+
+fn seen(p: &Project, t: f64) -> u32 {
+    let pm = render(p, t, &Options::fit(p, 160));
+    number(&Asset::plain(pm)).0
+}
+
+#[test]
+fn trimming_splitting_and_looping_keep_every_picture_in_place() {
+    let mut p = project(&file("images-b.mp4"), 6.0);
+    p.scenes[0].layers.push(clip(2, 50, 1.0, 5.0, Take { from: 0.5, ..Take::default() }));
+    let before: Vec<u32> = (0..48).map(|i| seen(&p, 1.0 + i as f64 / 12.0)).collect();
+    assert_eq!((before[0], before[12], before[18]), (15, 45, 59));
+    // Trop courte, elle reste sur sa dernière image.
+    assert_eq!(before[47], 59);
+    let same = |p: &Project, from: usize| {
+        (from..48).for_each(|i| assert_eq!(seen(p, 1.0 + i as f64 / 12.0), before[i], "image {i}"));
+    };
+    p.scenes[0].layers[0].trim_start(1.5);
+    same(&p, 6);
+    // On retrouve ce qu'on avait rogné, sans remonter avant le début du fichier.
+    p.scenes[0].layers[0].trim_start(0.0);
+    assert!((p.scenes[0].layers[0].start - 0.5).abs() < 1e-9);
+    same(&p, 0);
+    p.scenes[0].layers[0].trim_start(1.0);
+    let b = p.scenes[0].layers[0].split(2.0, 3).unwrap();
+    p.scenes[0].layers.push(b);
+    same(&p, 0);
+
+    // En boucle, le passage reprend à son début, même une fois coupé.
+    let looped = Take { from: 1.0, looped: true, ..Take::default() };
+    p.scenes[0].layers = vec![clip(2, 50, 0.0, 6.0, looped)];
+    let at = |p: &Project| (0..60).map(|i| seen(p, i as f64 / 10.0)).collect::<Vec<_>>();
+    let all = at(&p);
+    assert_eq!((all[0], all[9], all[10], all[25]), (30, 57, 30, 45));
+    let b = p.scenes[0].layers[0].split(2.3, 3).unwrap();
+    p.scenes[0].layers.push(b);
+    assert_eq!(at(&p), all);
+    // Sans boucle, l'image du début ne change pas.
+    let l = &mut p.scenes[0].layers[1];
+    let first = l.take().unwrap().source(0.0, 2.0);
+    l.take_mut().unwrap().set_loop(false, 2.0);
+    assert!((l.take().unwrap().source(0.0, 2.0) - first).abs() < 1e-9);
+}
+
+#[test]
+fn the_project_remembers_where_the_video_is() {
+    let dir = temp("projet");
+    let media = dir.join("a/rushes");
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::copy(file("iphone.mov"), media.join("été 1.mov")).unwrap();
+    let mut p = project(&media.join("été 1.mov"), 2.0);
+    p.scenes[0].layers.push(clip(2, 50, 0.0, 2.0, Take { from: 0.25, volume: 0.5, ..Take::default() }));
+    p.save(&dir.join("a/film.motion")).unwrap();
+    let text = std::fs::read_to_string(dir.join("a/film.motion")).unwrap();
+    assert!(text.len() < 4000, "la vidéo ne doit pas être copiée dans le projet");
+    assert_eq!(Project::load(&dir.join("a/film.motion")).unwrap(), p);
+
+    // Déplacé avec ses vidéos, tout se retrouve.
+    std::fs::rename(dir.join("a"), dir.join("b")).unwrap();
+    let q = Project::load(&dir.join("b/film.motion")).unwrap();
+    assert!(q.lost_videos().is_empty());
+    assert_eq!(seen(&q, 0.0), seen(&p, 0.0));
+    assert_eq!(q.videos[&50].path, dir.join("b/rushes/été 1.mov"));
+
+    // Sans la vidéo, le projet s'ouvre quand même et garde l'emplacement.
+    std::fs::remove_file(dir.join("b/rushes/été 1.mov")).unwrap();
+    // Un autre fichier du même nom n'est pas pris pour elle.
+    std::fs::copy(file("telephone.mp4"), dir.join("b/été 1.mov")).unwrap();
+    let mut q = Project::load(&dir.join("b/film.motion")).unwrap();
+    let lost = q.lost_videos();
+    assert_eq!((lost.len(), lost[0].1.name.as_str(), lost[0].1.width), (1, "été 1.mov", 160));
+    render(&q, 0.5, &Options::fit(&q, 160));
+    assert_eq!(Project::from_json(&q.to_json().unwrap()).unwrap(), q);
+    let set = Settings { side: 96, ..Default::default() };
+    let e = export::run(&q, &set, &dir.join("x.mp4"), &Default::default()).unwrap_err();
+    assert!(e.contains("été 1.mov") && !dir.join("x.mp4").exists());
+    // Calque masqué : elle ne manque à personne.
+    q.scenes[0].layers[0].visible = false;
+    assert!(q.lost_videos().is_empty());
+}
+
+#[test]
+fn projects_of_the_previous_version_still_open() {
+    let p = Project::blank(motion_core::Aspect::Tall);
+    let s = p.to_json().unwrap().replace("\"version\":3", "\"version\":2").replace("\"videos\":{},", "");
+    assert!(s.contains("\"version\":2") && !s.contains("videos"));
+    assert_eq!(Project::from_json(&s).unwrap(), p);
+}
+
+/// Exporte, puis relit le numéro porté par chaque image.
+fn exported(p: &Project, name: &str) -> (Video, Vec<u32>) {
+    let path = temp(name).join("film.mp4");
+    let set = Settings { side: 96, level: export::Level::Max, ..Default::default() };
+    export::run(p, &set, &path, &Default::default()).unwrap();
+    let v = Video::open(&path).unwrap();
+    let n = p.frame_count(30);
+    assert!((v.duration - n as f64 / 30.0).abs() < 0.02, "{}", v.duration);
+    let all = (0..n).map(|i| number(&v.picture(i as f64 / 30.0, 1.0).unwrap()).0).collect();
+    (v, all)
+}
+
+#[test]
+fn the_export_shows_every_original_picture_once_and_in_order() {
+    for name in GOOD {
+        let mut p = project(&file(name), 2.0);
+        p.scenes[0].layers.push(clip(2, 50, 0.0, 2.0, Take::default()));
+        let (film, all) = exported(&p, &format!("export-{name}"));
+        assert_eq!(all, (0..60).collect::<Vec<u32>>(), "{name}");
+        assert_eq!(p.videos[&50].jumps(), 1, "{name}");
+        // Son et image partent ensemble.
+        let a = film.sound().unwrap();
+        let start = (0..400).map(|i| i as f64 * 0.005).find(|t| a.peak(*t, *t) > 0.3).unwrap();
+        assert!((start - 1.0).abs() < 0.025, "{name} : {start}");
+    }
+}
+
+#[test]
+fn an_export_reads_a_video_cut_in_pieces_without_starting_over() {
+    let mut p = project(&file("images-b.mp4"), 1.0);
+    // Deux moments de la même vidéo d'une scène à l'autre, avec un fondu entre les deux, puis une boucle.
+    p.scenes[0].layers.push(clip(2, 50, 0.0, 1.0, Take { from: 1.0, ..Take::default() }));
+    p.scenes[0].transition = Transition { kind: TransitionKind::Panel, dir: motion_core::Dir::Up, dur: 0.3 };
+    let mut b = Scene::new(3, "b", 2.0, Fill::solid(Color::hex(0x000000)));
+    let looped = Take { from: 1.5, looped: true, muted: true, ..Take::default() };
+    b.layers.push(clip(4, 50, 0.0, 2.0, looped));
+    p.scenes.push(b);
+    let (film, all) = exported(&p, "export-morceaux");
+    assert_eq!(all[..21], (30..51).collect::<Vec<u32>>());
+    let wanted: Vec<u32> = (0..60).map(|i| 45 + i % 15).collect();
+    assert_eq!(all[30..], wanted);
+    // Deux scènes et trois reprises de boucle : pas une par image.
+    assert!(p.videos[&50].jumps() <= 6, "{}", p.videos[&50].jumps());
+    // Le claquement est au début du passage de la première scène ; la seconde est muette.
+    let a = film.sound().unwrap();
+    assert!(a.peak(0.0, 0.05) > 0.3 && a.peak(0.1, 3.0) < 0.05);
+}
+
+#[test]
+fn a_video_that_vanishes_during_the_export_stops_it() {
+    let dir = temp("coupure");
+    let path = dir.join("v.mp4");
+    std::fs::copy(file("images-b.mp4"), &path).unwrap();
+    let mut p = project(&path, 2.0);
+    p.scenes[0].layers.push(clip(2, 50, 0.0, 2.0, Take::default()));
+    std::fs::File::create(&path).unwrap();
+    let e = export::run(&p, &Settings { side: 96, ..Default::default() }, &dir.join("x.mp4"), &Default::default());
+    assert!(e.unwrap_err().contains("v.mp4"));
+    assert!(std::fs::read_dir(&dir).unwrap().count() == 1, "aucun fichier incomplet");
+}
+
+#[test]
+fn the_mix_follows_the_layers() {
+    let mut p = project(&file("images-b.mp4"), 4.0);
+    p.scenes[0].layers.push(clip(2, 50, 0.5, 3.5, Take { from: 0.25, volume: 0.5, ..Take::default() }));
+    let loud = |p: &Project| {
+        let mix = Mix::new(p);
+        let mut out = vec![[0.0f32; 2]; 48_000 * 4];
+        mix.read(0, &mut out);
+        let hits: Vec<usize> = (0..out.len()).filter(|i| out[*i][0].abs() > 0.1).collect();
+        let first = hits.first().map(|i| *i as f64 / 48_000.0);
+        (first, hits.len(), out.iter().fold(0f32, |m, f| m.max(f[0].abs())))
+    };
+    // Claquement à 1 s du fichier, soit 0,75 s après le début du calque.
+    let (at, n, peak) = loud(&p);
+    assert!((at.unwrap() - 1.25).abs() < 0.011 && peak < 0.5, "{at:?} {peak}");
+    // En boucle, il revient toutes les 1,75 s.
+    *p.scenes[0].layers[0].take_mut().unwrap() = Take { from: 0.25, looped: true, volume: 0.5, ..Take::default() };
+    assert!(loud(&p).1 > n * 3 / 2);
+    // Avant que le son soit lu, la lecture se fait sans lui.
+    assert!(Mix::ready(&project(&file("images-b.mp4"), 4.0)).is_silent());
+    p.scenes[0].layers[0].take_mut().unwrap().muted = true;
+    assert_eq!(loud(&p).0, None);
+    assert!(Mix::new(&p).is_silent());
 }

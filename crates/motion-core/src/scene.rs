@@ -5,7 +5,8 @@ use crate::globe;
 use crate::model::*;
 use crate::presets::*;
 use crate::text::{LAYOUTS, Layout};
-use std::sync::Arc;
+use crate::video::Video;
+use std::sync::{Arc, LazyLock};
 use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Transform};
 
 pub type Pt = (f32, f32);
@@ -47,12 +48,24 @@ pub struct View {
     pub dx: f32,
     pub dy: f32,
     pub zoom: f32,
+    pub pictures: Pictures,
+}
+
+/// D'où viennent les images des vidéos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pictures {
+    /// Du fichier d'origine.
+    Exact,
+    /// De la copie légère, pour un aperçu fluide.
+    Light,
+    /// Aucune : seule la position du calque compte.
+    Skip,
 }
 
 impl View {
     pub fn new(p: &Project, k: f32) -> View {
         let (w, h) = (p.width as f32, p.height as f32);
-        View { k, w, h, dx: 0.0, dy: 0.0, zoom: 1.0 }
+        View { k, w, h, dx: 0.0, dy: 0.0, zoom: 1.0, pictures: Pictures::Exact }
     }
 
     fn focal(&self) -> f32 {
@@ -169,10 +182,17 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
             }
         }
         Kind::Image(i) => {
-            if let Some(asset) = p.assets.get(&i.asset) {
-                let fx = fx_at(&c, &[0; 4], area, area);
-                let geom =
-                    Geom::Image { asset: asset.clone(), radius: i.radius, look: i.look.clone() };
+            let fx = fx_at(&c, &[0; 4], area, area);
+            let asset = match &i.video {
+                None => p.assets.get(&i.asset).cloned(),
+                Some(take) => p.videos.get(&i.asset).map(|v| {
+                    let s = l.scale.at(t);
+                    let (x, y) = (area.w() * s.x * fx.sx / v.width as f32, area.h() * s.y * fx.sy / v.height as f32);
+                    moment(v, take.source(t, v.duration), view.k * view.zoom * x.abs().max(y.abs()), view.pictures)
+                }),
+            };
+            if let Some(asset) = asset {
+                let geom = Geom::Image { asset, radius: i.radius, look: i.look.clone() };
                 push(&c, geom, Paint::Solid(Color::WHITE), area, area, area, &fx, 0.0, &mut out);
             }
         }
@@ -180,6 +200,24 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         Kind::Decor(d) => decor_items(&c, d, &mut out),
     }
     out
+}
+
+/// Image d'une vidéo, ou un motif gris quand son fichier manque.
+fn moment(v: &Video, t: f64, scale: f32, pictures: Pictures) -> Arc<Asset> {
+    static GRAY: LazyLock<Arc<Asset>> = LazyLock::new(|| {
+        let mut pm = tiny_skia::Pixmap::new(320, 180).unwrap();
+        for (i, c) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+            let v = if (i % 320 + i / 320) / 20 % 2 == 0 { 66 } else { 78 };
+            c.copy_from_slice(&[v, v, v + 6, 255]);
+        }
+        Arc::new(Asset::plain(pm))
+    });
+    let found = match pictures {
+        Pictures::Exact => v.picture(t, scale),
+        Pictures::Light => v.sketch(t, scale),
+        Pictures::Skip => None,
+    };
+    found.unwrap_or_else(|| GRAY.clone())
 }
 
 /// Découpage le plus fin demandé par les animations en cours.

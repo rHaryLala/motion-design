@@ -304,6 +304,7 @@ impl Build<'_> {
             size: vec2(w * k, h * k).into(),
             radius: 0.0,
             look: print_look(),
+            video: None,
         };
         self.add("Photo", Kind::Image(props), x, y)
     }

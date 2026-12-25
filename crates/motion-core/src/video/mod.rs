@@ -48,6 +48,14 @@ struct Opened {
     sound: OnceLock<Result<Arc<Audio>, String>>,
 }
 
+/// Même fichier, dans le même état.
+impl PartialEq for Video {
+    fn eq(&self, o: &Video) -> bool {
+        (&self.path, self.is_lost(), self.width, self.height, self.duration)
+            == (&o.path, o.is_lost(), o.width, o.height, o.duration)
+    }
+}
+
 impl std::fmt::Debug for Video {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "Video({}, {} x {}, {:.2} s)", self.name, self.width, self.height, self.duration)
@@ -127,8 +135,29 @@ impl Video {
 
     /// Vidéo dont le fichier n'est plus là : on se souvient de sa taille et de sa durée.
     pub fn lost(path: PathBuf, width: u32, height: u32, duration: f64) -> Video {
-        let name = path.file_name().map_or_else(|| "vidéo".into(), |n| n.to_string_lossy().into_owned());
-        Video { name, path, width: width.max(1), height: height.max(1), duration, file: None }
+        let text = path.to_string_lossy();
+        let name = text.rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).unwrap_or("vidéo").to_string();
+        let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
+        Video { name, path: path.clone(), width: width.max(1), height: height.max(1), duration, file: None }
+    }
+
+    /// Rouvre la vidéo à sa place d'origine, ou près du projet s'il a été déplacé avec elle.
+    pub fn find(&self, dir: Option<&Path>) -> Option<Video> {
+        if self.path.is_file()
+            && let Ok(v) = Video::open(&self.path)
+        {
+            return Some(v);
+        }
+        // Le projet peut venir d'un autre ordinateur, avec d'autres séparateurs.
+        let text = self.path.to_string_lossy().into_owned();
+        let parts: Vec<&str> = text.split(['/', '\\']).filter(|p| !p.is_empty() && !p.ends_with(':')).collect();
+        let near = dir.into_iter().flat_map(|d| [Some(d), d.parent()]).flatten();
+        near.flat_map(|d| (0..parts.len()).rev().map(move |i| (d, i)))
+            .map(|(d, i)| parts[i..].iter().fold(d.to_path_buf(), |d, p| d.join(p)))
+            .filter(|p| p.is_file())
+            .filter_map(|p| Video::open(&p).ok())
+            // Un autre fichier peut porter le même nom.
+            .find(|v| (v.width, v.height) == (self.width, self.height) && (v.duration - self.duration).abs() < 0.1)
     }
 
     pub fn is_lost(&self) -> bool {
