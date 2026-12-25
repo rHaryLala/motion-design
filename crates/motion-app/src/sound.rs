@@ -3,7 +3,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
-use motion_core::audio::{Frame, Mix, RATE, Sound};
+use motion_core::audio::{Frame, Mix, RATE};
 use motion_core::Project;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -43,8 +43,6 @@ pub struct Player {
     shared: Arc<Shared>,
     tx: Sender<Msg>,
     mix: Arc<Mix>,
-    /// Ce qui a servi à préparer `mix`.
-    made: (Vec<Sound>, f64),
     since: Option<Instant>,
     told: bool,
 }
@@ -55,17 +53,16 @@ impl Player {
         let (tx, rx) = channel();
         let (s, t) = (shared.clone(), tx.clone());
         std::thread::spawn(move || device(&s, &t, &rx));
-        Player { shared, tx, mix: Default::default(), made: (Vec::new(), 0.0), since: None, told: false }
+        Player { shared, tx, mix: Default::default(), since: None, told: false }
     }
 
     /// À appeler à chaque image de l'interface. `play` : instant de départ et temps de la vidéo.
     /// Renvoie un message la première fois que le son ne peut pas être joué.
     pub fn update(&mut self, p: &Project, play: Option<(Instant, f64)>) -> Option<String> {
-        let d = p.duration();
-        if self.made.0 != p.sounds || self.made.1 != d {
+        let mix = Mix::ready(p);
+        if mix != *self.mix {
             let was = self.mix.is_silent();
-            self.mix = Arc::new(Mix::new(p));
-            self.made = (p.sounds.clone(), d);
+            self.mix = Arc::new(mix);
             if was && !self.mix.is_silent() {
                 // Ouverte d'avance, la carte son est prête dès la première lecture.
                 _ = self.tx.send(Msg::Open);
@@ -255,7 +252,7 @@ mod tests {
             .collect();
         let a = Audio::decode("note", wav(&pcm, RATE)).unwrap();
         let (id, key) = (p.new_id(), p.new_id());
-        p.sounds.push(Sound::new(id, key, &a, 0.0));
+        p.sounds.push(motion_core::audio::Sound::new(id, key, &a, 0.0));
         p.audios.insert(key, Arc::new(a));
         p
     }

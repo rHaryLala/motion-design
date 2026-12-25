@@ -110,6 +110,7 @@ pub fn kind_icon(k: &Kind) -> Icon {
     match k {
         Kind::Text(_) => Icon::Text,
         Kind::Shape(_) => Icon::Shape,
+        Kind::Image(i) if i.video.is_some() => Icon::Film,
         Kind::Image(_) => Icon::Image,
         Kind::Globe(_) => Icon::Globe,
         Kind::Decor(_) => Icon::Spark,
@@ -139,6 +140,7 @@ pub enum Icon {
     Text,
     Shape,
     Image,
+    Film,
     Globe,
     Spark,
     Diamond,
@@ -256,6 +258,10 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
             closed(&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0)]);
             line(&[(4.0, 16.5), (9.0, 11.0), (13.0, 15.5), (16.0, 12.5), (20.0, 16.5)]);
             p.circle_filled(at(15.5, 8.8), 1.5 * k, c);
+        }
+        Icon::Film => {
+            closed(&[(3.5, 6.0), (15.5, 6.0), (15.5, 18.0), (3.5, 18.0)]);
+            closed(&[(15.5, 12.0), (20.5, 8.0), (20.5, 16.0)]);
         }
         Icon::Globe => {
             p.circle_stroke(at(12.0, 12.0), 8.5 * k, st);

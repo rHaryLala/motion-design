@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, ColorImage};
 use motion_core::Project;
+use motion_core::video::{Want, wanted};
 use motion_core::render::{Options, Quality, render};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -53,9 +54,13 @@ struct State {
     /// Images à préparer d'avance à l'arrêt.
     fill: Range<u32>,
     cache: HashMap<u32, Arc<ColorImage>>,
+    /// Images dessinées avant que la copie légère d'une vidéo soit prête : elles sont à refaire.
+    rough: HashMap<u32, Vec<Want>>,
     busy: HashSet<(u64, u32, bool)>,
     last: Option<Shown>,
     thumbs: VecDeque<ThumbJob>,
+    /// Vignettes à refaire pour la même raison.
+    later: Vec<(ThumbJob, Vec<Want>)>,
     done: Vec<(String, ColorImage)>,
     paused: bool,
     quit: bool,
@@ -119,14 +124,34 @@ impl State {
         }
     }
 
-    fn finish(&mut self, rev: u64, frame: u32, full: bool, img: Arc<ColorImage>) {
+    fn finish(&mut self, rev: u64, frame: u32, full: bool, img: Arc<ColorImage>, want: Vec<Want>) {
         self.busy.remove(&(rev, frame, full));
         if rev == self.rev && !full {
+            self.rough.remove(&frame);
+            if !want.is_empty() {
+                self.rough.insert(frame, want);
+            }
             self.store(frame, img.clone());
         }
         let newer = self.last.as_ref().is_none_or(|l| rev > l.rev || (rev == l.rev && frame == self.frame));
         if newer && (!self.playing || full) {
             self.last = Some(Shown { rev, frame, full, img });
+        }
+    }
+
+    /// Remet à faire les images dont les vidéos sont maintenant prêtes.
+    fn refine(&mut self) {
+        let ready = |w: &[Want]| w.iter().all(Want::ready);
+        let cache = &mut self.cache;
+        self.rough.retain(|f, w| {
+            let done = ready(w);
+            if done {
+                cache.remove(f);
+            }
+            !done && cache.contains_key(f)
+        });
+        for (j, _) in self.later.extract_if(.., |(_, w)| ready(w)) {
+            self.thumbs.push_back(j);
         }
     }
 
@@ -169,6 +194,7 @@ impl State {
 fn unchanged(a: &Project, b: &Project) -> Vec<Range<f64>> {
     let same = (a.width, a.height, a.fps, a.grain, a.scenes.len())
         == (b.width, b.height, b.fps, b.grain, b.scenes.len())
+        && b.videos.iter().all(|(id, v)| a.videos.get(id).is_none_or(|w| w == v))
         && a.scenes.iter().zip(&b.scenes).all(|(x, y)| x.duration == y.duration);
     if !same {
         return Vec::new();
@@ -210,6 +236,7 @@ impl Engine {
     pub fn update(&self, p: &Project, t: f64, playing: bool, calm: bool, width: u32, fill: Range<f64>) {
         let mut s = lock(&self.shared);
         s.set_project(p);
+        s.refine();
         let fps = preview_fps(p) as f64;
         let long = p.width.max(p.height) as f32 / p.width as f32;
         let fast = width.min((960.0 / long) as u32).max(16);
@@ -241,6 +268,8 @@ impl Engine {
         s.project = None;
         s.rev += 1;
         s.cache.clear();
+        s.rough.clear();
+        s.later.clear();
         s.last = None;
     }
 
@@ -252,6 +281,7 @@ impl Engine {
     pub fn thumb(&self, key: String, project: Arc<Project>, t: f64, width: u32) {
         let mut s = lock(&self.shared);
         s.thumbs.retain(|j| j.key != key);
+        s.later.retain(|(j, _)| j.key != key);
         s.thumbs.push_back(ThumbJob { key, project, t, width });
         drop(s);
         self.shared.wake.notify_one();
@@ -269,17 +299,19 @@ impl Drop for Engine {
     }
 }
 
-fn draw(p: &Project, t: f64, width: u32, quality: Quality) -> ColorImage {
+fn draw(p: &Project, t: f64, width: u32, quality: Quality) -> (ColorImage, Vec<Want>) {
     let o = Options { quality, ..Options::fit(p, width) };
+    _ = wanted();
     // Une erreur de dessin ne doit pas faire tomber l'application et le travail en cours.
     let pm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(p, t, &o)));
-    match pm {
+    let img = match pm {
         Ok(pm) => ColorImage::from_rgba_premultiplied(
             [pm.width() as usize, pm.height() as usize],
             pm.data(),
         ),
         Err(_) => ColorImage::filled([o.width as usize, o.height as usize], egui::Color32::from_rgb(90, 20, 30)),
-    }
+    };
+    (img, wanted())
 }
 
 fn work(shared: &Shared, ctx: &egui::Context) {
@@ -297,17 +329,20 @@ fn work(shared: &Shared, ctx: &egui::Context) {
                 drop(s);
                 let t = frame as f64 / preview_fps(&p) as f64;
                 let q = if full { Quality::Full } else { Quality::Draft };
-                let img = Arc::new(draw(&p, t, width, q));
+                let (img, want) = draw(&p, t, width, q);
                 s = lock(shared);
-                s.finish(rev, frame, full, img);
+                s.finish(rev, frame, full, Arc::new(img), want);
                 ctx.request_repaint();
             }
             Some(Task::Thumb(i)) => {
                 let j = s.thumbs.remove(i).unwrap();
                 drop(s);
-                let img = draw(&j.project, j.t, j.width, Quality::Draft);
+                let (img, want) = draw(&j.project, j.t, j.width, Quality::Draft);
                 s = lock(shared);
-                s.done.push((j.key, img));
+                s.done.push((j.key.clone(), img));
+                if !want.is_empty() {
+                    s.later.push((j, want));
+                }
                 ctx.request_repaint();
             }
         }
@@ -336,9 +371,9 @@ mod tests {
         s.thumbs.push_back(ThumbJob { key: "x".into(), project: s.project.clone().unwrap(), t: 0.0, width: 9 });
         let rev = s.rev;
         assert_eq!(s.pick(), Some(Task::Frame { rev, frame: 7, full: false }));
-        s.finish(rev, 7, false, img());
+        s.finish(rev, 7, false, img(), Vec::new());
         assert_eq!(s.pick(), Some(Task::Frame { rev, frame: 7, full: true }));
-        s.finish(rev, 7, true, img());
+        s.finish(rev, 7, true, img(), Vec::new());
         assert_eq!(s.pick(), Some(Task::Thumb(0)));
     }
 
@@ -382,8 +417,8 @@ mod tests {
         p.grain = 0.9;
         s.set_project(&p);
         let new = img();
-        s.finish(s.rev, 0, false, new.clone());
-        s.finish(old, 0, false, img());
+        s.finish(s.rev, 0, false, new.clone(), Vec::new());
+        s.finish(old, 0, false, img(), Vec::new());
         assert!(Arc::ptr_eq(&s.best().unwrap(), &new));
     }
 }

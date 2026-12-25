@@ -1,8 +1,8 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
 use super::{dropped, hovering};
-use crate::app::App;
-use crate::doc::Drag;
+use crate::app::{App, file_pos, is_sound, is_video};
+use crate::doc::{Drag, covers};
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::geom::{Box2, Proj};
@@ -97,13 +97,19 @@ impl Quad {
     fn bounds(&self) -> Box2 {
         self.area.mapped(&self.proj)
     }
+}
 
-    /// Vrai pour un fond ou un décor qui remplit toute l'image.
-    fn covers(&self, p: &Project) -> bool {
-        let b = self.bounds();
-        let (w, h) = (p.width as f32, p.height as f32);
-        b.x0 <= w * 0.03 && b.y0 <= h * 0.03 && b.x1 >= w * 0.97 && b.y1 >= h * 0.97
-    }
+/// Photo ou vidéo sous ce point de l'écran, hors celles qui remplissent toute l'image :
+/// un fichier lâché là prend sa place.
+pub fn photo_at(app: &App, at: Pos2) -> Option<u64> {
+    let cam = app.stage.view.filter(|c| c.canvas.contains(at))?;
+    let (p, lt, at) = (&app.doc.project, app.scene_time(), cam.from_screen(at));
+    let mut all = app.doc.scene().layers.iter().rev().filter(|l| l.active_at(lt) && !l.locked);
+    let l = all.find(|l| {
+        let t = lt - l.start;
+        matches!(l.kind, Kind::Image(_)) && l.opacity.at(t) >= 0.02 && !covers(p, l, t) && quad(p, l, t).contains(at, 0.0)
+    })?;
+    Some(l.id)
 }
 
 /// Calque visé par la souris : le plus proche de nous, les fonds en dernier recours.
@@ -115,7 +121,7 @@ fn hit(p: &Project, s: &Scene, lt: f64, at: P, margin: f32) -> Option<u64> {
         }
         let q = quad(p, l, lt - l.start);
         if q.contains(at, margin) {
-            if !q.covers(p) {
+            if !covers(p, l, lt - l.start) {
                 return Some(l.id);
             }
             back = back.or(Some(l.id));
@@ -199,25 +205,14 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
 fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
     let ok = |d: &Drag| !matches!(d, Drag::Layer(_) | Drag::Scene(_));
     let Some((item, at)) = hovering(ui, area).filter(|(d, _)| ok(d)) else {
-        // Fichier tenu au-dessus de la fenêtre.
-        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
-            frame_hint(p, cam.canvas, "Lâche l'image ici");
-            return true;
-        }
-        return false;
+        return files(app, ui, cam, p);
     };
     let lt = app.scene_time();
     let at_p = cam.from_screen(at);
     let target = hit(&app.doc.project, app.doc.scene(), lt, at_p, 6.0 / cam.k);
     if item.targets_layer() {
         match target.and_then(|id| app.doc.scene().layer(id)) {
-            Some(l) => {
-                let q = quad(&app.doc.project, l, lt - l.start);
-                let pts = q.pts.map(|x| cam.to_screen(x)).to_vec();
-                p.add(Shape::convex_polygon(pts, LIME.gamma_multiply(0.18), Stroke::new(2.5, LIME)));
-                let top = q.pts.map(|x| cam.to_screen(x)).into_iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-                tag(p, top - vec2(0.0, 16.0), &l.name);
-            }
+            Some(l) => aim(app, cam, p, l, &l.name),
             None => frame_hint(p, cam.canvas, "Vise un calque"),
         }
     } else {
@@ -234,6 +229,36 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
                 Some(id) => app.drop_on(id, item),
                 None => app.fail("Dépose l'effet sur un calque : un texte, une forme, une photo…"),
             },
+        }
+    }
+    true
+}
+
+/// Montre le calque visé, avec une étiquette.
+fn aim(app: &App, cam: Cam, p: &Painter, l: &Layer, s: &str) {
+    let pts = quad(&app.doc.project, l, app.scene_time() - l.start).pts.map(|x| cam.to_screen(x));
+    p.add(Shape::convex_polygon(pts.to_vec(), LIME.gamma_multiply(0.18), Stroke::new(2.5, LIME)));
+    let top = pts.into_iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    tag(p, top - vec2(0.0, 16.0), s);
+}
+
+/// Fichier tenu au-dessus de la fenêtre : dit où il ira.
+fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
+    let list = ui.input(|i| i.raw.hovered_files.clone());
+    let Some(f) = list.first() else { return false };
+    let path = f.path.clone().unwrap_or_default();
+    // Windows ne dit rien de la souris pendant ce geste : on regarde de nous-mêmes.
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    let over = file_pos(ui.ctx()).filter(|_| is_video(&path)).and_then(|at| photo_at(app, at));
+    match over.and_then(|id| app.doc.scene().layer(id)) {
+        Some(l) => aim(app, cam, p, l, &format!("Remplacer « {} »", l.name)),
+        None => {
+            let what = match () {
+                _ if is_video(&path) => "Lâche la vidéo ici",
+                _ if is_sound(&path) => "Lâche le son ici",
+                _ => "Lâche l'image ici",
+            };
+            frame_hint(p, cam.canvas, what);
         }
     }
     true
@@ -331,7 +356,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
             }
             if over.is_none()
                 && let Some(m) = mouse
-                && !q.covers(&app.doc.project)
+                && !covers(&app.doc.project, l, t)
                 && q.contains(cam.from_screen(m), 2.0 / cam.k)
             {
                 over = Some(Grab::Move { pos, from: cam.from_screen(m), area: q.bounds() });
@@ -400,7 +425,7 @@ fn snap(app: &App, lt: f64, area: Box2, d: P, tol: f32) -> (P, Vec<(bool, f32)>)
     let (mut xs, mut ys) = (vec![0.0, w / 2.0, w], vec![0.0, h / 2.0, h]);
     for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt) && Some(l.id) != app.doc.sel) {
         let q = quad(&app.doc.project, l, lt - l.start);
-        if !q.covers(&app.doc.project) {
+        if !covers(&app.doc.project, l, lt - l.start) {
             let c = q.bounds().center();
             xs.push(c.0);
             ys.push(c.1);
@@ -521,6 +546,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     let n = app.doc.scene().layers.len();
     let t = app.scene_time();
     let ctx = ui.ctx().clone();
+    let take = app.doc.layer().and_then(|l| l.take()).copied();
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
@@ -531,6 +557,14 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     item("Copier", &mut |a| a.copy(&ctx));
     item("Coller", &mut |a| a.doc.paste(t));
     item("Couper en deux ici", &mut |a| a.doc.split(t));
+    if let Some(k) = take {
+        item(if k.muted { "Remettre le son" } else { "Couper le son" }, &mut |a| {
+            if let Some(k) = a.doc.layer_mut().and_then(|l| l.take_mut()) {
+                k.muted = !k.muted;
+            }
+        });
+        item("Adapter la scène à la vidéo", &mut |a| a.doc.fit_scene());
+    }
     item("Mettre au premier plan", &mut |a| a.doc.move_layer(id, 0));
     item("Mettre à l'arrière-plan", &mut |a| a.doc.move_layer(id, n));
     item("Supprimer", &mut |a| a.doc.delete());

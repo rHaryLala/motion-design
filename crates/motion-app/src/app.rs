@@ -1,13 +1,14 @@
 //! État de l'application et enchaînement des écrans.
 
-use crate::doc::{Doc, Drag};
+use crate::doc::{Doc, Drag, Media};
 use crate::engine::{Engine, preview_fps};
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::{export, home, inspector, library, sounds, stage, timeline};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
-use motion_core::{Aspect, Asset, Audio, Project, Scene};
+use motion_core::video;
+use motion_core::{Aspect, Asset, Audio, Project, Scene, Video};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -29,9 +30,20 @@ enum FileMsg {
     Closed,
     Open(PathBuf),
     Save(PathBuf),
-    Image(Result<Arc<Asset>, String>, Option<u64>, Option<motion_core::Vec2>),
+    /// Image ou vidéo, calque à remplacer, et sinon endroit où la poser.
+    Media(Result<Media, String>, Option<u64>, Option<motion_core::Vec2>),
+    /// Vidéo choisie à la place de celle qu'on ne trouvait plus.
+    Found(Result<Media, String>, Arc<Video>),
     Sound(Result<Arc<Audio>, String>, Option<u64>),
     ExportTo(PathBuf),
+}
+
+/// Fichiers proposés dans la boîte de dialogue.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pick {
+    Photo,
+    Video,
+    Both,
 }
 
 /// Ce qu'on fera une fois la question « enregistrer ? » réglée.
@@ -48,6 +60,8 @@ pub enum Dialog {
     Export,
     Unsaved(Next),
     Shortcuts,
+    /// Des vidéos du projet ne sont plus là où elles étaient.
+    Lost,
 }
 
 struct Toast {
@@ -75,6 +89,11 @@ impl Thumbs {
         engine.thumb(key.into(), p, t, w);
         self.0.insert(key.into(), None);
         None
+    }
+
+    /// Oublie les images des fichiers du projet précédent.
+    fn forget_files(&mut self) {
+        self.0.retain(|k, _| !k.starts_with("film:") && !k.starts_with("photo:"));
     }
 
     pub fn peek(&self, key: &str) -> Option<&TextureHandle> {
@@ -121,6 +140,11 @@ pub fn data_dir() -> Option<PathBuf> {
     let d = directories::ProjectDirs::from("", "", "Motion Design")?.data_local_dir().to_path_buf();
     std::fs::create_dir_all(&d).ok()?;
     Some(d)
+}
+
+/// Copies légères des vidéos. Elles se refont toutes seules si on les efface.
+fn light_dir() -> PathBuf {
+    data_dir().unwrap_or_else(std::env::temp_dir).join("apercus")
 }
 
 pub fn recovery_file() -> Option<PathBuf> {
@@ -190,6 +214,7 @@ impl App {
         self.doc = Doc::new(p, path);
         self.doc.tidy();
         self.scene_seen.clear();
+        self.thumbs.forget_files();
         self.open = true;
         self.play = None;
         self.rec = false;
@@ -199,6 +224,16 @@ impl App {
         self.dialog = Dialog::None;
         self.autosave = (Instant::now(), self.doc.project.clone());
         self.go_scene(0);
+        self.prepare_videos();
+        if !self.doc.project.lost_videos().is_empty() {
+            self.dialog = Dialog::Lost;
+        }
+    }
+
+    /// Lance les copies légères et la lecture des sons qui ne le sont pas encore.
+    fn prepare_videos(&self) {
+        let dir = light_dir();
+        self.doc.project.videos.values().for_each(|v| v.prepare(&dir));
     }
 
     pub fn load(&mut self, path: &Path) {
@@ -255,15 +290,72 @@ impl App {
         });
     }
 
-    pub fn ask_image(&mut self, on: Option<u64>) {
+    /// Choisit une photo ou une vidéo à ajouter, ou à mettre à la place du calque `on`.
+    pub fn ask_media(&mut self, on: Option<u64>, pick: Pick) {
         self.ask(move |d, tx| {
-            let d = d
-                .set_title("Choisir une image")
-                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
+            let d = match pick {
+                Pick::Photo => d.set_title("Choisir une photo").add_filter("Photos", &PHOTOS),
+                Pick::Video => d.set_title("Choisir une vidéo").add_filter("Vidéos", &video::EXTENSIONS),
+                Pick::Both => d
+                    .set_title("Choisir une photo ou une vidéo")
+                    .add_filter("Photos et vidéos", &[&PHOTOS[..], &video::EXTENSIONS[..]].concat()),
+            };
             if let Some(p) = d.pick_file() {
-                _ = tx.send(FileMsg::Image(read_image(&p), on, None));
+                _ = tx.send(FileMsg::Media(read_media(&p), on, None));
             }
         });
+    }
+
+    /// Demande où se trouve maintenant une vidéo déplacée.
+    pub fn ask_lost(&mut self, lost: Arc<Video>) {
+        self.ask(move |d, tx| {
+            let d = d.set_title(format!("Où est « {} » ?", lost.name)).add_filter("Vidéos", &video::EXTENSIONS);
+            if let Some(p) = d.pick_file() {
+                _ = tx.send(FileMsg::Found(read_media(&p), lost));
+            }
+        });
+    }
+
+    /// Remet une vidéo retrouvée à sa place, puis cherche les autres dans le même dossier.
+    fn found(&mut self, lost: &Arc<Video>, v: Arc<Video>) {
+        let dir = v.path.parent().map(Path::to_path_buf);
+        self.doc.relink(lost, v);
+        for (_, l) in self.doc.project.lost_videos() {
+            if let Some(v) = l.find(dir.as_deref()) {
+                self.doc.relink(&l, Arc::new(v));
+            }
+        }
+        self.prepare_videos();
+        self.scene_seen.clear();
+        match self.doc.project.lost_videos().len() {
+            0 => {
+                self.say("Tout est retrouvé. Pense à enregistrer le projet.");
+                if self.dialog == Dialog::Lost {
+                    self.dialog = Dialog::None;
+                }
+            }
+            1 => self.say("Vidéo retrouvée. Il en reste une à chercher."),
+            n => self.say(format!("Vidéo retrouvée. Il en reste {n} à chercher.")),
+        }
+    }
+
+    /// Pose une image ou une vidéo dans la scène.
+    fn add(&mut self, m: Media, on: Option<u64>, at: Option<motion_core::Vec2>) {
+        let empty = self.doc.scene().layers.is_empty();
+        let length = if let Media::Video(v) = &m { Some(v.duration) } else { None };
+        self.doc.import(m, on, at, 0.0);
+        self.prepare_videos();
+        if let Some(d) = length {
+            // La scène a pu changer de durée : on reste dedans.
+            let t = self.scene_time();
+            self.seek_in_scene(t);
+            let scene = self.doc.scene().duration;
+            if empty {
+                self.say(format!("La scène dure maintenant {scene:.1} s, comme la vidéo"));
+            } else if d > scene + 0.5 {
+                self.say(format!("Vidéo de {d:.1} s dans une scène de {scene:.1} s : « Adapter la scène » la montre en entier"));
+            }
+        }
     }
 
     /// Le système n'annonce « coller » que si son presse-papiers est rempli : on y met le nom.
@@ -642,10 +734,10 @@ impl App {
                 FileMsg::Open(p) => self.leave(Next::Open(p)),
                 FileMsg::Save(p) => self.save_to(p),
                 FileMsg::ExportTo(p) => self.export.path = Some(p),
-                FileMsg::Image(Ok(a), on, at) if self.open => {
-                    self.doc.import(a, on, at, 0.0);
-                }
-                FileMsg::Image(Ok(_), ..) => {}
+                FileMsg::Media(Ok(m), on, at) if self.open => self.add(m, on, at),
+                FileMsg::Media(Ok(_), ..) => {}
+                FileMsg::Found(Ok(Media::Video(v)), lost) if self.open => self.found(&lost, v),
+                FileMsg::Found(Ok(_), _) => {}
                 FileMsg::Sound(Ok(a), on) if self.open => {
                     if let Some(b) = a.rhythm.beat {
                         self.say(format!("Rythme trouvé : {} temps par minute", sounds::tempo(b)));
@@ -654,12 +746,18 @@ impl App {
                 }
                 FileMsg::Sound(Ok(_), _) => {}
                 FileMsg::Sound(Err(e), _) => self.fail(e),
-                FileMsg::Image(Err(e), ..) => self.fail(e),
+                FileMsg::Media(Err(e), ..) | FileMsg::Found(Err(e), _) => self.fail(e),
             }
         }
         // Fichiers glissés depuis l'Explorateur.
         let files = ctx.input(|i| i.raw.dropped_files.clone());
-        let at = ctx.input(|i| i.pointer.latest_pos()).and_then(|p| self.stage.to_project(p));
+        if files.is_empty() {
+            return;
+        }
+        let spot = file_pos(ctx);
+        let at = spot.and_then(|p| self.stage.to_project(p));
+        // Seule la première vidéo prend la place de la photo visée.
+        let mut on = spot.filter(|_| self.open).and_then(|p| stage::photo_at(self, p));
         for f in files {
             let p = f.path().to_path_buf();
             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("motion")) {
@@ -667,7 +765,8 @@ impl App {
             } else if self.open && is_sound(&p) {
                 self.in_background(move |tx| _ = tx.send(FileMsg::Sound(read_sound(&p), None)));
             } else if self.open {
-                self.in_background(move |tx| _ = tx.send(FileMsg::Image(read_image(&p), None, at)));
+                let on = if is_video(&p) { on.take() } else { None };
+                self.in_background(move |tx| _ = tx.send(FileMsg::Media(read_media(&p), on, at)));
             }
         }
     }
@@ -806,6 +905,7 @@ impl App {
                     _ => {}
                 }
             }
+            Dialog::Lost => self.lost(ctx),
             Dialog::Shortcuts => {
                 let r = Modal::new(Id::unique("aide")).frame(modal()).show(ctx, |ui| {
                     ui.set_width(430.0);
@@ -849,6 +949,41 @@ impl App {
                     self.dialog = Dialog::None;
                 }
             }
+        }
+    }
+
+    /// Vidéos introuvables, à retrouver une par une. Celles rangées ensemble reviennent ensemble.
+    fn lost(&mut self, ctx: &Context) {
+        let list = self.doc.project.lost_videos();
+        let mut find = None;
+        let r = Modal::new(Id::unique("introuvables")).frame(modal()).show(ctx, |ui| {
+            ui.set_width(440.0);
+            let title = if list.len() > 1 { "Des vidéos sont introuvables" } else { "Une vidéo est introuvable" };
+            ui.label(strong(title, 18.0));
+            ui.label(weak("Le projet retient où sont tes vidéos, sans les copier. Celles-ci ont été déplacées, renommées ou supprimées."));
+            ui.add_space(6.0);
+            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (_, v) in &list {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if primary(ui, "Retrouver…", 30.0).clicked() {
+                                find = Some(v.clone());
+                            }
+                            ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
+                                let path = v.path.display().to_string();
+                                ui.add(Label::new(strong(&*v.name, 13.5)).truncate()).on_hover_text(path);
+                            });
+                        });
+                    });
+                }
+            });
+            ui.add_space(6.0);
+            ui.button("Plus tard").on_hover_text("Un cadre rayé les remplace en attendant").clicked()
+        });
+        if r.inner || list.is_empty() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.dialog = Dialog::None;
+        } else if let Some(v) = find {
+            self.ask_lost(v);
         }
     }
 
@@ -899,8 +1034,50 @@ pub fn file_name(s: &str) -> String {
     if t.is_empty() { "Sans titre".into() } else { t.into() }
 }
 
-fn is_sound(p: &Path) -> bool {
-    p.extension().is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+const PHOTOS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
+
+fn has_ext(p: &Path, list: &[&str]) -> bool {
+    p.extension().is_some_and(|e| list.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+pub fn is_sound(p: &Path) -> bool {
+    has_ext(p, &EXTENSIONS)
+}
+
+pub fn is_video(p: &Path) -> bool {
+    has_ext(p, &video::EXTENSIONS)
+}
+
+/// Où se trouve la souris pendant qu'on tient un fichier venu d'ailleurs.
+#[cfg(windows)]
+pub fn file_pos(ctx: &Context) -> Option<Pos2> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetCursorPos(p: *mut Point) -> i32;
+    }
+    // La fenêtre d'où vient le fichier garde la souris : la nôtre n'en reçoit aucune nouvelle.
+    let mut p = Point { x: 0, y: 0 };
+    // SAFETY: `p` est un POINT valide, le seul argument de cette fonction de Windows.
+    if unsafe { GetCursorPos(&mut p) } == 0 {
+        return ctx.pointer_latest_pos();
+    }
+    let k = ctx.pixels_per_point();
+    let window = ctx.input(|i| i.viewport().inner_rect)?;
+    Some(pos2(p.x as f32 / k, p.y as f32 / k) - window.min.to_vec2())
+}
+
+#[cfg(not(windows))]
+pub fn file_pos(ctx: &Context) -> Option<Pos2> {
+    ctx.pointer_latest_pos()
+}
+
+fn read_media(p: &Path) -> Result<Media, String> {
+    if is_video(p) { Video::open(p).map(|v| Media::Video(Arc::new(v))) } else { read_image(p).map(Media::Image) }
 }
 
 fn read_sound(p: &Path) -> Result<Arc<Audio>, String> {
@@ -958,6 +1135,10 @@ impl eframe::App for App {
             let s = self.doc.project.scene_start(self.doc.scene);
             let range = s..s + self.doc.scene().duration;
             let playing = self.play.is_some();
+            // Une copie légère avance : ses images remplacent peu à peu les provisoires.
+            if self.doc.project.videos.values().any(|v| v.progress().is_some()) {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
             self.engine.update(&self.doc.project, self.time, playing, calm, self.stage.pixels.max(16), range);
             if playing {
                 ctx.request_repaint();
@@ -1000,6 +1181,7 @@ mod tests {
     fn sound_files_are_recognised_by_their_extension() {
         assert!(is_sound(Path::new("Ma musique.MP3")) && is_sound(Path::new("a.b.m4a")));
         assert!(!is_sound(Path::new("photo.png")) && !is_sound(Path::new("mp3")));
+        assert!(is_video(Path::new("Reel.MP4")) && is_video(Path::new("a.b.mkv")) && !is_video(Path::new("a.m4a")));
     }
 
     #[test]

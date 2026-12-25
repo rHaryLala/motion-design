@@ -125,10 +125,33 @@ pub struct Doc {
     clipboard: Option<Clip>,
 }
 
+/// Image ou vidéo venue d'un fichier.
+#[derive(Clone)]
+pub enum Media {
+    Image(Arc<Asset>),
+    Video(Arc<Video>),
+}
+
+impl Media {
+    fn size(&self) -> (f32, f32) {
+        match self {
+            Media::Image(a) => (a.image.width() as f32, a.image.height() as f32),
+            Media::Video(v) => (v.width as f32, v.height as f32),
+        }
+    }
+}
+
+/// Vrai si le calque remplit toute l'image à l'instant `t`.
+pub fn covers(p: &Project, l: &Layer, t: f64) -> bool {
+    let b = scene::content_area(l, t).mapped(&scene::layer_proj(p, l, t));
+    let (w, h) = (p.width as f32, p.height as f32);
+    b.x0 <= w * 0.03 && b.y0 <= h * 0.03 && b.x1 >= w * 0.97 && b.y1 >= h * 0.97
+}
+
 /// Ce qui a été copié, avec les fichiers dont il a besoin.
 #[derive(Clone)]
 enum Clip {
-    Layer(Layer, Vec<(u64, Arc<Asset>)>),
+    Layer(Layer, Option<Media>),
     Sound(Sound, Arc<Audio>),
 }
 
@@ -216,6 +239,11 @@ impl Doc {
             self.committed = self.project.clone();
             self.tidy();
         }
+    }
+
+    /// Durée de la scène affichée avant le geste en cours.
+    pub fn settled_duration(&self) -> f64 {
+        self.committed.scenes.get(self.scene).map_or(self.scene().duration, |s| s.duration)
     }
 
     pub fn dirty(&self) -> bool {
@@ -396,20 +424,28 @@ impl Doc {
         let k = size / w.max(h);
         let asset = self.project.new_id();
         self.project.assets.insert(asset, a);
-        Kind::Image(ImageProps { asset, size: vec2(w * k, h * k).into(), radius: 0.0, look })
+        Kind::Image(ImageProps { asset, size: vec2(w * k, h * k).into(), radius: 0.0, look, video: None })
     }
 
-    /// Ajoute une image, ou remplace celle du calque `on`.
-    pub fn import(&mut self, a: Arc<Asset>, on: Option<u64>, at: Option<Vec2>, t: f64) -> u64 {
-        let (iw, ih) = (a.image.width() as f32, a.image.height() as f32);
+    /// Ajoute une image ou une vidéo, ou la met à la place de celle du calque `on`.
+    pub fn import(&mut self, m: Media, on: Option<u64>, at: Option<Vec2>, t: f64) -> u64 {
+        let (iw, ih) = m.size();
         if let Some(id) = on
             && let Some(Kind::Image(_)) = self.scene().layer(id).map(|l| &l.kind)
         {
-            let asset = self.project.new_id();
-            self.project.assets.insert(asset, a);
+            let (asset, video) = match m {
+                Media::Image(a) => {
+                    let id = self.project.new_id();
+                    self.project.assets.insert(id, a);
+                    (id, false)
+                }
+                Media::Video(v) => (self.project.keep_video(v), true),
+            };
             let l = self.scene_mut().layer_mut(id).unwrap();
             let Kind::Image(p) = &mut l.kind else { unreachable!() };
             p.asset = asset;
+            // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son.
+            p.video = video.then(|| Take { from: 0.0, skip: 0.0, ..p.video.unwrap_or_default() });
             // Même encombrement que l'ancienne photo, aux proportions de la nouvelle.
             p.size.map(|s| {
                 let k = (s.x / iw).min(s.y / ih).max(s.x.max(s.y) / iw.max(ih) * 0.8);
@@ -418,6 +454,10 @@ impl Doc {
             self.sel = Some(id);
             return id;
         }
+        let a = match m {
+            Media::Image(a) => a,
+            Media::Video(v) => return self.add_video(v),
+        };
         let (w, h) = (self.project.width as f32, self.project.height as f32);
         let name = a.name.clone();
         let size = (w * 0.8 / iw).min(h * 0.8 / ih) * iw.max(ih);
@@ -429,6 +469,67 @@ impl Doc {
         self.scene_mut().layers.push(l);
         self.sel = Some(id);
         id
+    }
+
+    /// Pose une vidéo. Au format du projet, elle remplit l'image derrière les titres ;
+    /// sinon elle tient en entier, devant.
+    fn add_video(&mut self, v: Arc<Video>) -> u64 {
+        let (w, h) = (self.project.width as f32, self.project.height as f32);
+        let (iw, ih) = (v.width as f32, v.height as f32);
+        let (kx, ky) = (w / iw, h / ih);
+        let full = (0.8..=1.25).contains(&(kx / ky));
+        let k = if full { kx.max(ky) } else { kx.min(ky) };
+        let length = v.duration;
+        let name = v.path.file_stem().map_or(v.name.clone(), |n| n.to_string_lossy().into_owned());
+        let asset = self.project.keep_video(v);
+        let size = vec2(iw * k, ih * k).into();
+        let look = PhotoLook::default();
+        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look, video: Some(Take::default()) });
+        let id = self.project.new_id();
+        if self.scene().layers.is_empty() {
+            self.scene_mut().set_duration(length);
+        }
+        let mut l = Layer::new(id, &name, kind, 0.0, self.scene().duration);
+        l.pos = vec2(w / 2.0, h / 2.0).into();
+        let layers = &self.scene().layers;
+        let backs = layers.iter().take_while(|l| covers(&self.project, l, l.rest_time() - l.start)).count();
+        let at = if full { backs } else { layers.len() };
+        self.scene_mut().layers.insert(at, l);
+        self.sel = Some(id);
+        id
+    }
+
+    /// Vidéo montrée par le calque choisi.
+    pub fn video(&self) -> Option<&Arc<Video>> {
+        self.video_of(self.layer()?)
+    }
+
+    pub fn video_of(&self, l: &Layer) -> Option<&Arc<Video>> {
+        match &l.kind {
+            Kind::Image(i) if i.video.is_some() => self.project.videos.get(&i.asset),
+            _ => None,
+        }
+    }
+
+    /// Donne à la scène la durée de ce qu'il reste à voir de la vidéo choisie.
+    pub fn fit_scene(&mut self) {
+        let Some(total) = self.video().map(|v| v.duration) else { return };
+        let Some((id, start, left)) = self.layer().and_then(|l| Some((l.id, l.start, l.take()?.left(total)))) else {
+            return;
+        };
+        self.scene_mut().set_duration(start + left);
+        let end = self.scene().duration;
+        if let Some(l) = self.scene_mut().layer_mut(id) {
+            l.end = end.max(l.start + 0.1);
+        }
+    }
+
+    /// Remet à sa place une vidéo retrouvée, y compris dans les étapes d'annulation.
+    pub fn relink(&mut self, lost: &Arc<Video>, found: Arc<Video>) {
+        let steps = self.undo.iter_mut().chain(&mut self.redo);
+        for p in steps.chain([&mut self.project, &mut self.committed]) {
+            p.videos.values_mut().filter(|v| **v == *lost).for_each(|v| *v = found.clone());
+        }
     }
 
     // ------------------------------------------------------------ calques
@@ -503,19 +604,18 @@ impl Doc {
         }
         let l = self.layer().cloned()?;
         let name = l.name.clone();
-        let assets = match &l.kind {
-            Kind::Image(i) => {
-                self.project.assets.get(&i.asset).map(|a| (i.asset, a.clone())).into_iter().collect()
-            }
-            _ => Vec::new(),
+        let media = match &l.kind {
+            Kind::Image(i) if i.video.is_some() => self.project.videos.get(&i.asset).cloned().map(Media::Video),
+            Kind::Image(i) => self.project.assets.get(&i.asset).cloned().map(Media::Image),
+            _ => None,
         };
-        self.clipboard = Some(Clip::Layer(l, assets));
+        self.clipboard = Some(Clip::Layer(l, media));
         Some(name)
     }
 
     pub fn paste(&mut self, t: f64) {
-        let (mut l, assets) = match self.clipboard.clone() {
-            Some(Clip::Layer(l, assets)) => (l, assets),
+        let (mut l, media) = match self.clipboard.clone() {
+            Some(Clip::Layer(l, media)) => (l, media),
             Some(Clip::Sound(mut s, a)) => {
                 s.id = self.project.new_id();
                 s.audio = self.keep_audio(a);
@@ -526,21 +626,21 @@ impl Doc {
             }
             None => return,
         };
-        for (old, a) in assets {
-            // Le collage peut se faire dans un autre projet, où ce numéro désigne autre chose.
-            let new = match self.project.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
+        // Le collage peut se faire dans un autre projet, où ce numéro désigne autre chose.
+        let new = match media {
+            Some(Media::Video(v)) => Some(self.project.keep_video(v)),
+            Some(Media::Image(a)) => Some(match self.project.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
                 Some((id, _)) => *id,
                 None => {
                     let id = self.project.new_id();
                     self.project.assets.insert(id, a);
                     id
                 }
-            };
-            if let Kind::Image(i) = &mut l.kind
-                && i.asset == old
-            {
-                i.asset = new;
-            }
+            }),
+            None => None,
+        };
+        if let (Kind::Image(i), Some(new)) = (&mut l.kind, new) {
+            i.asset = new;
         }
         l.id = self.project.new_id();
         let end = self.scene().duration;
@@ -874,7 +974,7 @@ mod tests {
         let id = d.insert(Element::Object(0), Some(vec2(400.0, 700.0)), 0.0);
         d.apply(id, Drag::Enter(Preset::Pop));
         let before = d.layer().unwrap().clone();
-        assert_eq!(d.import(templates::object(2), Some(id), None, 0.0), id);
+        assert_eq!(d.import(Media::Image(templates::object(2)), Some(id), None, 0.0), id);
         let l = d.layer().unwrap();
         assert_eq!((l.pos.v, l.enter), (before.pos.v, before.enter));
         let (Kind::Image(a), Kind::Image(b)) = (&before.kind, &l.kind) else { panic!() };
@@ -882,6 +982,112 @@ mod tests {
         let r = b.size.v.x / b.size.v.y;
         let o = templates::object(2);
         assert!((r - o.image.width() as f32 / o.image.height() as f32).abs() < 0.01);
+    }
+
+    fn video(name: &str) -> Arc<Video> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../motion-core/tests/videos/");
+        Arc::new(Video::open(&PathBuf::from(dir).join(name)).unwrap())
+    }
+
+    #[test]
+    fn a_video_in_an_empty_scene_gives_it_its_duration() {
+        let mut d = doc();
+        assert!(d.scene().layers.is_empty());
+        let v = video("ecran.mkv");
+        let id = d.import(Media::Video(v.clone()), None, None, 0.0);
+        let l = d.scene().layer(id).unwrap().clone();
+        assert!((d.scene().duration - v.duration).abs() < 1e-6 && (l.end - v.duration).abs() < 1e-6 && l.start == 0.0);
+        assert_eq!((l.name.as_str(), d.sel), ("ecran", Some(id)));
+        // Paysage dans un projet vertical : elle se voit en entier.
+        let Kind::Image(i) = &l.kind else { panic!() };
+        assert!((i.size.v.x - 1080.0).abs() < 1.0 && i.size.v.y < 1920.0, "{:?}", i.size.v);
+        assert!(!covers(&d.project, &l, 0.0));
+        assert_eq!(d.video(), Some(&v));
+    }
+
+    #[test]
+    fn a_video_shaped_like_the_project_goes_behind_the_titles() {
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let back = d.insert(Element::Shape(ShapeKind::Rect), None, 0.0);
+        let Kind::Shape(s) = &mut d.layer_mut().unwrap().kind else { panic!() };
+        s.size = vec2(1920.0, 1080.0).into();
+        let title = d.insert(Element::Title, None, 0.0);
+        let before = d.scene().duration;
+        let id = d.import(Media::Video(video("ecran.mkv")), None, Some(vec2(10.0, 10.0)), 0.0);
+        assert_eq!(names(&d), [title, id, back]);
+        let l = d.layer().unwrap();
+        assert!(covers(&d.project, l, 0.0) && l.end == before && d.scene().duration == before);
+        // Une vidéo d'un autre format se pose devant.
+        let tall = d.import(Media::Video(video("telephone.mp4")), None, None, 0.0);
+        assert_eq!(names(&d), [tall, title, id, back]);
+    }
+
+    #[test]
+    fn a_photo_becomes_a_video_and_back() {
+        let mut d = doc();
+        let id = d.insert(Element::Object(0), Some(vec2(400.0, 700.0)), 0.0);
+        d.apply(id, Drag::Enter(Preset::Pop));
+        let before = d.layer().unwrap().clone();
+        assert_eq!(d.import(Media::Video(video("images-b.mp4")), Some(id), None, 0.0), id);
+        let l = d.layer().unwrap();
+        assert_eq!((l.pos.v, l.enter, l.start, l.end), (before.pos.v, before.enter, before.start, before.end));
+        assert_eq!(l.take(), Some(&Take::default()));
+        let k = d.layer_mut().unwrap().take_mut().unwrap();
+        (k.from, k.volume, k.looped) = (0.4, 0.3, true);
+        // Une autre vidéo se montre depuis son début, avec le même volume.
+        d.import(Media::Video(video("ecran.mkv")), Some(id), None, 0.0);
+        let k = *d.layer().unwrap().take().unwrap();
+        assert_eq!((k.from, k.volume, k.looped), (0.0, 0.3, true));
+        d.import(Media::Image(templates::object(1)), Some(id), None, 0.0);
+        assert!(d.layer().unwrap().take().is_none() && d.video().is_none());
+        d.project.drop_unused_assets();
+        assert!(d.project.videos.is_empty());
+    }
+
+    #[test]
+    fn a_scene_can_take_the_length_of_what_is_left_of_a_video() {
+        let mut d = doc();
+        d.insert(Element::Title, None, 0.0);
+        let v = video("ecran.mkv");
+        let id = d.import(Media::Video(v.clone()), None, None, 0.0);
+        let l = d.scene_mut().layer_mut(id).unwrap();
+        (l.start, l.take_mut().unwrap().from) = (0.5, 0.25);
+        d.fit_scene();
+        let want = 0.5 + v.duration - 0.25;
+        assert!((d.scene().duration - want).abs() < 1e-6, "{} {want}", d.scene().duration);
+        assert!((d.layer().unwrap().end - want).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_video_can_be_pasted_into_another_project() {
+        let mut d = doc();
+        d.import(Media::Video(video("images-b.mp4")), None, None, 0.0);
+        d.copy();
+        let mut e = Doc::new((templates::ALL[0].build)(Aspect::Tall), None);
+        e.clipboard = d.clipboard.clone();
+        e.paste(0.0);
+        assert_eq!(e.video().map(|v| &v.path), d.video().map(|v| &v.path));
+        // Deux collages ne gardent qu'un fichier.
+        e.paste(0.0);
+        assert_eq!(e.project.videos.len(), 1);
+    }
+
+    #[test]
+    fn a_found_video_comes_back_even_in_undo_steps() {
+        let mut d = doc();
+        let v = video("images-b.mp4");
+        let lost = Arc::new(Video::lost("Z:/ailleurs/clip.mp4".into(), v.width, v.height, v.duration));
+        d.import(Media::Video(lost), None, None, 0.0);
+        d.commit();
+        d.insert(Element::Title, None, 0.0);
+        d.commit();
+        let (_, lost) = d.project.lost_videos().pop().unwrap();
+        d.relink(&lost, v.clone());
+        assert!(d.project.lost_videos().is_empty() && !d.commit());
+        d.undo();
+        assert!(d.project.lost_videos().is_empty() && d.project.videos.values().eq([&v]));
+        d.redo();
+        assert!(d.project.lost_videos().is_empty());
     }
 
     #[test]

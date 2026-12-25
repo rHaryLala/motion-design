@@ -1,4 +1,5 @@
 pub mod export;
+pub mod film;
 pub mod home;
 pub mod inspector;
 pub mod library;

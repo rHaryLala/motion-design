@@ -1,7 +1,7 @@
 //! Bibliothèque : tout ce qu'on peut glisser sur l'image ou dans la timeline.
 
 use super::home::{round_corners, template_image};
-use crate::app::App;
+use crate::app::{App, Pick};
 use crate::doc::{Doc, Drag, Effect, Element};
 use crate::theme::*;
 use eframe::egui::*;
@@ -96,14 +96,7 @@ fn scenes(app: &mut App, ui: &mut Ui) {
 fn elements(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un élément sur l'image, ou clique pour le poser au centre.");
     ui.add_space(2.0);
-    let r = ui.add(Button::new(strong("Importer une image…", 13.0)).min_size(vec2(ui.available_width(), 34.0)));
-    if r.on_hover_text("PNG transparent, JPG, WebP. Tu peux aussi glisser le fichier depuis l'Explorateur.").clicked() {
-        app.ask_image(None);
-    }
-    let r = ui.add(Button::new(strong("Importer une musique ou un son…", 13.0)).min_size(vec2(ui.available_width(), 34.0)));
-    if r.on_hover_text("MP3, WAV, M4A, OGG, FLAC. Tu peux aussi glisser le fichier depuis l'Explorateur.").clicked() {
-        app.ask_sound(None);
-    }
+    imports(app, ui);
     group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Ticker].map(Drag::Element));
     let shapes: Vec<Drag> = ShapeKind::ALL.iter().map(|s| Drag::Element(Element::Shape(s.0))).collect();
     group(app, ui, "Formes", &shapes);
@@ -112,6 +105,39 @@ fn elements(app: &mut App, ui: &mut Ui) {
     group(app, ui, "Décors animés", &decors);
     let objects: Vec<Drag> = (0..templates::OBJECTS.len()).map(|i| Drag::Element(Element::Object(i))).collect();
     group(app, ui, "Objets détourés", &objects);
+}
+
+/// Trois grands boutons pour faire entrer ses propres fichiers.
+fn imports(app: &mut App, ui: &mut Ui) {
+    let list = [
+        ("Photo", Icon::Image, "PNG transparent, JPG, WebP"),
+        ("Vidéo", Icon::Film, "MP4, MOV, MKV"),
+        ("Son", Icon::Note, "MP3, WAV, M4A, OGG, FLAC"),
+    ];
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let w = ((ui.available_width() - 12.0) / 3.0).max(40.0);
+        for (i, (name, pic, files)) in list.into_iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 62.0), Sense::click());
+            let hot = resp.hovered();
+            ui.painter().rect_filled(r, 8, if hot { HOVER } else { CARD });
+            ui.painter().rect_stroke(r, 8, Stroke::new(1.0, if hot { LIME } else { LINE }), StrokeKind::Inside);
+            let c = if hot { LIME } else { TEXT };
+            icon(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 10.0), Vec2::splat(24.0)), pic, c);
+            let f = FontId::new(12.5, bold());
+            ui.painter().text(r.center_bottom() - vec2(0.0, 13.0), Align2::CENTER_CENTER, name, f, c);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Importer : {name}")));
+            let tip = format!("{files}. Tu peux aussi glisser le fichier depuis l'Explorateur.");
+            if resp.on_hover_text(tip).clicked() {
+                match i {
+                    0 => app.ask_media(None, Pick::Photo),
+                    1 => app.ask_media(None, Pick::Video),
+                    _ => app.ask_sound(None),
+                }
+            }
+        }
+    });
 }
 
 fn motion(app: &mut App, ui: &mut Ui) {

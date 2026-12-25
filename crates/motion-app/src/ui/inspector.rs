@@ -1,7 +1,7 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
 
-use super::{sounds, timeline};
-use crate::app::App;
+use super::{film, sounds, timeline};
+use crate::app::{App, Pick};
 use crate::doc::{Drag, Effect};
 use crate::theme::*;
 use eframe::egui::{self, *};
@@ -24,6 +24,8 @@ struct At {
 enum Act {
     Apply(Drag),
     Replace,
+    Find,
+    FitScene,
     Delete,
     Duplicate,
     See(f64, f64),
@@ -274,6 +276,12 @@ fn layer(app: &mut App, ui: &mut Ui) {
     let free = !before.locked;
     ui.add_enabled_ui(free, |ui| {
         key_section(ui, &mut l, at, app.frame_len());
+        match film::panel(app, ui, &mut l) {
+            None => {}
+            Some(film::Ask::Replace) => act = Some(Act::Replace),
+            Some(film::Ask::Find) => act = Some(Act::Find),
+            Some(film::Ask::FitScene) => act = Some(Act::FitScene),
+        }
         match &mut l.kind {
             Kind::Text(t) => {
                 section(ui, "Texte", |ui| text(ui, t, &mut app.focus_text, &mut l.name));
@@ -311,9 +319,11 @@ fn layer(app: &mut App, ui: &mut Ui) {
                 });
             }
             Kind::Image(i) => {
-                section(ui, "Photo", |ui| {
-                    let b = Button::new("Remplacer l'image…").min_size(vec2(ui.available_width(), 30.0));
-                    if ui.add(b).on_hover_text("La nouvelle image garde la place et les animations").clicked() {
+                let video = i.video.is_some();
+                section(ui, if video { "Image" } else { "Photo" }, |ui| {
+                    let b = Button::new("Remplacer la photo…").min_size(vec2(ui.available_width(), 30.0));
+                    let tip = "La nouvelle image garde la place et les animations. Une vidéo convient aussi.";
+                    if !video && ui.add(b).on_hover_text(tip).clicked() {
                         act = Some(Act::Replace);
                     }
                     apair(ui, "Taille", &mut i.size, at, ["L  ", "H  "], true);
@@ -388,7 +398,13 @@ fn layer(app: &mut App, ui: &mut Ui) {
         None => {}
         Some(Act::Delete) => app.doc.delete(),
         Some(Act::Duplicate) => app.doc.duplicate(),
-        Some(Act::Replace) => app.ask_image(app.doc.sel),
+        Some(Act::Replace) => app.ask_media(app.doc.sel, Pick::Both),
+        Some(Act::Find) => {
+            if let Some(v) = app.doc.video().cloned() {
+                app.ask_lost(v);
+            }
+        }
+        Some(Act::FitScene) => app.doc.fit_scene(),
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
     }
@@ -775,19 +791,19 @@ fn scene(app: &mut App, ui: &mut Ui) {
             }
         });
     }
-    let photos: Vec<(u64, u64)> = app
+    let photos: Vec<(u64, u64, bool)> = app
         .doc
         .scene()
         .layers
         .iter()
-        .filter_map(|l| if let Kind::Image(p) = &l.kind { Some((l.id, p.asset)) } else { None })
+        .filter_map(|l| if let Kind::Image(p) = &l.kind { Some((l.id, p.asset, p.video.is_some())) } else { None })
         .collect();
     if !photos.is_empty() {
-        section(ui, "Photos de la scène", |ui| {
-            ui.label(weak("Clique sur une photo pour la remplacer par la tienne.").size(12.0));
+        section(ui, "Photos et vidéos de la scène", |ui| {
+            ui.label(weak("Clique sur une image pour la remplacer par ta photo ou ta vidéo.").size(12.0));
             ui.horizontal_wrapped(|ui| {
-                for (id, asset) in photos {
-                    photo_tile(app, ui, id, asset);
+                for (id, asset, video) in photos {
+                    photo_tile(app, ui, id, asset, video);
                 }
             });
         });
@@ -813,7 +829,10 @@ fn scene(app: &mut App, ui: &mut Ui) {
     section(ui, "Fond", |ui| fill(ui, &mut app.doc.scene_mut().background, at, &sw, "Aucun"));
     section(ui, "Rythme", |ui| {
         let mut d = app.doc.scene().duration as f32;
-        if num(ui, "Durée", &mut d, 0.5..=15.0, 1.0, " s") {
+        // L'échelle suit la durée d'avant le geste : elle ne change pas sous la souris.
+        let was = app.doc.settled_duration() as f32;
+        let most = [15.0, 60.0, 300.0].into_iter().find(|m| was <= *m).unwrap_or(1200.0);
+        if num(ui, "Durée", &mut d, 0.5..=most, 1.0, " s") {
             app.doc.scene_mut().set_duration(d as f64);
         }
         num(ui, "Zoom lent", &mut app.doc.scene_mut().drift, -20.0..=20.0, 100.0, " %");
@@ -836,15 +855,41 @@ fn scene(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn photo_tile(app: &mut App, ui: &mut Ui, id: u64, asset: u64) {
+fn photo_tile(app: &mut App, ui: &mut Ui, id: u64, asset: u64, video: bool) {
     let (r, resp) = ui.allocate_exact_size(vec2(62.0, 62.0), Sense::click());
     ui.painter().rect_filled(r, 7, if resp.hovered() { HOVER } else { CARD });
-    let Some(a) = app.doc.project.assets.get(&asset).cloned() else { return };
-    let (w, h) = (a.image.width() as f32, a.image.height() as f32);
+    let p = &app.doc.project;
+    let (w, h, t) = if video {
+        let Some(v) = p.videos.get(&asset).cloned() else { return };
+        let (w, h) = (v.width as f32, v.height as f32);
+        (w, h, film::frame(app, &v, 0.0, 52.0 * (h / w).min(1.0)))
+    } else {
+        let Some(a) = p.assets.get(&asset).cloned() else { return };
+        let (w, h) = (a.image.width() as f32, a.image.height() as f32);
+        (w, h, photo(app, &a, 104.0 * (w / h).min(1.0)))
+    };
     let k = 52.0 / w.max(h);
-    // La vignette passe par le moteur de rendu, comme tout le reste.
-    let key = format!("photo:{:p}", std::sync::Arc::as_ptr(&a));
-    let t = app.thumbs.get(&app.engine, &key, || {
+    if let Some(t) = t {
+        let q = Rect::from_center_size(r.center(), vec2(w * k, h * k));
+        ui.painter().image(t.id(), q, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    if video {
+        film::badge(ui.painter(), r);
+    }
+    if resp.hovered() {
+        ui.painter().rect_stroke(r, 7, Stroke::new(1.5, LIME), StrokeKind::Inside);
+    }
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, if video { "Remplacer la vidéo" } else { "Remplacer la photo" }));
+    if resp.on_hover_text(if video { "Remplacer cette vidéo" } else { "Remplacer cette photo" }).clicked() {
+        app.ask_media(Some(id), Pick::Both);
+    }
+}
+
+/// Vignette d'une photo. Elle passe par le moteur de rendu, comme tout le reste.
+fn photo(app: &mut App, a: &std::sync::Arc<motion_core::Asset>, width: f32) -> Option<TextureHandle> {
+    let (w, h) = (a.image.width() as f32, a.image.height() as f32);
+    let key = format!("photo:{:p}", std::sync::Arc::as_ptr(a));
+    app.thumbs.get(&app.engine, &key, || {
         let mut p = motion_core::Project::empty("photo", w as u32, h as u32);
         let mut s = motion_core::Scene::new(1, "photo", 1.0, Fill::none());
         let kind = Kind::Image(motion_core::ImageProps {
@@ -852,23 +897,13 @@ fn photo_tile(app: &mut App, ui: &mut Ui, id: u64, asset: u64) {
             size: v2(w, h).into(),
             radius: 0.0,
             look: Default::default(),
+            video: None,
         });
         let mut l = Layer::new(2, "photo", kind, 0.0, 1.0);
         l.pos = v2(w / 2.0, h / 2.0).into();
         s.layers.push(l);
         p.scenes.push(s);
         p.assets.insert(1, a.clone());
-        (std::sync::Arc::new(p), 0.0, (w * k * 2.0) as u32)
-    });
-    if let Some(t) = t {
-        let q = Rect::from_center_size(r.center(), vec2(w * k, h * k));
-        ui.painter().image(t.id(), q, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
-    if resp.hovered() {
-        ui.painter().rect_stroke(r, 7, Stroke::new(1.5, LIME), StrokeKind::Inside);
-    }
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Remplacer la photo"));
-    if resp.on_hover_text("Remplacer cette photo").clicked() {
-        app.ask_image(Some(id));
-    }
+        (std::sync::Arc::new(p), 0.0, width as u32)
+    })
 }

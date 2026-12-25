@@ -1,6 +1,6 @@
 //! En bas : la bande des scènes, les calques de la scène affichée sur leur règle de temps, et les sons.
 
-use super::{dropped, hovering, sounds, stage};
+use super::{dropped, film, hovering, sounds, stage};
 use crate::app::App;
 use crate::doc::Drag;
 use crate::engine::preview_fps;
@@ -570,6 +570,19 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     let bar = Rect::from_min_max(pos2(ax.x(l.start), r.top() + 3.0), pos2(ax.x(l.end), r.bottom() - 3.0));
     let fill = if l.visible { col.gamma_multiply(if on { 1.0 } else { 0.72 }) } else { CARD };
     p.rect_filled(bar, 6, fill);
+    let film = l.take().copied().zip(app.doc.scene().layer(id).and_then(|l| app.doc.video_of(l)).cloned());
+    if let Some((k, v)) = &film {
+        let seen = bar.shrink(2.0);
+        let (lead, total) = (k.from + k.skip, v.duration);
+        // L'instant 0 du fichier est à gauche de la barre quand on a coupé le début.
+        let zero = bar.left() - lead as f32 * ax.px;
+        film::strip(app, &p, v, seen, zero, 1.0 / ax.px as f64, |t| k.source(t - lead, total));
+        p.rect_filled(seen, 4, if l.visible { Color32::from_black_alpha(70) } else { Color32::from_black_alpha(190) });
+        if let Some(x) = v.progress() {
+            let w = seen.width() * x.clamp(0.0, 1.0);
+            p.rect_filled(Rect::from_min_size(seen.left_bottom() - vec2(0.0, 2.5), vec2(w, 2.5)), 1, LIME);
+        }
+    }
 
     // Entrée et sortie : zones plus sombres, dont le bord se tire.
     let shade = Color32::from_black_alpha(80);
@@ -598,6 +611,16 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     }
     let label = if parts.is_empty() { l.name.clone() } else { format!("{}   ({})", l.name, parts.join(", ")) };
     let ink = if l.visible { Color32::WHITE } else { WEAK };
+    let label = match &film {
+        Some((_, v)) if v.is_lost() => format!("{} — fichier introuvable", l.name),
+        _ => label,
+    };
+    if film.is_some() {
+        // Le nom se lit sur n'importe quelle image.
+        let g = p.layout_no_wrap(label.clone(), FontId::new(11.5, bold()), ink);
+        let q = Rect::from_center_size(pos2(tx + g.size().x / 2.0, bar.center().y), g.size() + vec2(10.0, 2.0));
+        p.with_clip_rect(bar.shrink(2.0).intersect(p.clip_rect())).rect_filled(q, 4, Color32::from_black_alpha(130));
+    }
     p.with_clip_rect(bar.intersect(p.clip_rect())).text(
         pos2(tx, bar.center().y),
         Align2::LEFT_CENTER,
