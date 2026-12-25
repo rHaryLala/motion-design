@@ -7,6 +7,8 @@ use crate::rhythm::Beat;
 
 /// Deux instants plus proches que cela sont le même.
 const SAME: f64 = 1e-3;
+/// Temps de lecture gardé, au moins, entre la dernière arrivée et la transition.
+const READ: f64 = 0.4;
 
 impl Project {
     /// Tempo d'un son : corrigé à la main, ou trouvé à l'écoute.
@@ -110,6 +112,7 @@ impl Grid {
     /// Cale les calques d'une scène qui commence à `from`. Renvoie la durée qu'il leur faut.
     fn place(&self, s: &mut Scene, from: f64, followed: bool) -> f64 {
         let old: Vec<f64> = s.layers.iter().map(settled).collect();
+        let tail = if followed && s.transition.kind != TransitionKind::Cut { s.transition.dur as f64 } else { 0.0 };
         let mut order: Vec<usize> = (0..s.layers.len()).filter(|i| !s.layers[*i].locked).collect();
         order.sort_by(|a, b| arrival(&s.layers[*a]).total_cmp(&arrival(&s.layers[*b])));
         let halves: Vec<f64> = self.at.windows(2).map(|w| (w[0] + w[1]) / 2.0).chain(self.at.iter().copied()).collect();
@@ -126,6 +129,11 @@ impl Grid {
                 let to = self.near(from + t, |_| true).filter(|b| fits(*b));
                 let half = || closest(from + t, halves.iter().copied().filter(|b| self.covers(from + t) && fits(*b)));
                 shift = if set { 0.0 } else { to.or_else(half).map_or(0.0, |b| b - from - t) };
+                // Plus tard, il n'aurait plus le temps d'être lu : on le fait venir plus tôt.
+                if shift > 0.0 && s.duration - tail - old[i] < shift + READ {
+                    let sooner = halves.iter().copied().filter(|b| *b <= from + t && fits(*b));
+                    shift = closest(from + t, sooner).map_or(shift, |b| b - from - t);
+                }
             }
             (was, now) = (t, t + shift);
             if shift.abs() > SAME {
@@ -135,14 +143,12 @@ impl Grid {
         for l in &mut s.layers {
             self.pulse(l, from);
         }
-        let tail = if followed && s.transition.kind != TransitionKind::Cut { s.transition.dur as f64 } else { 0.0 };
         let mut need: f64 = 0.0;
         for (l, old) in s.layers.iter().zip(old) {
-            // Ce qui était déjà coupé, ou recouvert par la transition, était un choix.
-            if old + tail <= s.duration + SAME {
-                need = need.max(settled(l) + tail);
-            } else if old <= s.duration + SAME {
-                need = need.max(settled(l));
+            // Un calque déjà coupé par la fin de la scène l'était exprès. Les autres gardent leur temps
+            // de lecture, ou la part que la transition recouvrait déjà.
+            if old <= s.duration + SAME {
+                need = need.max(settled(l) + tail + (s.duration - tail - old).min(READ));
             }
         }
         need
@@ -191,7 +197,7 @@ mod tests {
     use crate::model::{Aspect, Fill, Kind, ShapeKind, ShapeProps};
     use crate::presets::{LoopMotion, Motion, Preset, loop_fx};
     use crate::{Color, templates};
-    use std::sync::Arc;
+    use std::sync::{Arc, LazyLock};
 
     /// Vidéo aux durées données, avec une « musique » de 60 s au tempo imposé.
     fn video(durs: &[f64], bpm: f64, first: f64) -> Project {
@@ -201,12 +207,14 @@ mod tests {
             let id = p.new_id();
             p.scenes.push(Scene::new(id, "s", *d, Fill::solid(Color::BLACK)));
         }
-        let a = Audio::decode("m", wav(&vec![[0; 2]; RATE as usize * 60], RATE)).unwrap();
+        static MUSIC: LazyLock<Arc<Audio>> =
+            LazyLock::new(|| Arc::new(Audio::decode("m", wav(&vec![[0; 2]; RATE as usize * 60], RATE)).unwrap()));
+        let a = MUSIC.clone();
         let (id, key) = (p.new_id(), p.new_id());
         let mut s = Sound::new(id, key, &a, 0.0);
         s.beat = Some(Beat { bpm, first });
         p.sounds.push(s);
-        p.audios.insert(key, Arc::new(a));
+        p.audios.insert(key, a);
         p
     }
 
@@ -358,6 +366,38 @@ mod tests {
         }
     }
 
+    /// Temps qui reste pour lire la scène, une fois tout en place et avant la transition.
+    fn hold(s: &Scene, last: bool) -> f64 {
+        let tail = if last || s.transition.kind == TransitionKind::Cut { 0.0 } else { s.transition.dur as f64 };
+        s.duration - tail - s.layers.iter().map(settled).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn there_is_always_time_left_to_read() {
+        for t in templates::ALL.iter() {
+            for bpm in (60..=200).step_by(4) {
+                let src = (t.build)(Aspect::Tall);
+                let mut p = video(&[1.0], bpm as f64, 0.0);
+                p.scenes = src.scenes.clone();
+                sync(&mut p);
+                let n = p.scenes.len();
+                for (i, (a, b)) in src.scenes.iter().zip(&p.scenes).enumerate() {
+                    let (was, now) = (hold(a, i + 1 == n), hold(b, i + 1 == n));
+                    assert!(now >= was.min(0.4) - SAME, "{} à {bpm} : {was:.2} s de lecture → {now:.2} s", t.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_reel_template_keeps_its_pace() {
+        let reel = templates::ALL.iter().find(|t| t.name == "Reel affiches").unwrap();
+        let mut p = video(&[1.0], 120.0, 0.0);
+        p.scenes = (reel.build)(Aspect::Tall).scenes;
+        sync(&mut p);
+        assert_eq!(durs(&p), [2.5, 2.5, 2.0, 2.5, 3.0]);
+    }
+
     #[test]
     fn every_template_survives_any_tempo() {
         for t in templates::ALL.iter() {
@@ -371,8 +411,8 @@ mod tests {
                 for (i, (a, b)) in src.scenes.iter().zip(&p.scenes).enumerate() {
                     let end = p.scene_start(i) + b.duration;
                     assert!(beats.iter().any(|t| (t - end).abs() < SAME), "{} à {bpm}", t.name);
-                    // Jamais plus d'un temps de différence, et jamais d'entrée coupée.
-                    assert!((a.duration - b.duration).abs() < 60.0 / bpm + SAME, "{} à {bpm} : {} → {}", t.name, a.duration, b.duration);
+                    // Jamais plus d'un temps et demi de différence, et jamais d'entrée coupée.
+                    assert!((a.duration - b.duration).abs() < 1.5 * 60.0 / bpm + SAME, "{} à {bpm} : {} → {}", t.name, a.duration, b.duration);
                     for (x, y) in a.layers.iter().zip(&b.layers) {
                         assert!(settled(x) > a.duration + SAME || settled(y) <= b.duration + SAME, "{} : {}", t.name, y.name);
                         assert!(y.start >= 0.0 && y.end > y.start && y.end <= b.duration + SAME || x.end > a.duration);
