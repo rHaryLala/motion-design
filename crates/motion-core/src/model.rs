@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 6 : fond supprimé.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -1564,10 +1564,10 @@ impl Project {
     }
 
     /// Passe en revue les vidéos visibles à ces instants : rang de l'instant, calque, vidéo, image montrée.
-    pub fn each_shot(
-        &self,
+    pub fn each_shot<'a>(
+        &'a self,
         times: impl Iterator<Item = f64>,
-        mut f: impl FnMut(usize, &ImageProps, &Arc<Video>, Shot),
+        mut f: impl FnMut(usize, &'a ImageProps, &'a Arc<Video>, Shot),
     ) {
         for (i, t) in times.enumerate() {
             let Some((k, lt)) = self.locate(t) else { return };
@@ -1594,6 +1594,31 @@ impl Project {
                 out.entry(p.asset).or_default().extend(v.ranks(shot));
             }
         });
+        out
+    }
+
+    /// Passages de chaque vidéo où des coups de pinceau suivent ce qu'ils couvrent, pour montrer ces instants :
+    /// de l'image peinte à celles où elle sert, en secondes dans le fichier.
+    pub fn brushed(&self, times: impl Iterator<Item = f64>) -> BTreeMap<u64, Vec<(f64, f64)>> {
+        let mut out: BTreeMap<u64, Vec<(f64, f64)>> = self.videos.keys().map(|id| (*id, Vec::new())).collect();
+        // Chaque calque a ses traits : ce qu'il montre, du premier au dernier instant.
+        let mut shown: BTreeMap<*const ImageProps, (f64, f64, &ImageProps)> = BTreeMap::new();
+        self.each_shot(times, |_, p, v, shot| {
+            if p.cut.mode != CutMode::Keep && !p.cut.touches.is_empty() {
+                // Un ralenti peut aussi montrer l'image d'après.
+                let end = shot.t + if shot.soft.is_some() { 1.1 / v.rate() } else { 0.0 };
+                let s = shown.entry(p).or_insert((shot.t, end, p));
+                (s.0, s.1) = (s.0.min(shot.t), s.1.max(end));
+            }
+        });
+        for (from, to, p) in shown.into_values() {
+            for w in p.cut.touches.iter().filter_map(|t| t.when) {
+                let (from, to) = (from.max(w.from.unwrap_or(from)), to.min(w.to.unwrap_or(to)));
+                if from <= to {
+                    out.entry(p.asset).or_default().push((from.min(w.at), to.max(w.at)));
+                }
+            }
+        }
         out
     }
 
@@ -1906,7 +1931,7 @@ mod tests {
         let mut p = project(vec![]);
         let asset = p.new_id();
         p.assets.insert(asset, Arc::new(a));
-        let touches = vec![crate::Touch { keep: false, size: 0.1, points: vec![vec2(0.5, 0.25), vec2(1.0, 1.0)] }];
+        let touches = vec![crate::Touch { keep: false, size: 0.1, points: vec![vec2(0.5, 0.25), vec2(1.0, 1.0)], when: None }];
         let cut = Cut { mode: CutMode::Auto, edge: -0.3, touches, ..Cut::default() };
         let size = vec2(30.0, 20.0).into();
         let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut });

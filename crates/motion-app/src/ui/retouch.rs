@@ -95,7 +95,7 @@ impl State {
     /// Pose un point du trait en cours. `p` : place dans la photo, de 0 à 1.
     fn draw(&mut self, keep: bool, p: Vec2) {
         let size = self.size;
-        let t = self.stroke.get_or_insert_with(|| Touch { keep, size, points: Vec::new() });
+        let t = self.stroke.get_or_insert_with(|| Touch { keep, size, points: Vec::new(), when: None });
         let (w, h) = (self.photo.width() as f32, self.photo.height() as f32);
         let long = w.max(h);
         // Des points trop serrés n'ajoutent rien au trait.

@@ -3,7 +3,7 @@
 
 use super::color;
 use super::decode::{Planes, Reader};
-use super::index::{Bytes, Index, Tint};
+use super::index::{Bytes, GAP, Index, Tint};
 use super::{guarded, lock, threads};
 use crate::model::Asset;
 use crate::want::{Want, wish};
@@ -220,7 +220,7 @@ impl Light {
                 if self.stop.load(Relaxed) {
                     return Err("abandon".into());
                 }
-                if n < index.first || index.pts(n) - last < 0.75 / FPS {
+                if n < index.first || index.pts(n) - last < GAP {
                     continue;
                 }
                 last = index.pts(n);
@@ -287,7 +287,7 @@ fn tidy(dir: &Path, room: u64) {
         let (path, time) = (e.path(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH));
         match path.extension().and_then(|e| e.to_str()) {
             Some("part") if time.elapsed().is_ok_and(|t| t > Duration::from_secs(86_400)) => _ = fs::remove_file(path),
-            Some("apercu" | "decoupe") => all.push((time, m.len(), path)),
+            Some("apercu" | "decoupe" | "suivi") => all.push((time, m.len(), path)),
             _ => {}
         }
     }

@@ -1,23 +1,22 @@
 //! Personnes détourées dans une vidéo : un masque par image montrée, calculé en tâche de fond.
 //! Les masques servent dès qu'ils arrivent, et un fichier les garde d'une fois sur l'autre.
 
+use super::book::{Book, For, Handle, Task};
 use super::color;
 use super::decode::{Planes, Reader};
 use super::index::{Bytes, Index, Tint};
 use super::light::key;
-use super::{SLACK, guarded, lock, threads};
+use super::{SLACK, book, guarded, lock, threads};
 use crate::cut::{Brain, Mask, Net};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use rten::ThreadPool;
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
-use std::fs::{self, File};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use tiny_skia::Pixmap;
 
@@ -26,13 +25,6 @@ const MAGIC: &[u8; 8] = b"MDCOUPE1";
 const CLOSE: f64 = 0.12;
 /// Masques dépliés gardés sous la main.
 const RECENT: usize = 8;
-
-/// Qui demande des masques : l'aperçu en permanence, un export le temps qu'il dure.
-#[derive(Clone, Copy)]
-pub enum For {
-    Preview = 0,
-    Export = 1,
-}
 
 /// Façon de reconnaître le sujet d'une image.
 #[derive(Clone, Copy)]
@@ -47,95 +39,52 @@ pub struct Matte {
     index: Arc<Index>,
     tint: Tint,
     sight: Sight,
-    file: Option<PathBuf>,
-    /// Masques compressés, par rang d'image.
-    done: RwLock<BTreeMap<u32, Arc<[u8]>>>,
-    want: Mutex<[BTreeSet<u32>; 2]>,
-    /// Image par laquelle commencer : celle qu'on regarde.
-    start: AtomicU32,
-    busy: AtomicBool,
-    stop: AtomicBool,
-    error: OnceLock<String>,
+    book: Book,
     recent: Mutex<Vec<(u32, Arc<Mask>)>>,
 }
 
-/// Tenue par la vidéo : quand elle disparaît, le calcul s'arrête.
-pub struct Handle(Arc<Matte>);
+impl Task for Matte {
+    const FAULT: &str = "Détourage impossible";
 
-impl std::ops::Deref for Handle {
-    type Target = Arc<Matte>;
-
-    fn deref(&self) -> &Arc<Matte> {
-        &self.0
+    fn book(&self) -> &Book {
+        &self.book
     }
-}
 
-impl Drop for Handle {
-    fn drop(&mut self) {
-        self.0.stop.store(true, Relaxed);
+    fn pass(&self) -> Result<(), String> {
+        self.look()
     }
 }
 
 impl Matte {
-    pub fn new(path: &Path, index: Arc<Index>, tint: Tint, sight: Sight, dir: Option<&Path>) -> Handle {
+    pub fn new(path: &Path, index: Arc<Index>, tint: Tint, sight: Sight, dir: Option<&Path>) -> Handle<Matte> {
         let file = dir.map(|d| d.join(format!("{:016x}.decoupe", key(path))));
-        let done = file.as_deref().and_then(|f| resume(f, index.len())).unwrap_or_default();
-        Handle(Arc::new(Matte {
-            path: path.into(),
-            index,
-            tint,
-            sight,
-            file,
-            done: RwLock::new(done),
-            want: Mutex::default(),
-            start: AtomicU32::new(0),
-            busy: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
-            error: OnceLock::new(),
-            recent: Mutex::default(),
-        }))
+        let book = Book::new(MAGIC, index.len(), file);
+        Handle(Arc::new(Matte { path: path.into(), index, tint, sight, book, recent: Mutex::default() }))
     }
 
-    fn known(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<u32, Arc<[u8]>>> {
-        self.done.read().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Demande ces images, en commençant par `start`. Seules celles qui manquent sont calculées.
     pub fn need(self: &Arc<Self>, who: For, ranks: BTreeSet<u32>, start: Option<u32>) {
-        lock(&self.want)[who as usize] = ranks;
-        if let Some(n) = start {
-            self.start.store(n, Relaxed);
-        }
-        if self.error().is_none() && self.missing(0, &HashSet::new()).is_some() && !self.busy.swap(true, Relaxed) {
-            let me = self.clone();
-            std::thread::spawn(move || me.work());
-        }
+        book::need(self, who, ranks, start);
     }
 
-    /// Image à faire en premier, même si le calcul est déjà lancé.
     pub fn first(&self, n: u32) {
-        self.start.store(n, Relaxed);
+        self.book.first(n);
     }
 
     pub fn error(&self) -> Option<&str> {
-        self.error.get().map(String::as_str)
+        self.book.error()
     }
 
-    /// Part des images demandées qui est prête. Rien quand il n'y a plus rien à attendre.
     pub fn progress(&self, who: For) -> Option<f32> {
-        let want = &lock(&self.want)[who as usize];
-        let done = self.known();
-        let n = want.iter().filter(|r| done.contains_key(r)).count();
-        (n < want.len() && self.error().is_none()).then(|| n as f32 / want.len() as f32)
+        self.book.progress(who)
     }
 
     /// Masque qui convient à l'image de rang `n` : le sien, ou celui d'une voisine s'il n'est pas prévu.
     fn near(&self, n: usize) -> Option<u32> {
-        let (n, done) = (n as u32, self.known());
+        let (n, done) = (n as u32, self.book.known());
         if done.contains_key(&n) {
             return Some(n);
         }
-        if lock(&self.want).iter().any(|w| w.contains(&n)) {
+        if self.book.wants(n) {
             return None;
         }
         let (a, b) = (done.range(..n).next_back().map(|d| *d.0), done.range(n..).next().map(|d| *d.0));
@@ -153,7 +102,7 @@ impl Matte {
         if let Some(m) = lock(&self.recent).iter().find(|m| m.0 == n) {
             return Some(m.1.clone());
         }
-        let b = self.known().get(&n)?.clone();
+        let b = self.book.known().get(&n)?.clone();
         let m = Arc::new(unfold(&b)?);
         let mut recent = lock(&self.recent);
         recent.push((n, m.clone()));
@@ -163,31 +112,7 @@ impl Matte {
         Some(m)
     }
 
-    /// Première image demandée à partir de `from` qui n'est ni prête ni en route.
-    fn missing(&self, from: u32, sent: &HashSet<u32>) -> Option<u32> {
-        let done = self.known();
-        let want = lock(&self.want);
-        let first = |w: &BTreeSet<u32>| w.range(from..).copied().find(|n| !done.contains_key(n) && !sent.contains(n));
-        want.iter().filter_map(first).min()
-    }
-
-    fn work(&self) {
-        loop {
-            if let Err(e) = guarded(|| self.pass())
-                && !self.stop.load(Relaxed)
-            {
-                _ = self.error.set(format!("Détourage impossible : {e}"));
-            }
-            self.busy.store(false, Relaxed);
-            // Une demande a pu arriver pendant la fin du calcul.
-            let more = self.error().is_none() && !self.stop.load(Relaxed) && self.missing(0, &HashSet::new()).is_some();
-            if !more || self.busy.swap(true, Relaxed) {
-                return;
-            }
-        }
-    }
-
-    fn pass(&self) -> Result<(), String> {
+    fn look(&self) -> Result<(), String> {
         let brain = match self.sight {
             Sight::Net => Some(Brain::load(Net::Person)?),
             #[cfg(test)]
@@ -216,33 +141,33 @@ impl Matte {
                 });
             }
             let writer = sc.spawn(move || {
-                let mut out = self.output();
+                let mut out = self.book.output();
                 // L'image d'avant telle que vue, et la dernière, qui attend la suivante pour être lissée.
                 let (mut old, mut last): (Option<(u32, Mask)>, Option<(u32, Mask)>) = (None, None);
                 for lane in take.iter().cycle() {
                     let Ok(r) = lane.recv() else { break };
                     let new = r?;
                     if let Some(l) = last.take() {
-                        self.store(&mut out, l.0, &self.steady(old.as_ref(), &l, Some(&new)));
+                        self.book.store(&mut out, l.0, fold(&self.steady(old.as_ref(), &l, Some(&new))));
                         old = Some(l);
                     }
                     last = Some(new);
                 }
                 if let Some(l) = last {
-                    self.store(&mut out, l.0, &self.steady(old.as_ref(), &l, None));
+                    self.book.store(&mut out, l.0, fold(&self.steady(old.as_ref(), &l, None)));
                 }
                 Ok::<_, String>(())
             });
             let mut sent: HashSet<u32> = HashSet::new();
-            let (mut from, mut lane) = (self.start.load(Relaxed), 0);
+            let (mut from, mut lane) = (self.book.start(), 0);
             let mut asked = from;
-            'all: while !self.stop.load(Relaxed) {
+            'all: while !self.book.stopped() {
                 // On regarde ailleurs : la suite se fait là.
-                let start = self.start.load(Relaxed);
+                let start = self.book.start();
                 if start != asked {
                     (from, asked) = (start, start);
                 }
-                let Some(n) = self.missing(from, &sent) else {
+                let Some(n) = self.book.missing(from, &sent) else {
                     if from == 0 {
                         break;
                     }
@@ -279,15 +204,10 @@ impl Matte {
             drop(give);
             writer.join().map_err(|_| "calcul interrompu")?
         })?;
-        if self.stop.load(Relaxed) {
+        if self.book.stopped() {
             return Err("abandon".into());
         }
-        let mut done = self.done.write().unwrap_or_else(|e| e.into_inner());
-        for n in skipped {
-            let near = done.range(..n).next_back().or_else(|| done.range(n..).next()).map(|d| d.1.clone());
-            done.insert(n, near.ok_or("aucune image ne se laisse décoder")?);
-        }
-        Ok(())
+        self.book.fill(skipped)
     }
 
     fn see(&self, p: &Planes, brain: Option<&Brain>, pool: &Arc<ThreadPool>) -> Result<Mask, String> {
@@ -328,30 +248,6 @@ impl Matte {
             *c = ((*c as i32 - 10) * 255 / 235).clamp(0, 255) as u8;
         }
         out
-    }
-
-    fn output(&self) -> Option<File> {
-        let path = self.file.as_ref()?;
-        fs::create_dir_all(path.parent()?).ok()?;
-        // Le fichier est repris s'il est sain, refait sinon.
-        if resume(path, self.index.len()).is_none() {
-            let mut head = MAGIC.to_vec();
-            head.extend((self.index.len() as u32).to_be_bytes());
-            fs::write(path, head).ok()?;
-        }
-        File::options().append(true).open(path).ok()
-    }
-
-    fn store(&self, out: &mut Option<File>, n: u32, m: &Mask) {
-        let b = fold(m);
-        // D'une seule écriture : un arrêt brutal n'abîme que la dernière.
-        let mut rec = Vec::with_capacity(b.len() + 12);
-        [n, b.len() as u32, check(&b)].iter().for_each(|v| rec.extend(v.to_be_bytes()));
-        rec.extend(&b);
-        if out.as_mut().is_some_and(|f| f.write_all(&rec).is_err()) {
-            *out = None;
-        }
-        self.done.write().unwrap_or_else(|e| e.into_inner()).insert(n, b.into());
     }
 }
 
@@ -422,10 +318,6 @@ fn drop_islands(m: &mut Mask) {
     }
 }
 
-fn check(b: &[u8]) -> u32 {
-    b.iter().fold(0x811c_9dc5, |h, b| (h ^ *b as u32).wrapping_mul(0x0100_0193))
-}
-
 fn fold(m: &Mask) -> Vec<u8> {
     let mut e = ZlibEncoder::new(Vec::new(), Compression::fast());
     let head = [(m.w as u16).to_be_bytes(), (m.h as u16).to_be_bytes()].concat();
@@ -443,28 +335,6 @@ fn unfold(b: &[u8]) -> Option<Mask> {
     Some(Mask { w, h, data })
 }
 
-/// Reprend les masques d'une fois précédente. Une fin abîmée est ignorée, sauf si rien n'est lisible.
-fn resume(path: &Path, total: usize) -> Option<BTreeMap<u32, Arc<[u8]>>> {
-    let b = fs::read(path).ok()?;
-    let mut r = Bytes(&b);
-    if r.take(8)? != MAGIC || r.u32()? as usize != total {
-        return None;
-    }
-    let mut out = BTreeMap::new();
-    let mut good = 12;
-    while let (Some(n), Some(len), Some(sum)) = (r.u32(), r.u32(), r.u32()) {
-        let Some(d) = r.take(len as usize).filter(|d| check(d) == sum) else { break };
-        out.insert(n, d.into());
-        good += 12 + d.len() as u64;
-    }
-    if good < b.len() as u64 {
-        // Ce qui suivrait une écriture coupée serait illisible.
-        File::options().write(true).open(path).and_then(|f| f.set_len(good)).ok()?;
-    }
-    _ = File::options().append(true).open(path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::{Shot, Video};
@@ -472,6 +342,8 @@ mod tests {
     use crate::cut::{Cut, CutMode};
     use crate::export::{self, Progress, Settings};
     use crate::model::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
     /// Chaque image d'essai porte son numéro en bandes claires et sombres, dans sa moitié basse.
@@ -670,7 +542,7 @@ mod tests {
         export::snapshot(&q, 17.0 / 30.0, &set, &dir.join("x.png")).unwrap();
         let img = tiny_skia::Pixmap::load_png(dir.join("x.png")).unwrap();
         assert!(img.pixel(80, 12).unwrap().green() > 170);
-        assert_eq!((number(&img), matte(&q.videos[&50]).known().len()), (17, 1));
+        assert_eq!((number(&img), matte(&q.videos[&50]).book.known().len()), (17, 1));
         _ = fs::remove_dir_all(dir);
     }
 
@@ -691,10 +563,10 @@ mod tests {
         assert!(!dir.join("x.mp4").exists());
         // Le calcul s'arrête aussi : il ne reste personne pour l'attendre.
         std::thread::sleep(Duration::from_millis(400));
-        let n = matte(&p.videos[&50]).known().len();
+        let n = matte(&p.videos[&50]).book.known().len();
         assert!(n < 45, "{n}");
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(matte(&p.videos[&50]).known().len(), n);
+        assert_eq!(matte(&p.videos[&50]).book.known().len(), n);
         _ = fs::remove_dir_all(dir);
     }
 

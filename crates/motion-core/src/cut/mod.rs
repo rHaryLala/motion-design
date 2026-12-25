@@ -7,6 +7,7 @@ pub use net::{Brain, Mask, Net};
 
 use crate::model::{Color, Vec2};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tiny_skia::Pixmap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +50,27 @@ pub struct Touch {
     pub size: f32,
     /// De (0, 0) en haut à gauche à (1, 1) en bas à droite.
     pub points: Vec<Vec2>,
+    /// Sur une vidéo, quand il a été peint : il suit ensuite ce qu'il couvrait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<When>,
+}
+
+/// Moments d'un coup de pinceau, en secondes dans le fichier vidéo.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct When {
+    /// Image peinte.
+    pub at: f64,
+    /// Première et dernière image où il agit. Sans réglage : tant qu'on reconnaît ce qui était peint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+}
+
+impl When {
+    pub fn new(at: f64) -> When {
+        When { at, from: None, to: None }
+    }
 }
 
 impl Cut {
@@ -71,6 +93,17 @@ pub fn apply(img: &Pixmap, mask: Option<&Mask>, cut: &Cut) -> Pixmap {
     if !cut.is_none() && !cut.touches.is_empty() && !(cut.mode == CutMode::Auto && mask.is_none()) {
         let mut paint = Paint::new(img.width() as usize, img.height() as usize);
         cut.touches.iter().for_each(|t| paint.touch(t));
+        paint.over(&mut out, img);
+    }
+    out
+}
+
+/// Même découpe pour une image de vidéo, où chaque trait a suivi ce qu'il couvrait.
+pub fn apply_moved(img: &Pixmap, mask: Option<&Mask>, cut: &Cut, moved: &[(&Touch, Arc<Grid<3>>)]) -> Pixmap {
+    let mut out = bare(img, mask, cut);
+    if !moved.is_empty() {
+        let mut paint = Paint::new(img.width() as usize, img.height() as usize);
+        moved.iter().for_each(|(t, g)| paint.touch_moved(t, g));
         paint.over(&mut out, img);
     }
     out
@@ -131,13 +164,65 @@ impl Paint {
     }
 
     pub fn touch(&mut self, t: &Touch) {
-        stroke(t, self.w, self.h, |i, c| {
-            // Le dernier coup recouvre les précédents.
-            let (keep, erase) = &mut self.marks[i];
-            let (up, down) = if t.keep { (keep, erase) } else { (erase, keep) };
-            *up += (1.0 - *up) * c;
-            *down *= 1.0 - c;
-        });
+        stroke(t, self.w, self.h, |i, c| dab(&mut self.marks[i], t.keep, c));
+    }
+
+    /// Pose un trait peint sur une autre image de la vidéo. `moved` dit, pour chaque point de
+    /// celle-ci, de combien il faut se déplacer pour retrouver l'image peinte, et s'il y était (0 à 1).
+    pub fn touch_moved(&mut self, t: &Touch, moved: &Grid<3>) {
+        let (w, h) = (self.w, self.h);
+        // Seul ce qui entoure le trait est gardé : en 4K, une image entière pèserait lourd.
+        let Some((x0, y0, x1, y1)) = around(t, w, h) else { return };
+        let bw = x1 - x0;
+        let mut cover = vec![0.0f32; bw * (y1 - y0)];
+        stroke(t, w, h, |i, c| cover[(i / w - y0) * bw + i % w - x0] = c);
+        let at = |x: usize, y: usize| {
+            if x < x0 || x >= x1 || y < y0 || y >= y1 { 0.0 } else { cover[(y - y0) * bw + x - x0] }
+        };
+        let (fw, fh) = (w as f32, h as f32);
+        // Une case de la carte dont les coins tombent loin du trait n'a rien à recevoir.
+        let (gw, gh) = (moved.w, moved.h);
+        let ends: Vec<(f32, f32)> = (0..gw * gh)
+            .map(|i| {
+                let (x, y, m) = ((i % gw) as f32 + 0.5, (i / gw) as f32 + 0.5, moved.v[i]);
+                ((x / gw as f32 + m[0]) * fw, (y / gh as f32 + m[1]) * fh)
+            })
+            .collect();
+        let slack = (fw / gw as f32).max(fh / gh as f32) + 2.0;
+        let live = |c: usize, r: usize| {
+            let four = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)];
+            let mut four = four.iter().map(|(c, r)| ends[(*r).min(gh - 1) * gw + (*c).min(gw - 1)]);
+            let first = four.next().unwrap();
+            let b = four.fold((first, first), |(a, b), p| ((a.0.min(p.0), a.1.min(p.1)), (b.0.max(p.0), b.1.max(p.1))));
+            b.0.0 < x1 as f32 + slack && b.1.0 > x0 as f32 - slack && b.0.1 < y1 as f32 + slack && b.1.1 > y0 as f32 - slack
+        };
+        let hits: Vec<bool> = (0..gw * gh).map(|i| live(i % gw, i / gw)).collect();
+        let cols: Vec<_> = (0..w).map(|x| place(x, w, gw)).collect();
+        for y in 0..h {
+            let gy = place(y, h, gh);
+            let row = &hits[gy.0 * gw..][..gw];
+            if !row.contains(&true) {
+                continue;
+            }
+            for (x, gx) in cols.iter().enumerate().filter(|(_, c)| row[c.0]) {
+                let m = moved.at(*gx, gy);
+                // Un point venu du dehors de l'image peinte n'a pas pu être peint.
+                let (px, py) = (x as f32 + m[0] * fw, y as f32 + m[1] * fh);
+                if px < -0.5 || py < -0.5 || px > fw - 0.5 || py > fh - 0.5 {
+                    continue;
+                }
+                let (px, py) = (px.max(0.0), py.max(0.0));
+                let (cx, cy) = (px as usize, py as usize);
+                let (dx, dy) = ((cx + 1).min(w - 1), (cy + 1).min(h - 1));
+                let (kx, ky) = (px - cx as f32, py - cy as f32);
+                let (a, b) = (at(cx, cy), at(cx, dy));
+                let (a, b) = (a + (at(dx, cy) - a) * kx, b + (at(dx, dy) - b) * kx);
+                let c = (a + (b - a) * ky) * m[2];
+                if c > 0.0 {
+                    dab(&mut self.marks[y * w + x], t.keep, c);
+                }
+            }
+        }
     }
 
     /// Retouche la découpe `out` de l'image `img`.
@@ -152,21 +237,35 @@ impl Paint {
     }
 }
 
-/// Points couverts par un trait, avec leur couverture de 0 à 1. Chaque point n'est donné qu'une fois.
-fn stroke(t: &Touch, w: usize, h: usize, mut f: impl FnMut(usize, f32)) {
-    let r = (t.size * w.max(h) as f32 / 2.0).max(0.5);
-    let pts: Vec<(f32, f32)> = t.points.iter().map(|p| (p.x * w as f32, p.y * h as f32)).collect();
-    let Some(first) = pts.first() else { return };
-    let (mut x0, mut y0, mut x1, mut y1) = (first.0, first.1, first.0, first.1);
-    for p in &pts {
-        (x0, y0, x1, y1) = (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1));
-    }
+fn radius(t: &Touch, w: usize, h: usize) -> f32 {
+    (t.size * w.max(h) as f32 / 2.0).max(0.5)
+}
+
+/// Rectangle de pixels où tient un trait. Rien s'il est vide ou hors de l'image.
+fn around(t: &Touch, w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+    let r = radius(t, w, h);
+    let mut pts = t.points.iter().map(|p| (p.x * w as f32, p.y * h as f32));
+    let (x, y) = pts.next()?;
+    let b = pts.fold((x, y, x, y), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
     let cell = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
-    let (bx, by) = (cell(x0 - r - 1.0, w), cell(y0 - r - 1.0, h));
-    let (ex, ey) = (cell(x1 + r + 2.0, w), cell(y1 + r + 2.0, h));
-    if ex <= bx || ey <= by {
-        return;
-    }
+    let (bx, by) = (cell(b.0 - r - 1.0, w), cell(b.1 - r - 1.0, h));
+    let (ex, ey) = (cell(b.2 + r + 2.0, w), cell(b.3 + r + 2.0, h));
+    (ex > bx && ey > by).then_some((bx, by, ex, ey))
+}
+
+/// Le dernier coup recouvre les précédents.
+fn dab((keep, erase): &mut (f32, f32), kept: bool, c: f32) {
+    let (up, down) = if kept { (keep, erase) } else { (erase, keep) };
+    *up += (1.0 - *up) * c;
+    *down *= 1.0 - c;
+}
+
+/// Points couverts par un trait, avec leur couverture de 0 à 1. Chaque point n'est donné qu'une fois.
+pub(crate) fn stroke(t: &Touch, w: usize, h: usize, mut f: impl FnMut(usize, f32)) {
+    let Some((bx, by, ex, ey)) = around(t, w, h) else { return };
+    let r = radius(t, w, h);
+    let pts: Vec<(f32, f32)> = t.points.iter().map(|p| (p.x * w as f32, p.y * h as f32)).collect();
+    let cell = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
     let bw = ex - bx;
     // Distance au trait, au carré.
     let mut near = vec![f32::MAX; bw * (ey - by)];
@@ -200,10 +299,11 @@ fn stroke(t: &Touch, w: usize, h: usize, mut f: impl FnMut(usize, f32)) {
 // ---------------------------------------------------------------- petites cartes
 
 /// Carte réduite, lue en douceur à n'importe quelle taille.
-struct Grid<const N: usize> {
-    w: usize,
-    h: usize,
-    v: Vec<[f32; N]>,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grid<const N: usize> {
+    pub w: usize,
+    pub h: usize,
+    pub v: Vec<[f32; N]>,
 }
 
 /// Place d'un pixel dans une carte : colonne, colonne suivante, part de la suivante.
@@ -214,7 +314,16 @@ fn place(i: usize, n: usize, size: usize) -> (usize, usize, f32) {
 }
 
 impl<const N: usize> Grid<N> {
-    fn at(&self, (x0, x1, fx): (usize, usize, f32), (y0, y1, fy): (usize, usize, f32)) -> [f32; N] {
+    /// Valeur au point (x, y), en proportion de l'image.
+    pub fn look(&self, x: f32, y: f32) -> [f32; N] {
+        let spot = |p: f32, size: usize| {
+            let g = (p * size as f32 - 0.5).clamp(0.0, size as f32 - 1.0);
+            (g as usize, (g as usize + 1).min(size - 1), g.fract())
+        };
+        self.at(spot(x, self.w), spot(y, self.h))
+    }
+
+    pub(crate) fn at(&self, (x0, x1, fx): (usize, usize, f32), (y0, y1, fy): (usize, usize, f32)) -> [f32; N] {
         let (a, b) = (&self.v[y0 * self.w + x0], &self.v[y0 * self.w + x1]);
         let (c, d) = (&self.v[y1 * self.w + x0], &self.v[y1 * self.w + x1]);
         std::array::from_fn(|n| {
@@ -224,7 +333,7 @@ impl<const N: usize> Grid<N> {
     }
 
     /// Moyenne sur un carré de côté `2r + 1`, coupé au bord de la carte.
-    fn blur(&self, r: usize) -> Grid<N> {
+    pub(crate) fn blur(&self, r: usize) -> Grid<N> {
         let (w, h) = (self.w, self.h);
         let mut rows = vec![[0.0f32; N]; w * h];
         for (src, out) in self.v.chunks_exact(w).zip(rows.chunks_exact_mut(w)) {
@@ -266,7 +375,7 @@ impl<const N: usize> Grid<N> {
     }
 
     /// Carte deux fois plus petite.
-    fn half(&self) -> Grid<N> {
+    pub(crate) fn half(&self) -> Grid<N> {
         let (w, h) = ((self.w / 2).max(1), (self.h / 2).max(1));
         let at = |x: usize, y: usize| &self.v[y.min(self.h - 1) * self.w + x.min(self.w - 1)];
         let one = |x: usize, y: usize| {
@@ -276,7 +385,7 @@ impl<const N: usize> Grid<N> {
         Grid { w, h, v: (0..w * h).map(|i| one(i % w, i / w)).collect() }
     }
 
-    fn map<const M: usize>(&self, f: impl Fn(&[f32; N]) -> [f32; M]) -> Grid<M> {
+    pub(crate) fn map<const M: usize>(&self, f: impl Fn(&[f32; N]) -> [f32; M]) -> Grid<M> {
         Grid { w: self.w, h: self.h, v: self.v.iter().map(f).collect() }
     }
 
@@ -292,7 +401,7 @@ impl Grid<1> {
 }
 
 /// Image réduite à `w` x `h`, moyennée, en couleurs droites de 0 à 1.
-fn reduce(img: &Pixmap, w: usize, h: usize) -> Grid<3> {
+pub(crate) fn reduce(img: &Pixmap, w: usize, h: usize) -> Grid<3> {
     let (iw, ih) = (img.width() as usize, img.height() as usize);
     let mut v = Vec::with_capacity(w * h);
     let span = |i: usize, n: usize, size: usize| {
@@ -316,7 +425,7 @@ fn reduce(img: &Pixmap, w: usize, h: usize) -> Grid<3> {
     Grid { w, h, v }
 }
 
-fn luma(c: &[f32; 3]) -> f32 {
+pub(crate) fn luma(c: &[f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 }
 
@@ -562,7 +671,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::model::{Asset, vec2};
     use crate::templates;
-    use std::sync::Arc;
 
     /// Objet détouré livré avec le logiciel : sa transparence donne la bonne réponse.
     pub fn object(name: &str) -> Arc<Asset> {
@@ -739,6 +847,7 @@ pub(crate) mod tests {
     fn the_brush_has_the_last_word() {
         let (p, m) = disc(400, 200, 60.0, 128, 64);
         let line = |keep, size, pts: &[(f32, f32)]| Touch {
+            when: None,
             keep,
             size,
             points: pts.iter().map(|p| vec2(p.0, p.1)).collect(),
@@ -773,7 +882,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_stroke_may_leave_the_picture() {
-        let t = Touch { keep: true, size: 0.2, points: vec![vec2(-0.5, -0.5), vec2(1.5, 1.5)] };
+        let t = Touch { keep: true, size: 0.2, points: vec![vec2(-0.5, -0.5), vec2(1.5, 1.5)], when: None };
         let mut n = 0;
         stroke(&t, 100, 50, |i, c| {
             assert!(i < 5000 && c > 0.0 && c <= 1.0);

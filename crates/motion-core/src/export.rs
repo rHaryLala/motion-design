@@ -195,30 +195,37 @@ fn find_all(p: &Project) -> Result<(), String> {
     }
 }
 
-/// Termine tous les détourages : aucune image ne doit partir avec son fond.
-fn cut_all(p: &Project, times: impl Iterator<Item = f64>, prog: &Progress) -> Result<(), String> {
+/// Termine tous les détourages : aucune image ne doit partir avec son fond, ou sans ses retouches.
+fn cut_all(p: &Project, times: impl Iterator<Item = f64> + Clone, prog: &Progress) -> Result<(), String> {
     let photos = p.subjects();
-    let mut people = p.people(times);
-    people.retain(|_, r| !r.is_empty());
-    let films: Vec<_> = people.keys().map(|id| &p.videos[id]).collect();
+    let (people, brushed) = (p.people(times.clone()), p.brushed(times));
+    let films: Vec<_> = p.videos.iter().filter(|(id, _)| !people[id].is_empty() || !brushed[id].is_empty()).collect();
     photos.iter().for_each(|a| a.seek_mask());
-    films.iter().zip(people.into_values()).for_each(|(v, r)| v.find_people(For::Export, r, None, None));
+    for (id, v) in &films {
+        v.find_people(For::Export, people[id].clone(), None, None);
+        v.find_trail(For::Export, &brushed[id], None, None);
+    }
+    let films: Vec<_> = films.into_iter().map(|f| f.1).collect();
     let end = wait(&photos, &films, prog);
     // Abandonné ou fini, l'export n'a plus rien à demander.
-    films.iter().for_each(|v| v.find_people(For::Export, Default::default(), None, None));
+    for v in &films {
+        v.find_people(For::Export, Default::default(), None, None);
+        v.find_trail(For::Export, &[], None, None);
+    }
     prog.cutting.store(0, Ordering::Relaxed);
     end
 }
 
 fn wait(photos: &[&Arc<Asset>], films: &[&Arc<Video>], prog: &Progress) -> Result<(), String> {
-    let parts = (photos.len() + films.len()).max(1) as f32;
+    let parts = (photos.len() + films.len() * 2).max(1) as f32;
     loop {
         let fault = photos.iter().find_map(|a| a.mask_error());
-        if let Some(e) = fault.or_else(|| films.iter().find_map(|v| v.people_error())) {
+        if let Some(e) = fault.or_else(|| films.iter().find_map(|v| v.people_error().or(v.trail_error()))) {
             return Err(e.into());
         }
         let found = photos.iter().filter(|a| a.mask_done()).count();
-        let left: Vec<_> = films.iter().map(|v| v.people_progress(For::Export)).collect();
+        let left = films.iter().flat_map(|v| [v.people_progress(For::Export), v.trail_progress(For::Export)]);
+        let left: Vec<_> = left.collect();
         if found == photos.len() && left.iter().all(Option::is_none) {
             return Ok(());
         }

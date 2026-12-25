@@ -1153,7 +1153,7 @@ mod tests {
         d.undo();
         assert_eq!(cut_of(&d).mode, CutMode::Keep);
         d.redo();
-        let touch = Touch { keep: true, size: 0.1, points: vec![vec2(0.5, 0.5)] };
+        let touch = Touch { keep: true, size: 0.1, points: vec![vec2(0.5, 0.5)], when: None };
         d.set_touches(id, vec![touch.clone()]);
         d.set_cut(id, CutMode::Keep, 0.0);
         d.set_cut(id, CutMode::Auto, 0.0);

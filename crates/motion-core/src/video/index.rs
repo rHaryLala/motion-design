@@ -77,6 +77,8 @@ pub struct Index {
     pub depth: usize,
 }
 
+/// Écart minimal entre deux images de la copie légère.
+pub const GAP: f64 = 0.75 / super::light::FPS;
 /// Images par seconde à partir desquelles un mouvement paraît fluide : 24, aux arrondis près.
 const FLUID: f64 = 23.8;
 
@@ -175,6 +177,19 @@ impl Index {
         let span = gap.min(usual * 1.1);
         // Dans un MKV, les durées sont arrondies au millième : on juge sur la plus courte.
         if span < 1e-4 || speed / gap.min(usual) >= FLUID { 0.0 } else { (1.0 - (to - t) / span).clamp(0.0, 1.0) as f32 }
+    }
+
+    /// Images de la copie légère et du suivi : toutes, sauf si la cadence dépasse 30 par seconde.
+    pub fn spaced(&self) -> Vec<u32> {
+        let mut last = f64::MIN;
+        let keep = |n: &usize| {
+            let far = self.pts(*n) - last >= GAP;
+            if far {
+                last = self.pts(*n);
+            }
+            far
+        };
+        (self.first..self.len()).filter(keep).map(|n| n as u32).collect()
     }
 
     /// Image complète d'où partir pour décoder l'image de rang `r`.

@@ -1,16 +1,21 @@
 //! Vidéos importées : ouverture du fichier et image à un instant donné.
 //! Le fichier reste à sa place sur le disque ; rien n'en est copié dans le projet.
 
+mod book;
 mod color;
 mod decode;
+mod flow;
 mod index;
 mod light;
 mod matte;
 mod mkv;
 mod mp4;
+mod trail;
 
+pub use book::For;
 pub use light::Light;
-pub use matte::{For, Matte};
+pub use matte::Matte;
+pub use trail::{Place, Reach, Trail};
 
 use crate::audio::Audio;
 use crate::model::Asset;
@@ -18,7 +23,7 @@ use crate::pace::Paced;
 use crate::ramp::Pace;
 use decode::{Planes, Reader};
 use index::{Index, SoundOnly, Tint};
-use crate::cut::{self, Cut, CutMode};
+use crate::cut::{self, Cut, CutMode, Touch};
 use crate::want::{Want, wish};
 use light::Handle;
 use matte::Sight;
@@ -54,8 +59,10 @@ struct Opened {
     poster: Arc<Asset>,
     light: OnceLock<Handle>,
     /// Personnes détourées, si le projet le demande.
-    matte: OnceLock<matte::Handle>,
+    matte: OnceLock<book::Handle<Matte>>,
     sight: Sight,
+    /// Ce que suivent les coups de pinceau.
+    trail: OnceLock<book::Handle<Trail>>,
     sound: OnceLock<Result<Arc<Audio>, String>>,
     /// Le son aux vitesses utilisées dans le projet.
     paces: Mutex<Vec<Arc<Paced>>>,
@@ -156,6 +163,7 @@ impl Video {
             light: OnceLock::new(),
             matte: OnceLock::new(),
             sight: Sight::Net,
+            trail: OnceLock::new(),
             sound: OnceLock::new(),
             paces: Mutex::default(),
             pacing: AtomicBool::new(false),
@@ -283,6 +291,57 @@ impl Video {
     /// Pourquoi les personnes n'ont pas pu être détourées.
     pub fn people_error(&self) -> Option<&str> {
         self.file.as_ref()?.matte.get()?.error()
+    }
+
+    /// Prépare en tâche de fond ce qui permet aux coups de pinceau de suivre, sur ces passages du fichier.
+    pub fn find_trail(&self, who: For, spans: &[(f64, f64)], start: Option<f64>, dir: Option<&Path>) {
+        let Some(f) = &self.file else { return };
+        if !spans.is_empty() || f.trail.get().is_some() {
+            f.trail.get_or_init(|| self.new_trail(f, dir)).need(who, spans, start);
+        }
+    }
+
+    fn new_trail(&self, f: &Opened, dir: Option<&Path>) -> book::Handle<Trail> {
+        let size = (f.poster.image.width(), f.poster.image.height());
+        Trail::new(&self.path, f.index.clone(), f.tint, size, dir)
+    }
+
+    fn trail(&self) -> Option<&Arc<Trail>> {
+        self.file.as_ref()?.trail.get().map(|t| &**t)
+    }
+
+    /// Passage à suivre en premier : celui qu'on regarde.
+    pub fn trail_first(&self, t: f64) {
+        self.trail().iter().for_each(|l| l.first(t));
+    }
+
+    /// Part du suivi déjà prête. Rien quand il n'y a plus rien à attendre.
+    pub fn trail_progress(&self, who: For) -> Option<f32> {
+        self.trail()?.progress(who)
+    }
+
+    /// Pourquoi les coups de pinceau ne peuvent pas suivre.
+    pub fn trail_error(&self) -> Option<&str> {
+        self.trail()?.error()
+    }
+
+    /// Quand agit un coup de pinceau.
+    pub fn reach(&self, t: &Touch) -> Option<Reach> {
+        self.trail()?.reach(t)
+    }
+
+    /// Où est, à cet instant, ce que couvrait un coup de pinceau.
+    pub fn place(&self, touch: &Touch, t: f64) -> Place {
+        match (self.file.as_ref(), self.trail()) {
+            (Some(f), Some(l)) => l.place(touch, f.index.at(t)),
+            _ => Place::Unknown,
+        }
+    }
+
+    /// Instants des images où l'on peut peindre : toutes, sauf si la cadence dépasse 30 par seconde.
+    pub fn instants(&self) -> Vec<f64> {
+        let one = |f: &Opened| f.index.spaced().iter().map(|n| f.index.pts(*n as usize)).collect();
+        self.file.as_ref().map(one).unwrap_or_default()
     }
 
     fn exact(&self, f: &Opened, n: usize, shrink: u32) -> Option<Arc<Asset>> {
@@ -415,6 +474,7 @@ impl Video {
         }
         // Prêt à servir dès la première demande, avec ce qu'une fois précédente a laissé.
         f.matte.get_or_init(|| Matte::new(&self.path, f.index.clone(), f.tint, f.sight, Some(dir)));
+        f.trail.get_or_init(|| self.new_trail(f, Some(dir)));
         let light = Light::start(&self.path, f.index.clone(), f.tint, dir);
         _ = f.light.set(light);
         let me = Arc::downgrade(self);
@@ -461,9 +521,20 @@ impl Opened {
                 Some(m)
             }
         };
-        // Le pinceau suit une photo, pas un sujet qui bouge.
-        let cut = Cut { touches: Vec::new(), ..cut.clone() };
-        Arc::new(Asset::plain(cut::apply(a.level(scale), mask.as_deref(), &cut)))
+        let moved = self.trail.get().map_or_else(Vec::new, |l| {
+            let place = |t| match l.place(t, n) {
+                Place::Here(g) => Some((t, g)),
+                Place::Gone => None,
+                Place::Unknown => {
+                    if l.error().is_none() {
+                        wish(Want::Trail(Arc::clone(l), Box::new(Touch::clone(t)), n));
+                    }
+                    None
+                }
+            };
+            cut.touches.iter().filter_map(place).collect()
+        });
+        Arc::new(Asset::plain(cut::apply_moved(a.level(scale), mask.as_deref(), cut, &moved)))
     }
 
     /// Rang de l'image à montrer, et de la suivante avec sa part quand elles se fondent.

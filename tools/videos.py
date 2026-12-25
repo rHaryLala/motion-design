@@ -3,7 +3,10 @@
 
 Chaque image porte son numéro : huit bandes, claires pour 1 et sombres pour 0, le bit de poids fort à
 gauche. Le coin haut gauche est rouge, pour reconnaître le sens. Un claquement retentit à une seconde.
+
+`suivi.mp4` montre un carré qui traverse un décor immobile, puis à une seconde un tout autre plan.
 """
+import math
 import struct
 import subprocess
 import sys
@@ -37,6 +40,40 @@ def turned(n):
             i, j = (w - 1 - x) * h + y, y * w + x
             out[i * 3 : i * 3 + 3] = src[j * 3 : j * 3 + 3]
     return bytes(out)
+
+
+def cloth(w, h, seed):
+    """Texture douce et sans répétition, en gris."""
+    def dot(i, j):
+        n = (i * 374761393 ^ j * 668265263 ^ seed * 69069) & 0xFFFFFFFF
+        n = (n ^ n >> 13) * 1274126177 & 0xFFFFFFFF
+        return (n ^ n >> 16 & 1023) % 1024 / 1023
+
+    def one(x, y):
+        i, j = int(x), int(y)
+        u, v = ((t * t * (3 - 2 * t)) for t in (x - i, y - j))
+        a, b = (dot(i, k) + (dot(i + 1, k) - dot(i, k)) * u for k in (j, j + 1))
+        return a + (b - a) * v
+
+    return [[int(255 * (one(x / 23, y / 23) * 0.6 + one(x / 7, y / 7) * 0.4)) for x in range(w)] for y in range(h)]
+
+
+def walk(n):
+    """Milieu du carré qui se promène, à l'image n."""
+    return 50 + 2 * n, 68 + round(20 * math.sin(n / 10))
+
+
+def stroll():
+    """Un carré de 44 pixels traverse le décor ; à l'image 60, changement de plan."""
+    w, h, side = 240, 136, 44
+    back, other, tile = cloth(w, h, 1), cloth(w, h, 2), cloth(side, side, 3)
+    for n in range(90):
+        rows = [list(r) for r in (back if n < 60 else other)]
+        if n < 60:
+            cx, cy = walk(n)
+            for y in range(side):
+                rows[cy - side // 2 + y][cx - side // 2 : cx + side // 2] = tile[y]
+        yield bytes(v for r in rows for v in r)
 
 
 def raw(path, frames):
@@ -81,6 +118,14 @@ def main():
         print("telephone.mp4:", (OUT / "telephone.mp4").stat().st_size, "octets")
         make("iphone.mov", *flat, *sound, "-c:v", "libx265", "-tag:v", "hvc1", "-crf", 22, "-pix_fmt", "yuv420p10le",
              "-x265-params", "log-level=error:keyint=24:open-gop=1:bframes=3", *bt709, "-c:a", "aac", "-b:a", "64k", *exact)
+        # Un carré à suivre, à 60 images par seconde ; le même tenu comme un téléphone.
+        raw(t / "suivi.gray", stroll())
+        gray = ["-f", "rawvideo", "-pix_fmt", "gray", "-s", "240x136", "-r", 60, "-i", t / "suivi.gray"]
+        slim = ["-c:v", "libx264", "-crf", 26, "-g", 30, "-pix_fmt", "yuv420p"]
+        make("suivi.mp4", *gray, *slim, *exact)
+        make("couche.mp4", *gray, "-vf", "transpose=2", *slim, *exact)
+        subprocess.run([*FF, "-display_rotation", "-90", "-i", OUT / "couche.mp4", "-c", "copy", *map(str, exact), OUT / "suivi-telephone.mp4"], check=True)
+        (OUT / "couche.mp4").unlink()
         # Refusées, en nommant leur format.
         make("vp9.webm", *flat, "-frames:v", 2, "-c:v", "libvpx-vp9", "-crf", 50, "-b:v", 0, *exact)
         make("prores.mov", *flat, "-frames:v", 1, "-c:v", "prores_ks", "-profile:v", 0, *exact)

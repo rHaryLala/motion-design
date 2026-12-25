@@ -26,13 +26,13 @@ range ces cartes, les enchaîne depuis l'image peinte et décide où un trait s'
 
 ### Tâche 1 — Le mouvement entre deux images (`video/flow.rs`)
 
-**Fournit :** `Small::new(&Pixmap) -> Small` (clarté, 384 de côté au plus, réduite de moitié en moitié) ;
+**Fournit :** `Small::new(&Pixmap) -> Small` (clarté, 192 de côté au plus, réduite de moitié en moitié) ;
 `flow(a: &Small, b: &Small) -> Grid<2>` : pour chaque case de `a`, déplacement vers `b` en proportion de l'image ;
 `Small::thumb() -> Grid<1>` de la taille des cartes.
 
 - [ ] Essais : décor glissé de 7 pixels, retrouvé à 0,5 pixel près ; objet qui bouge devant un décor immobile, chacun
       avec son mouvement ; deux images identiques → zéro ; image unie → zéro, sans valeur folle.
-- [ ] Mesure hors du dépôt : même clip que la conception, au moins aussi juste que la référence à 2 % près ; moins de 15 ms.
+- [ ] Mesure hors du dépôt : même clip que la conception, au moins aussi juste que la référence à 2 % près ; moins de 15 ms. (4,4 ms.)
 
 ### Tâche 2 — Suivre un trait (`video/book.rs`, `video/trail.rs`, `cut/mod.rs`)
 

@@ -582,7 +582,7 @@ fn the_project_remembers_where_the_video_is() {
 #[test]
 fn projects_of_the_previous_version_still_open() {
     let p = Project::blank(motion_core::Aspect::Tall);
-    let s = p.to_json().unwrap().replace("\"version\":6", "\"version\":2").replace("\"videos\":{},", "");
+    let s = p.to_json().unwrap().replace("\"version\":7", "\"version\":2").replace("\"videos\":{},", "");
     assert!(s.contains("\"version\":2") && !s.contains("videos"));
     assert_eq!(Project::from_json(&s).unwrap(), p);
 
@@ -590,7 +590,7 @@ fn projects_of_the_previous_version_still_open() {
     let mut p = project(&file("images-b.mp4"), 2.0);
     p.scenes[0].layers.push(clip(2, 50, 0.0, 2.0, Take::default()));
     let s = p.to_json().unwrap();
-    let old = s.replace("\"version\":6", "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
+    let old = s.replace("\"version\":7", "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
     assert!(old.len() < s.len() - 20 && !old.contains("speed\":1.0") && !old.contains("smooth"), "{s}");
     assert_eq!(Project::from_json(&old).unwrap(), p);
     for (v, want) in [("0.0", 0.1), ("-3.0", 0.1), ("1e300", 10.0)] {

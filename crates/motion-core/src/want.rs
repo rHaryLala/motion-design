@@ -1,7 +1,8 @@
 //! Ce que l'aperçu attend encore : une image dessinée sans cela sera à refaire quand ce sera prêt.
 
+use crate::cut::Touch;
 use crate::model::Asset;
-use crate::video::{Light, Matte};
+use crate::video::{Light, Matte, Trail};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -13,6 +14,8 @@ pub enum Want {
     Mask(Arc<Asset>),
     /// Découpe d'une image de vidéo.
     Matte(Arc<Matte>, usize),
+    /// Place d'un coup de pinceau sur une image de vidéo.
+    Trail(Arc<Trail>, Box<Touch>, usize),
 }
 
 impl Want {
@@ -21,6 +24,7 @@ impl Want {
             Want::Light(l, n) => l.has(*n),
             Want::Mask(a) => a.mask_done(),
             Want::Matte(m, n) => m.settled(*n),
+            Want::Trail(l, t, n) => l.settled(t, *n),
         }
     }
 }

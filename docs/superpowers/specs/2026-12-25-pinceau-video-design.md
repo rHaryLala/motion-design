@@ -34,11 +34,14 @@ devant lui, trait à main levée déformable, suivi d'un calque par un autre.
 
 - **Le mouvement est calculé une fois par vidéo, pas par trait.** Entre deux images voisines, une petite carte dit d'où
   vient chaque point. Suivre un trait, c'est enchaîner ces cartes : immédiat, donc un nouveau trait suit aussitôt.
-- Images analysées : 30 par seconde au plus, 384 points de côté, cartes de 64 cases de côté. Une carte plus fine
+- Images analysées : 30 par seconde au plus, 192 points de côté (384 est quatre fois plus lent et pas plus juste), cartes
+  de 64 cases de côté. Une carte plus fine
   n'apporte que 1 à 2 % après 2 s. Recaler sur l'image peinte n'apporte rien de sûr : pas fait.
 - Entre deux images analysées (ralenti, 60 images par seconde), la position est mélangée.
-- **Perte :** écart moyen entre l'image et l'image peinte, sous le trait, rapporté au contraste. Un suivi juste reste sous
-  0,4 ; une coupure donne 0,8. Limite à 0,6 pendant trois images, ou surface devenue 3 fois plus petite ou plus grande.
+- **Perte :** écart moyen entre l'image et l'image peinte, sous le trait, rapporté au contraste. Mesuré avec de vrais
+  masques : à 0,1 le trait est juste à 93-95 %, à 0,3 à 83-87 %, à 0,6 à 69 %. Il s'arrête à 0,6 pendant trois images, ou
+  dès que l'image entière change d'un coup (les coupures donnent plus de 0,9 ; un mouvement, moins de 0,4), ou quand ce
+  qui était peint est sorti de l'image.
 - Le trait est gardé tel que peint (net en 4K), avec l'instant du fichier où il l'a été et ses deux bornes : absentes tant
   que la personne n'y a pas touché. Couper ou déplacer un clip ne change donc rien aux retouches.
 - Les cartes sont rangées comme les masques, à côté de la copie légère, et recalculées si elles manquent.
