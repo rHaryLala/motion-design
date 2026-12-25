@@ -9,10 +9,13 @@ pub mod globe;
 pub mod model;
 pub mod presets;
 pub mod render;
+pub mod rhythm;
 pub mod scene;
+pub mod sync;
 pub mod templates;
 pub mod text;
 
 pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
 pub use model::*;
+pub use rhythm::Beat;

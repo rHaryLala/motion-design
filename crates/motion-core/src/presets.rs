@@ -186,6 +186,9 @@ pub struct LoopMotion {
     /// Cycles par seconde.
     pub speed: f32,
     pub amount: f32,
+    /// Avance au départ, en part de cycle : elle cale la répétition sur la musique.
+    #[serde(default)]
+    pub phase: f32,
 }
 
 impl LoopMotion {
@@ -198,7 +201,7 @@ impl LoopMotion {
             LoopPreset::Shake => 3.0,
             LoopPreset::Wave => 0.6,
         };
-        LoopMotion { preset, speed, amount: 1.0 }
+        LoopMotion { preset, speed, amount: 1.0, phase: 0.0 }
     }
 }
 
@@ -394,7 +397,7 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
 pub fn loop_fx(m: &LoopMotion, t: f32, i: usize, step: f32) -> Fx {
     use std::f32::consts::TAU;
     let mut fx = Fx::default();
-    let ph = t * m.speed;
+    let ph = t * m.speed + m.phase;
     let wave = (ph * TAU).sin();
     let a = m.amount;
     match m.preset {

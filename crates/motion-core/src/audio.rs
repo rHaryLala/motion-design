@@ -2,6 +2,7 @@
 //! La lecture dans l'application et l'export passent par le même `Mix` : ils sonnent pareil.
 
 use crate::model::Project;
+use crate::rhythm::{Beat, Rhythm};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -28,6 +29,7 @@ pub struct Audio {
     pub bytes: Vec<u8>,
     pcm: Vec<[i16; 2]>,
     peaks: Vec<u8>,
+    pub rhythm: Rhythm,
 }
 
 impl std::fmt::Debug for Audio {
@@ -48,7 +50,8 @@ impl Audio {
         };
         let peaks = pcm.chunks(BUCKET).map(peak).collect();
         let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|b| b.to_vec());
-        Ok(Audio { name: name.into(), bytes, pcm, peaks })
+        let rhythm = Rhythm::listen(&pcm);
+        Ok(Audio { name: name.into(), bytes, pcm, peaks, rhythm })
     }
 
     pub fn duration(&self) -> f64 {
@@ -222,6 +225,9 @@ pub struct Sound {
     pub fade_out: f32,
     pub looped: bool,
     pub muted: bool,
+    /// Tempo corrigé à la main ; sinon, celui que l'écoute a trouvé.
+    #[serde(default)]
+    pub beat: Option<Beat>,
 }
 
 pub const MIN_SOUND: f64 = 0.1;
@@ -243,6 +249,7 @@ impl Sound {
             fade_out: if music { 1.5 } else { 0.0 },
             looped: false,
             muted: false,
+            beat: None,
         }
     }
 
@@ -291,6 +298,7 @@ impl Sound {
         for (v, hi) in [(&mut self.volume, 4.0), (&mut self.fade_in, 60.0), (&mut self.fade_out, 60.0)] {
             *v = if v.is_finite() { v.clamp(0.0, hi) } else { 0.0 };
         }
+        self.beat = self.beat.filter(|b| b.first.is_finite() && (20.0..=400.0).contains(&b.bpm));
     }
 }
 
