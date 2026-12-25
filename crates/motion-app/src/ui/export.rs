@@ -4,6 +4,7 @@ use crate::app::{App, Dialog, file_name};
 use crate::engine::Engine;
 use crate::theme::*;
 use eframe::egui::*;
+use motion_core::audio::Mix;
 use motion_core::export::{CANCELLED, Format, Level, Progress, SIDES, Settings, run, snapshot};
 use motion_core::{FillMode, Project};
 use std::path::{Path, PathBuf};
@@ -154,7 +155,12 @@ fn settings(app: &mut App, ui: &mut Ui) {
         format!("{w} × {h} pixels")
     } else {
         let n = app.doc.project.frame_count(app.export.settings.fps);
-        format!("{w} × {h} pixels, {:.1} s, {n} images", app.doc.project.duration())
+        let sound = match (Mix::new(&app.doc.project).is_silent(), png) {
+            (true, _) => "sans son",
+            (_, false) => "avec le son",
+            _ => "son à part (son.wav)",
+        };
+        format!("{w} × {h} pixels, {:.1} s, {n} images, {sound}", app.doc.project.duration())
     };
     ui.label(weak(info));
     ui.add_space(4.0);

@@ -92,6 +92,9 @@ pub fn c32(c: Color) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
+/// Couleur des sons dans la timeline.
+pub const SOUND: Color32 = Color32::from_rgb(0xE8, 0x5D, 0x9E);
+
 /// Couleur d'un type de calque dans la timeline.
 pub fn kind_color(k: &Kind) -> Color32 {
     match k {
@@ -141,6 +144,9 @@ pub enum Icon {
     Diamond,
     DiamondFull,
     Swap,
+    Note,
+    Speaker,
+    SpeakerOff,
 }
 
 /// Dessine une icône, décrite sur une grille de 24.
@@ -277,6 +283,22 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
         Icon::Swap => {
             line(&[(4.0, 9.0), (19.0, 9.0), (15.0, 5.0)]);
             line(&[(20.0, 15.0), (5.0, 15.0), (9.0, 19.0)]);
+        }
+        Icon::Note => {
+            line(&[(9.0, 17.5), (9.0, 5.5), (19.0, 3.5), (19.0, 15.5)]);
+            line(&[(9.0, 9.0), (19.0, 7.0)]);
+            p.circle_filled(at(6.6, 17.6), 2.9 * k, c);
+            p.circle_filled(at(16.6, 15.6), 2.9 * k, c);
+        }
+        Icon::Speaker | Icon::SpeakerOff => {
+            full(&[(3.5, 9.0), (7.0, 9.0), (12.0, 4.5), (12.0, 19.5), (7.0, 15.0), (3.5, 15.0)]);
+            if i == Icon::Speaker {
+                arc(12.0, 12.0, 4.5, -50.0, 50.0);
+                arc(12.0, 12.0, 8.5, -50.0, 50.0);
+            } else {
+                line(&[(15.5, 9.0), (21.0, 15.0)]);
+                line(&[(21.0, 9.0), (15.5, 15.0)]);
+            }
         }
     }
 }

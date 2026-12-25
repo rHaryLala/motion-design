@@ -100,6 +100,10 @@ fn elements(app: &mut App, ui: &mut Ui) {
     if r.on_hover_text("PNG transparent, JPG, WebP. Tu peux aussi glisser le fichier depuis l'Explorateur.").clicked() {
         app.ask_image(None);
     }
+    let r = ui.add(Button::new(strong("Importer une musique ou un son…", 13.0)).min_size(vec2(ui.available_width(), 34.0)));
+    if r.on_hover_text("MP3, WAV, M4A, OGG, FLAC. Tu peux aussi glisser le fichier depuis l'Explorateur.").clicked() {
+        app.ask_sound(None);
+    }
     group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Ticker].map(Drag::Element));
     let shapes: Vec<Drag> = ShapeKind::ALL.iter().map(|s| Drag::Element(Element::Shape(s.0))).collect();
     group(app, ui, "Formes", &shapes);

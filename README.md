@@ -11,11 +11,12 @@ Logiciel de motion design écrit en Rust, entièrement hors ligne, avec export 4
    - un titre, une forme, un objet sur l'image ;
    - un modèle entre deux scènes.
 4. Range calques et scènes en les glissant. La pastille entre deux scènes règle la transition.
-5. **Exporter** : MP4 jusqu'en 4K, de 24 à 60 images par seconde, ou images PNG.
+5. Ajoute une musique ou des bruitages sous les calques : clique, ou glisse un fichier MP3, WAV, M4A, OGG, FLAC ou AIFF depuis l'Explorateur. Le son joue sur toute la vidéo ; volume, fondus et boucle se règlent à droite.
+6. **Exporter** : MP4 avec le son jusqu'en 4K, de 24 à 60 images par seconde, ou images PNG accompagnées d'un `son.wav`.
 
 Pour un mouvement libre, active « Enregistrer un mouvement », avance dans le temps, puis déplace le calque. Le bouton « ? » rappelle les gestes et les raccourcis.
 
-Le son, l'import de vidéos et le détourage automatique ne font pas partie de cette version.
+L'import de vidéos et le détourage automatique ne font pas partie de cette version.
 
 ## Compiler
 
@@ -27,16 +28,16 @@ cargo build --release -p motion-app
 
 Le programme se trouve ensuite dans `target\release\MotionDesign.exe`. Il n'a besoin d'aucun autre fichier.
 
-Depuis Linux, `tools/windows.sh` fabrique le même programme et son archive dans `dist/`. Pour l'exécuter sous Linux, il faut aussi `libxkbcommon-x11`.
+Depuis Linux, `tools/windows.sh` fabrique le même programme et son archive dans `dist/`. Pour compiler sous Linux, il faut `libasound2-dev` ; pour l'exécuter, `libxkbcommon-x11`.
 
 Les tests se lancent avec `cargo test`.
 
 ## Organisation
 
 - `crates/motion-core` : modèle, animations, rendu, modèles prêts à l'emploi, export. Aucune dépendance à l'interface.
-- `crates/motion-app` : l'application. L'aperçu et l'export passent par le même rendu.
+- `crates/motion-app` : l'application. L'aperçu et l'export passent par le même rendu et le même mélange du son.
 - `docs/superpowers` : conception et plan.
 
 ## Ressources embarquées
 
-Les polices sont sous licence SIL Open Font License, jointe dans `crates/motion-core/assets/fonts`. Les contours des terres viennent de Natural Earth (domaine public). Les objets (micro, fusée, trophée…) sont générés par `tools/objects.py`.
+Les licences des encodeurs vidéo et son sont dans `LICENCES.txt`, à joindre à toute copie du programme. Les polices sont sous licence SIL Open Font License, jointe dans `crates/motion-core/assets/fonts`. Les contours des terres viennent de Natural Earth (domaine public). Les objets (micro, fusée, trophée…) sont générés par `tools/objects.py`.

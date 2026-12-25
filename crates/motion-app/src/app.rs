@@ -2,10 +2,12 @@
 
 use crate::doc::{Doc, Drag};
 use crate::engine::{Engine, preview_fps};
+use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::{export, home, inspector, library, stage, timeline};
 use eframe::egui::{self, *};
-use motion_core::{Aspect, Asset, Project, Scene};
+use motion_core::audio::EXTENSIONS;
+use motion_core::{Aspect, Asset, Audio, Project, Scene};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -28,6 +30,7 @@ enum FileMsg {
     Open(PathBuf),
     Save(PathBuf),
     Image(Result<Arc<Asset>, String>, Option<u64>, Option<motion_core::Vec2>),
+    Sound(Result<Arc<Audio>, String>, Option<u64>),
     ExportTo(PathBuf),
 }
 
@@ -89,6 +92,7 @@ pub struct App {
     /// Toute modification pose une image clé.
     pub rec: bool,
     pub engine: Engine,
+    player: Player,
     pub thumbs: Thumbs,
     pub stage: stage::State,
     pub library: library::State,
@@ -140,6 +144,7 @@ impl App {
             looping: true,
             rec: false,
             engine: Engine::new(&cc.egui_ctx),
+            player: Player::new(),
             thumbs: Default::default(),
             stage: Default::default(),
             library: Default::default(),
@@ -255,6 +260,23 @@ impl App {
                 .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
             if let Some(p) = d.pick_file() {
                 _ = tx.send(FileMsg::Image(read_image(&p), on, None));
+            }
+        });
+    }
+
+    /// Le système n'annonce « coller » que si son presse-papiers est rempli : on y met le nom.
+    pub fn copy(&mut self, ctx: &egui::Context) {
+        if let Some(name) = self.doc.copy() {
+            ctx.copy_text(if name.is_empty() { "Motion Design".into() } else { name });
+        }
+    }
+
+    /// Choisit un son à ajouter, ou à mettre à la place du son `on`.
+    pub fn ask_sound(&mut self, on: Option<u64>) {
+        self.ask(move |d, tx| {
+            let d = d.set_title("Choisir une musique ou un son").add_filter("Sons", &EXTENSIONS);
+            if let Some(p) = d.pick_file() {
+                _ = tx.send(FileMsg::Sound(read_sound(&p), on));
             }
         });
     }
@@ -517,11 +539,11 @@ impl App {
             (
                 has(|e| matches!(e, Event::Copy)),
                 has(|e| matches!(e, Event::Cut)),
-                has(|e| matches!(e, Event::Paste(_))) || i.modifiers.command && i.key_pressed(Key::V),
+                has(|e| matches!(e, Event::Paste(_) | Event::PasteImage(_))),
             )
         });
         if copy || cut {
-            self.doc.copy();
+            self.copy(ctx);
         }
         if cut {
             self.doc.delete();
@@ -601,6 +623,11 @@ impl App {
                     self.doc.import(a, on, at, 0.0);
                 }
                 FileMsg::Image(Ok(_), ..) => {}
+                FileMsg::Sound(Ok(a), on) if self.open => {
+                    self.doc.add_sound(a, on, self.time);
+                }
+                FileMsg::Sound(Ok(_), _) => {}
+                FileMsg::Sound(Err(e), _) => self.fail(e),
                 FileMsg::Image(Err(e), ..) => self.fail(e),
             }
         }
@@ -611,6 +638,8 @@ impl App {
             let p = f.path().to_path_buf();
             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("motion")) {
                 self.leave(Next::Open(p));
+            } else if self.open && is_sound(&p) {
+                self.in_background(move |tx| _ = tx.send(FileMsg::Sound(read_sound(&p), None)));
             } else if self.open {
                 self.in_background(move |tx| _ = tx.send(FileMsg::Image(read_image(&p), None, at)));
             }
@@ -641,8 +670,8 @@ impl App {
         });
         Panel::bottom("timeline")
             .resizable(true)
-            .default_size(288.0)
-            .size_range(170.0..=560.0)
+            .default_size(316.0)
+            .size_range(190.0..=560.0)
             .frame(side)
             .show(ui, |ui| timeline::show(self, ui));
         Panel::left("bibliotheque")
@@ -760,6 +789,7 @@ impl App {
                         "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
                         "Glisse les calques et les scènes pour changer leur ordre.",
                         "Double-clique sur un texte pour l'écrire.",
+                        "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
                         "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
                     ] {
                         ui.horizontal_top(|ui| {
@@ -773,8 +803,8 @@ impl App {
                             ("Espace", "Lire ou mettre en pause"),
                             ("Ctrl+Z  /  Ctrl+Y", "Annuler, rétablir"),
                             ("Ctrl+C, Ctrl+V, Ctrl+D", "Copier, coller, dupliquer"),
-                            ("Suppr", "Supprimer le calque"),
-                            ("S", "Couper le calque à la tête de lecture"),
+                            ("Suppr", "Supprimer le calque ou le son"),
+                            ("S", "Couper le calque ou le son à la tête de lecture"),
                             ("Flèches", "Déplacer d'un pixel (Maj : 10), ou image par image"),
                             ("Maj pendant un geste", "Sans aimantation ; rotation par 15°"),
                             ("Ctrl+molette", "Zoomer sur l'image ou la timeline"),
@@ -842,6 +872,16 @@ pub fn file_name(s: &str) -> String {
     if t.is_empty() { "Sans titre".into() } else { t.into() }
 }
 
+fn is_sound(p: &Path) -> bool {
+    p.extension().is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn read_sound(p: &Path) -> Result<Arc<Audio>, String> {
+    let name = p.file_stem().map_or("Son".into(), |n| n.to_string_lossy().to_string());
+    let bytes = std::fs::read(p).map_err(|e| format!("Impossible de lire {} : {e}", p.display()))?;
+    Audio::decode(&name, bytes).map(Arc::new)
+}
+
 fn read_image(p: &Path) -> Result<Arc<Asset>, String> {
     let name = p.file_stem().map_or("Image".into(), |n| n.to_string_lossy().to_string());
     let bytes = std::fs::read(p).map_err(|e| format!("Impossible de lire {} : {e}", p.display()))?;
@@ -897,6 +937,11 @@ impl eframe::App for App {
             }
             self.keep_safe();
         }
+        // Le simple aperçu d'une animation reste muet : on ne veut pas un bout de musique à chaque essai.
+        let play = self.play.as_ref().filter(|p| self.open && p.back.is_none()).map(|p| (p.since, p.from));
+        if let Some(e) = self.player.update(&self.doc.project, play) {
+            self.fail(e);
+        }
         self.export.poll(&self.engine, &ctx);
         if self.quit {
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -922,6 +967,12 @@ mod tests {
         assert_eq!(file_name("Pub : été 50% ?"), "Pub - été 50% -");
         assert_eq!(file_name(" ... "), "Sans titre");
         assert_eq!(file_name("a/b\\c"), "a-b-c");
+    }
+
+    #[test]
+    fn sound_files_are_recognised_by_their_extension() {
+        assert!(is_sound(Path::new("Ma musique.MP3")) && is_sound(Path::new("a.b.m4a")));
+        assert!(!is_sound(Path::new("photo.png")) && !is_sound(Path::new("mp3")));
     }
 
     #[test]

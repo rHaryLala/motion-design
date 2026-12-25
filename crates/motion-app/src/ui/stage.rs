@@ -520,6 +520,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     let Some(id) = app.doc.sel else { return };
     let n = app.doc.scene().layers.len();
     let t = app.scene_time();
+    let ctx = ui.ctx().clone();
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
@@ -527,7 +528,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
         }
     };
     item("Dupliquer", &mut |a| a.doc.duplicate());
-    item("Copier", &mut |a| a.doc.copy());
+    item("Copier", &mut |a| a.copy(&ctx));
     item("Coller", &mut |a| a.doc.paste(t));
     item("Couper en deux ici", &mut |a| a.doc.split(t));
     item("Mettre au premier plan", &mut |a| a.doc.move_layer(id, 0));

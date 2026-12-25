@@ -1,13 +1,16 @@
 //! Le projet et ses calques, tels qu'ils sont enregistrés dans un fichier `.motion`.
 
 use crate::anim::{Anim, Lerp};
+use crate::audio::{Audio, Sound};
 use crate::presets::{LoopMotion, Motion};
+use base64::Engine;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const FORMAT_VERSION: u32 = 1;
+/// 2 : ajout des sons.
+pub const FORMAT_VERSION: u32 = 2;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -835,7 +838,14 @@ const MAX_IMAGE: u32 = 4400;
 
 impl Asset {
     pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Asset, String> {
-        let fail = |e: image::ImageError| format!("Image illisible ({name}) : {e}");
+        let fail = |e: image::ImageError| {
+            let why = match e {
+                image::ImageError::Unsupported(_) => "ce format n'est pas pris en charge",
+                image::ImageError::Limits(_) => "elle est trop grande",
+                _ => "le fichier est abîmé",
+            };
+            format!("Image illisible ({name}) : {why}")
+        };
         let mut dec = image::ImageReader::new(std::io::Cursor::new(&bytes))
             .with_guessed_format()
             .map_err(|e| format!("Image illisible ({name}) : {e}"))?
@@ -905,26 +915,48 @@ struct AssetFile {
     data: String,
 }
 
+impl AssetFile {
+    fn new(name: &str, bytes: &[u8]) -> AssetFile {
+        AssetFile { name: name.into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) }
+    }
+}
+
+/// Décode tous les fichiers à la fois : plusieurs photos ou musiques s'ouvrent aussi vite qu'une.
+fn load_files<'de, D: Deserializer<'de>, T: Send + Sync>(
+    d: D,
+    decode: impl Fn(&str, Vec<u8>) -> Result<T, String> + Sync,
+) -> Result<BTreeMap<u64, Arc<T>>, D::Error> {
+    use serde::de::Error;
+    let raw = BTreeMap::<u64, AssetFile>::deserialize(d)?;
+    let one = &|a: AssetFile| {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&a.data).map_err(|e| e.to_string())?;
+        decode(&a.name, bytes).map(Arc::new)
+    };
+    std::thread::scope(|sc| {
+        let jobs: Vec<_> = raw.into_iter().map(|(id, a)| (id, sc.spawn(move || one(a)))).collect();
+        jobs.into_iter()
+            .map(|(id, j)| {
+                let r = j.join().unwrap_or_else(|_| Err("fichier abîmé".into()));
+                Ok((id, r.map_err(D::Error::custom)?))
+            })
+            .collect()
+    })
+}
+
 fn save_assets<S: Serializer>(m: &BTreeMap<u64, Arc<Asset>>, s: S) -> Result<S::Ok, S::Error> {
-    use base64::Engine;
-    s.collect_map(m.iter().map(|(id, a)| {
-        let data = base64::engine::general_purpose::STANDARD.encode(&a.bytes);
-        (id, AssetFile { name: a.name.clone(), data })
-    }))
+    s.collect_map(m.iter().map(|(id, a)| (id, AssetFile::new(&a.name, &a.bytes))))
 }
 
 fn load_assets<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, Arc<Asset>>, D::Error> {
-    use base64::Engine;
-    use serde::de::Error;
-    let raw = BTreeMap::<u64, AssetFile>::deserialize(d)?;
-    raw.into_iter()
-        .map(|(id, a)| {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&a.data)
-                .map_err(D::Error::custom)?;
-            Ok((id, Arc::new(Asset::decode(&a.name, bytes).map_err(D::Error::custom)?)))
-        })
-        .collect()
+    load_files(d, Asset::decode)
+}
+
+fn save_audios<S: Serializer>(m: &BTreeMap<u64, Arc<Audio>>, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_map(m.iter().map(|(id, a)| (id, AssetFile::new(&a.name, &a.bytes))))
+}
+
+fn load_audios<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, Arc<Audio>>, D::Error> {
+    load_files(d, Audio::decode)
 }
 
 // ---------------------------------------------------------------- scènes
@@ -1071,17 +1103,21 @@ pub struct Project {
     pub grain: f32,
     #[serde(default, serialize_with = "save_assets", deserialize_with = "load_assets")]
     pub assets: BTreeMap<u64, Arc<Asset>>,
+    /// Sons posés sur toute la vidéo, indépendants des scènes.
+    #[serde(default)]
+    pub sounds: Vec<Sound>,
+    #[serde(default, serialize_with = "save_audios", deserialize_with = "load_audios")]
+    pub audios: BTreeMap<u64, Arc<Audio>>,
     pub next_id: u64,
 }
 
 impl PartialEq for Project {
     fn eq(&self, o: &Project) -> bool {
-        self.name == o.name
-            && (self.width, self.height, self.fps) == (o.width, o.height, o.fps)
-            && self.grain == o.grain
-            && self.scenes == o.scenes
+        self.same_picture(o)
+            && self.name == o.name
             && self.next_id == o.next_id
-            && self.assets.keys().eq(o.assets.keys())
+            && self.sounds == o.sounds
+            && self.audios.keys().eq(o.audios.keys())
     }
 }
 
@@ -1119,6 +1155,8 @@ impl Project {
             scenes: Vec::new(),
             grain: 0.0,
             assets: BTreeMap::new(),
+            sounds: Vec::new(),
+            audios: BTreeMap::new(),
             next_id: 1,
         }
     }
@@ -1130,6 +1168,14 @@ impl Project {
         let id = p.new_id();
         p.scenes.push(Scene::new(id, "Scène 1", 5.0, Fill::solid(Color::hex(0xF1E3C6))));
         p
+    }
+
+    /// Vrai si les deux projets donnent les mêmes images. Le son n'y change rien.
+    pub fn same_picture(&self, o: &Project) -> bool {
+        (self.width, self.height, self.fps) == (o.width, o.height, o.fps)
+            && self.grain == o.grain
+            && self.scenes == o.scenes
+            && self.assets.keys().eq(o.assets.keys())
     }
 
     pub fn new_id(&mut self) -> u64 {
@@ -1256,7 +1302,7 @@ impl Project {
         (self.width, self.height) = (w, h);
     }
 
-    /// Retire les images qui ne sont plus utilisées nulle part.
+    /// Retire les images et les sons qui ne sont plus utilisés nulle part.
     pub fn drop_unused_assets(&mut self) {
         let used: Vec<u64> = self
             .scenes
@@ -1268,6 +1314,8 @@ impl Project {
             })
             .collect();
         self.assets.retain(|id, _| used.contains(id));
+        let sounds = &self.sounds;
+        self.audios.retain(|id, _| sounds.iter().any(|s| s.audio == *id));
     }
 
     pub fn to_json(&self) -> Result<String, String> {
@@ -1301,7 +1349,11 @@ impl Project {
             s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
         }
         let ids = self.scenes.iter().flat_map(|s| s.layers.iter().map(|l| l.id).chain([s.id]));
+        self.sounds.retain(|s| self.audios.contains_key(&s.audio));
+        self.sounds.iter_mut().for_each(Sound::sanitize);
+        let ids = ids.chain(self.sounds.iter().map(|s| s.id)).chain(self.audios.keys().copied());
         let max = ids.chain(self.assets.keys().copied()).max();
+        self.version = FORMAT_VERSION;
         self.next_id = self.next_id.max(max.unwrap_or(0) + 1);
     }
 
@@ -1465,5 +1517,52 @@ mod tests {
         l.move_key(Prop::Opacity, 0.0, 1.5);
         assert_eq!(l.key_times(Prop::Opacity), [1.0, 1.5, 2.0]);
         assert_eq!(l.opacity.at(1.5), 0.0);
+    }
+
+    #[test]
+    fn sounds_travel_with_the_project() {
+        let mut p = Project::blank(Aspect::Wide);
+        let bytes = crate::audio::wav(&vec![[9000, -9000]; 24_000], 48_000);
+        let a = Arc::new(Audio::decode("Clic", bytes).unwrap());
+        let (id, key, lost) = (p.new_id(), p.new_id(), p.new_id());
+        p.sounds.push(Sound::new(id, key, &a, 1.5));
+        p.audios.insert(key, a.clone());
+        p.audios.insert(lost, a);
+        p.drop_unused_assets();
+        let q = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert!(p == q);
+        assert_eq!(q.audios.keys().copied().collect::<Vec<_>>(), [key]);
+        assert_eq!(q.audios[&key].duration(), 0.5);
+        assert_eq!(q.sounds[0].start, 1.5);
+        // Le son ne change rien aux images déjà calculées.
+        let mut r = q.clone();
+        r.sounds[0].volume = 0.2;
+        assert!(r != q && r.same_picture(&q));
+    }
+
+    #[test]
+    fn projects_from_before_sound_still_open() {
+        let mut v: serde_json::Value = serde_json::from_str(&Project::blank(Aspect::Tall).to_json().unwrap()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("sounds");
+        o.remove("audios");
+        o.insert("version".into(), 1.into());
+        let p = Project::from_json(&v.to_string()).unwrap();
+        assert!(p.sounds.is_empty());
+        assert_eq!(p.version, FORMAT_VERSION);
+    }
+
+    #[test]
+    fn a_damaged_sound_entry_never_breaks_the_project() {
+        let mut p = Project::blank(Aspect::Wide);
+        let a = Audio::decode("x", crate::audio::wav(&[[1, 1]; 4800], 48_000)).unwrap();
+        let mut s = Sound::new(77, 5, &a, 0.0);
+        (s.start, s.len, s.offset, s.fade_out) = (f64::MAX, -4.0, 1e12, f32::MAX);
+        p.audios.insert(5, Arc::new(a));
+        p.sounds = vec![s.clone(), Sound { audio: 999, ..s }];
+        p.sanitize();
+        assert_eq!(p.sounds.len(), 1);
+        assert!(p.next_id > 77);
+        crate::audio::Mix::new(&p).read(0, &mut [[0.0; 2]; 64]);
     }
 }

@@ -1,6 +1,6 @@
-//! À droite : les réglages du calque choisi, ou ceux de la scène si rien n'est choisi.
+//! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
 
-use super::timeline;
+use super::{sounds, timeline};
 use crate::app::App;
 use crate::doc::{Drag, Effect};
 use crate::theme::*;
@@ -31,13 +31,14 @@ enum Act {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     Frame::new().inner_margin(Margin { left: 14, right: 4, top: 10, bottom: 0 }).show(ui, |ui| {
-        let id = app.doc.layer().map(|l| l.id);
+        let id = app.doc.sel;
         ScrollArea::vertical().id_salt(("reglages", id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 12.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             match id {
-                Some(_) => layer(app, ui),
-                None => scene(app, ui),
+                Some(_) if app.doc.sound().is_some() => sounds::panel(app, ui),
+                Some(_) if app.doc.layer().is_some() => layer(app, ui),
+                _ => scene(app, ui),
             }
             ui.add_space(24.0);
         });
@@ -46,7 +47,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 // ---------------------------------------------------------------- briques
 
-fn section<R>(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+pub(super) fn section<R>(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     ui.add_space(3.0);
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
@@ -63,7 +64,7 @@ fn label(ui: &mut Ui, s: &str, w: f32) {
 const LABEL: f32 = 92.0;
 
 /// Curseur et valeur sur une ligne. `k` : facteur entre valeur stockée et valeur affichée.
-fn num(ui: &mut Ui, name: &str, v: &mut f32, range: RangeInclusive<f32>, k: f32, unit: &str) -> bool {
+pub(super) fn num(ui: &mut Ui, name: &str, v: &mut f32, range: RangeInclusive<f32>, k: f32, unit: &str) -> bool {
     ui.horizontal(|ui| {
         label(ui, name, LABEL);
         slider(ui, name, v, range, k, unit)
@@ -92,6 +93,16 @@ fn slider(ui: &mut Ui, name: &str, v: &mut f32, range: RangeInclusive<f32>, k: f
     let changed = x != before;
     if changed {
         *v = x / k;
+    }
+    changed
+}
+
+/// Instant dans la vidéo, en secondes, gardé entre deux bornes.
+pub(super) fn slide64(ui: &mut Ui, name: &str, v: &mut f64, lo: f64, hi: f64) -> bool {
+    let mut x = *v as f32;
+    let changed = num(ui, name, &mut x, lo as f32..=hi as f32, 1.0, " s");
+    if changed {
+        *v = (x as f64).clamp(lo, hi);
     }
     changed
 }

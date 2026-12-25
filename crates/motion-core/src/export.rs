@@ -1,8 +1,10 @@
-//! Export : vidéo MP4 (H.264) jusqu'à la 4K, ou images PNG avec fond transparent.
+//! Export : vidéo MP4 (H.264 et AAC) jusqu'à la 4K, ou images PNG avec fond transparent.
 //! Tout est compilé dans le logiciel, rien à installer.
 
+mod aac;
 mod mp4;
 
+use crate::audio::{Mix, RATE, to_i16, wav};
 use crate::model::Project;
 use crate::render::{Options, Quality, render};
 use openh264::OpenH264API;
@@ -50,6 +52,15 @@ impl Level {
             Level::Light => 0.05,
             Level::High => 0.12,
             Level::Max => 0.28,
+        }
+    }
+
+    /// Débit du son, en bits par seconde.
+    fn sound(self) -> u32 {
+        match self {
+            Level::Light => 160_000,
+            Level::High => 256_000,
+            Level::Max => 320_000,
         }
     }
 }
@@ -124,6 +135,13 @@ pub fn run(p: &Project, s: &Settings, path: &Path, prog: &Progress) -> Result<()
         }
         Format::Png => {
             fs::create_dir_all(path).map_err(|e| format!("Dossier impossible à créer : {e}"))?;
+            let mix = Mix::new(p);
+            if !mix.is_silent() {
+                let mut all = vec![[0.0; 2]; samples(n, s.fps) as usize];
+                mix.read(0, &mut all);
+                let pcm: Vec<_> = to_i16(&all).collect();
+                fs::write(path.join("son.wav"), wav(&pcm, RATE)).map_err(|e| format!("Écriture impossible : {e}"))?;
+            }
             frames(
                 p,
                 s.fps,
@@ -135,6 +153,11 @@ pub fn run(p: &Project, s: &Settings, path: &Path, prog: &Progress) -> Result<()
             )
         }
     }
+}
+
+/// Durée exacte de `n` images, en échantillons de son.
+fn samples(n: u32, fps: u32) -> u64 {
+    n as u64 * RATE as u64 / fps as u64
 }
 
 /// Enregistre l'image affichée à l'instant `t`.
@@ -284,7 +307,10 @@ fn video(
         .vui(VuiConfig::bt709());
     let mut enc = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(bad)?;
     let file = File::create(path).map_err(|e| format!("Écriture impossible : {e}"))?;
-    let mut out = mp4::Writer::new(BufWriter::with_capacity(1 << 20, file), o.width, o.height, s.fps)?;
+    let mix = Mix::new(p);
+    let sound = (!mix.is_silent()).then(|| aac::encode(&mix, samples(n, s.fps), s.level.sound())).transpose()?;
+    let file = BufWriter::with_capacity(1 << 20, file);
+    let mut out = mp4::Writer::new(file, o.width, o.height, s.fps, sound)?;
     let mut bits = Vec::new();
     frames(p, s.fps, o, n, prog, |_, pm| to_yuv(&pm), |f| {
         let src = YUVSlices::new((&f.y, &f.u, &f.v), (w, h), (w, w / 2, w / 2));
@@ -387,5 +413,66 @@ mod tests {
             &Progress::default(),
         );
         assert!(r.unwrap_err().contains("Écriture impossible"));
+    }
+
+    /// Projet de deux secondes, avec un claquement net à l'instant demandé.
+    fn clap(at: f64) -> Project {
+        use crate::audio::{Audio, Sound};
+        let mut p = short(Aspect::Wide);
+        p.scenes[0].duration = 2.0;
+        let mut pcm = vec![[0i16; 2]; 4800];
+        pcm[..480].fill([20_000, 20_000]);
+        let a = Audio::decode("Clap", wav(&pcm, RATE)).unwrap();
+        let (id, key) = (p.new_id(), p.new_id());
+        p.sounds.push(Sound::new(id, key, &a, at));
+        p.audios.insert(key, std::sync::Arc::new(a));
+        p
+    }
+
+    /// Instant du premier son net d'un fichier.
+    fn first_sound(a: &crate::audio::Audio) -> f64 {
+        (0..4000).map(|i| i as f64 / 1000.0).find(|t| a.peak(*t, *t) > 0.2).unwrap_or(-1.0)
+    }
+
+    #[test]
+    fn the_video_carries_its_sound_on_time() {
+        let d = dir("son");
+        let path = d.join("v.mp4");
+        let s = Settings { side: 144, ..Default::default() };
+        run(&clap(1.0), &s, &path, &Progress::default()).unwrap();
+        // Relu par un décodeur indépendant de notre encodeur.
+        let a = crate::audio::Audio::decode("v", fs::read(&path).unwrap()).unwrap();
+        // Ce lecteur ne saute pas le silence de l'encodeur : on le retire ici.
+        let mix = Mix::new(&clap(1.0));
+        let delay = aac::encode(&mix, 96_000, 256_000).unwrap().delay as f64 / RATE as f64;
+        let t = first_sound(&a) - delay;
+        assert!((t - 1.0).abs() < 0.012, "entendu à {t}");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_silent_project_has_no_sound_track() {
+        let d = dir("muet");
+        let mut p = clap(0.0);
+        let has = |p: &Project| {
+            let path = d.join("v.mp4");
+            run(p, &Settings { side: 144, ..Default::default() }, &path, &Progress::default()).unwrap();
+            fs::read(path).unwrap().windows(4).any(|w| w == b"mp4a")
+        };
+        assert!(has(&p));
+        p.sounds[0].muted = true;
+        assert!(!has(&p));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_image_sequence_comes_with_its_sound() {
+        let d = dir("suite");
+        let s = Settings { format: Format::Png, side: 32, ..Default::default() };
+        run(&clap(0.5), &s, &d, &Progress::default()).unwrap();
+        let a = crate::audio::Audio::decode("son", fs::read(d.join("son.wav")).unwrap()).unwrap();
+        assert_eq!(a.duration(), 2.0);
+        assert!((first_sound(&a) - 0.5).abs() < 0.006);
+        fs::remove_dir_all(d).unwrap();
     }
 }

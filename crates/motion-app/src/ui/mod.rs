@@ -2,6 +2,7 @@ pub mod export;
 pub mod home;
 pub mod inspector;
 pub mod library;
+pub mod sounds;
 pub mod stage;
 pub mod timeline;
 

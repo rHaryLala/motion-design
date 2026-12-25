@@ -132,7 +132,7 @@ impl State {
 
     fn set_project(&mut self, p: &Project) {
         if let Some(old) = &self.project {
-            if **old == *p {
+            if old.same_picture(p) {
                 return;
             }
             let keep = unchanged(old, p);

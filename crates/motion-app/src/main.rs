@@ -4,6 +4,7 @@
 mod app;
 mod doc;
 mod engine;
+mod sound;
 mod theme;
 mod ui;
 

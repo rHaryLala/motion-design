@@ -1,6 +1,7 @@
 //! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
 //! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
 
+use motion_core::audio::MIN_SOUND;
 use motion_core::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
 use motion_core::*;
 use std::path::PathBuf;
@@ -113,7 +114,7 @@ const HISTORY: usize = 200;
 pub struct Doc {
     pub project: Project,
     pub path: Option<PathBuf>,
-    /// Scène affichée et calque choisi.
+    /// Scène affichée, et calque ou son choisi.
     pub scene: usize,
     pub sel: Option<u64>,
     /// État après la dernière action terminée.
@@ -121,7 +122,14 @@ pub struct Doc {
     undo: Vec<Project>,
     redo: Vec<Project>,
     saved: Project,
-    clipboard: Option<(Layer, Vec<(u64, Arc<Asset>)>)>,
+    clipboard: Option<Clip>,
+}
+
+/// Ce qui a été copié, avec les fichiers dont il a besoin.
+#[derive(Clone)]
+enum Clip {
+    Layer(Layer, Vec<(u64, Arc<Asset>)>),
+    Sound(Sound, Arc<Audio>),
 }
 
 impl Doc {
@@ -165,7 +173,7 @@ impl Doc {
             self.project.scenes.push(Scene::new(id, "Scène 1", 3.0, Fill::solid(Color::hex(0xF1E3C6))));
         }
         self.scene = self.scene.min(self.project.scenes.len() - 1);
-        if self.layer().is_none() {
+        if self.layer().is_none() && self.sound().is_none() {
             self.sel = None;
         }
     }
@@ -439,10 +447,22 @@ impl Doc {
     pub fn delete(&mut self) {
         if let Some(id) = self.sel.take() {
             self.scene_mut().layers.retain(|l| l.id != id);
+            self.project.sounds.retain(|s| s.id != id);
         }
     }
 
     pub fn duplicate(&mut self) {
+        if let Some(mut s) = self.sound().cloned() {
+            // La copie prend la suite, s'il reste de la place dans la vidéo.
+            let end = self.sound_end(&s);
+            if end < self.project.duration() - MIN_SOUND {
+                s.start = end;
+            }
+            s.id = self.project.new_id();
+            self.sel = Some(s.id);
+            self.project.sounds.push(s);
+            return;
+        }
         let Some(mut l) = self.layer().cloned() else { return };
         let i = self.scene().index_of(l.id).unwrap();
         l.id = self.project.new_id();
@@ -455,6 +475,15 @@ impl Doc {
     pub fn split(&mut self, t: f64) {
         let Some(id) = self.sel else { return };
         let new = self.project.new_id();
+        let at = self.project.scene_start(self.scene) + t;
+        if let Some(i) = self.project.sounds.iter().position(|s| s.id == id) {
+            let total = self.sound_length(&self.project.sounds[i]);
+            if let Some(b) = self.project.sounds[i].split(at, new, total) {
+                self.project.sounds.insert(i + 1, b);
+                self.sel = Some(new);
+            }
+            return;
+        }
         let s = self.scene_mut();
         let Some(i) = s.index_of(id) else { return };
         if let Some(b) = s.layers[i].split(t, new) {
@@ -463,19 +492,40 @@ impl Doc {
         }
     }
 
-    pub fn copy(&mut self) {
-        let Some(l) = self.layer().cloned() else { return };
+    /// Renvoie le nom de ce qui a été copié.
+    pub fn copy(&mut self) -> Option<String> {
+        if let Some(s) = self.sound()
+            && let Some(a) = self.project.audios.get(&s.audio)
+        {
+            let name = s.name.clone();
+            self.clipboard = Some(Clip::Sound(s.clone(), a.clone()));
+            return Some(name);
+        }
+        let l = self.layer().cloned()?;
+        let name = l.name.clone();
         let assets = match &l.kind {
             Kind::Image(i) => {
                 self.project.assets.get(&i.asset).map(|a| (i.asset, a.clone())).into_iter().collect()
             }
             _ => Vec::new(),
         };
-        self.clipboard = Some((l, assets));
+        self.clipboard = Some(Clip::Layer(l, assets));
+        Some(name)
     }
 
     pub fn paste(&mut self, t: f64) {
-        let Some((mut l, assets)) = self.clipboard.clone() else { return };
+        let (mut l, assets) = match self.clipboard.clone() {
+            Some(Clip::Layer(l, assets)) => (l, assets),
+            Some(Clip::Sound(mut s, a)) => {
+                s.id = self.project.new_id();
+                s.audio = self.keep_audio(a);
+                s.start = self.project.scene_start(self.scene) + t;
+                self.sel = Some(s.id);
+                self.project.sounds.push(s);
+                return;
+            }
+            None => return,
+        };
         for (old, a) in assets {
             // Le collage peut se faire dans un autre projet, où ce numéro désigne autre chose.
             let new = match self.project.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
@@ -499,6 +549,71 @@ impl Doc {
         l.end = (l.start + len).min(end).max(l.start + 0.1);
         self.sel = Some(l.id);
         self.scene_mut().layers.push(l);
+    }
+
+    // ------------------------------------------------------------ sons
+
+    pub fn sound(&self) -> Option<&Sound> {
+        let id = self.sel?;
+        self.project.sounds.iter().find(|s| s.id == id)
+    }
+
+    pub fn sound_mut(&mut self, id: u64) -> Option<&mut Sound> {
+        self.project.sounds.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Durée du fichier d'origine.
+    pub fn sound_length(&self, s: &Sound) -> f64 {
+        self.project.audios.get(&s.audio).map_or(0.0, |a| a.duration())
+    }
+
+    /// Instant où le son se tait vraiment : au plus tard à la fin de la vidéo.
+    pub fn sound_end(&self, s: &Sound) -> f64 {
+        s.end().min(self.project.duration()).max(s.start)
+    }
+
+    fn keep_audio(&mut self, a: Arc<Audio>) -> u64 {
+        if let Some((id, _)) = self.project.audios.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
+            return *id;
+        }
+        let id = self.project.new_id();
+        self.project.audios.insert(id, a);
+        id
+    }
+
+    /// Ajoute un son à la vidéo, ou remplace celui du son `on` en gardant ses réglages.
+    pub fn add_sound(&mut self, a: Arc<Audio>, on: Option<u64>, at: f64) -> u64 {
+        let (total, name) = (a.duration(), a.name.clone());
+        let audio = self.keep_audio(a.clone());
+        if let Some(id) = on
+            && let Some(s) = self.sound_mut(id)
+        {
+            (s.audio, s.name, s.offset) = (audio, name, 0.0);
+            if !s.looped {
+                s.len = total.max(MIN_SOUND);
+            }
+            self.sel = on;
+            return id;
+        }
+        let id = self.project.new_id();
+        // Un bruitage posé tout au bout ne s'entendrait pas.
+        let at = at.min(self.project.duration() - MIN_SOUND).max(0.0);
+        self.project.sounds.push(Sound::new(id, audio, &a, at));
+        self.sel = Some(id);
+        id
+    }
+
+    /// En boucle, un son dure jusqu'à la fin de la vidéo, même si elle s'allonge.
+    pub fn loop_sound(&mut self, id: u64, on: bool) {
+        let Some(total) = self.project.sounds.iter().find(|s| s.id == id).map(|s| self.sound_length(s)) else { return };
+        let s = self.sound_mut(id).unwrap();
+        s.looped = on;
+        if on {
+            s.len = FOREVER;
+        } else {
+            s.offset = s.offset.min((total - MIN_SOUND).max(0.0));
+            s.len = s.len.min(s.max_len(total));
+        }
     }
 
     // ------------------------------------------------------------ scènes
@@ -563,6 +678,9 @@ impl Doc {
         }
     }
 }
+
+/// Durée d'un son en boucle : plus longue que n'importe quelle vidéo.
+const FOREVER: f64 = 36_000.0;
 
 /// Clarté perçue, de 0 à 255.
 fn luma(c: Color) -> f32 {
@@ -799,5 +917,67 @@ mod tests {
         assert!(d.dirty());
         d.mark_saved("x.motion".into());
         assert!(!d.dirty());
+    }
+
+    fn noise(secs: f64) -> Arc<Audio> {
+        let pcm = vec![[8_000, 8_000]; (secs * 8_000.0) as usize];
+        Arc::new(Audio::decode("Bruit", motion_core::audio::wav(&pcm, 8_000)).unwrap())
+    }
+
+    #[test]
+    fn a_sound_is_selected_deleted_and_restored_like_a_layer() {
+        let mut d = doc();
+        let layer = d.insert(Element::Title, None, 0.0);
+        let id = d.add_sound(noise(1.0), None, 2.0);
+        d.tidy();
+        assert_eq!(d.sel, Some(id));
+        assert!(d.layer().is_none() && d.sound().unwrap().start == 2.0);
+        d.commit();
+        d.delete();
+        assert!(d.project.sounds.is_empty() && d.scene().layer(layer).is_some());
+        d.undo();
+        assert_eq!(d.project.sounds.len(), 1);
+        assert!(d.project.audios.contains_key(&d.project.sounds[0].audio));
+    }
+
+    #[test]
+    fn sounds_are_cut_and_pasted_on_the_time_of_the_whole_video() {
+        let mut d = doc();
+        d.add_scene(1);
+        // Musique de 12 s sur une vidéo de 5 + 3 s, coupée une seconde après le début de la scène 2.
+        d.add_sound(noise(12.0), None, 0.0);
+        d.split(1.0);
+        let ends: Vec<_> = d.project.sounds.iter().map(|s| (s.start, s.end())).collect();
+        assert_eq!(ends, [(0.0, 6.0), (6.0, 12.0)]);
+        assert_eq!(d.sound_end(&d.project.sounds[1]), 8.0);
+        d.copy();
+        d.paste(0.5);
+        assert_eq!(d.sound().unwrap().start, 5.5);
+        // Le fichier n'est rangé qu'une fois dans le projet.
+        assert_eq!(d.project.audios.len(), 1);
+    }
+
+    #[test]
+    fn a_looped_sound_follows_the_length_of_the_video() {
+        let mut d = doc();
+        let id = d.add_sound(noise(1.0), None, 0.0);
+        d.loop_sound(id, true);
+        assert_eq!(d.sound_end(d.sound().unwrap()), 5.0);
+        d.add_scene(1);
+        d.sel = Some(id);
+        assert_eq!(d.sound_end(d.sound().unwrap()), 8.0);
+        d.loop_sound(id, false);
+        assert_eq!(d.sound().unwrap().len, 1.0);
+    }
+
+    #[test]
+    fn replacing_a_sound_keeps_its_settings() {
+        let mut d = doc();
+        let id = d.add_sound(noise(1.0), None, 1.5);
+        d.sound_mut(id).unwrap().volume = 0.4;
+        d.add_sound(noise(2.0), Some(id), 0.0);
+        let s = d.sound().unwrap();
+        assert_eq!((s.id, s.start, s.volume, s.len), (id, 1.5, 0.4, 2.0));
+        assert_eq!(d.project.sounds.len(), 1);
     }
 }

@@ -1,6 +1,6 @@
-//! En bas : la bande des scènes, puis les calques de la scène affichée sur leur règle de temps.
+//! En bas : la bande des scènes, les calques de la scène affichée sur leur règle de temps, et les sons.
 
-use super::{dropped, hovering, stage};
+use super::{dropped, hovering, sounds, stage};
 use crate::app::App;
 use crate::doc::Drag;
 use crate::engine::preview_fps;
@@ -207,18 +207,18 @@ pub fn show_transition(app: &mut App, i: usize) {
 
 /// Correspondance entre le temps de la scène et les positions à l'écran.
 #[derive(Clone, Copy)]
-struct Axis {
+pub(super) struct Axis {
     x0: f32,
     from: f64,
-    px: f32,
+    pub(super) px: f32,
 }
 
 impl Axis {
-    fn x(self, t: f64) -> f32 {
+    pub(super) fn x(self, t: f64) -> f32 {
         self.x0 + ((t - self.from) as f32) * self.px
     }
 
-    fn t(self, x: f32) -> f64 {
+    pub(super) fn t(self, x: f32) -> f64 {
         self.from + ((x - self.x0) / self.px) as f64
     }
 }
@@ -246,12 +246,14 @@ fn layers(app: &mut App, ui: &mut Ui) {
     let ax = Axis { x0: track.left() + 4.0, from: app.timeline.from, px: base * app.timeline.zoom };
 
     ruler(app, ui, all, track, ax);
-    let body = Rect::from_min_max(pos2(all.left(), all.top() + 26.0), all.max);
+    let split = all.bottom() - sounds::height(app, all.height() - 26.0);
+    let body = Rect::from_min_max(pos2(all.left(), all.top() + 26.0), pos2(all.right(), split));
     let mut ui2 = ui.new_child(UiBuilder::new().max_rect(body));
     let scene = app.doc.scene().id;
     ScrollArea::vertical().id_salt(("calques", scene, app.doc.project.name.as_str().to_owned())).auto_shrink([false, false]).show(&mut ui2, |ui| {
         rows(app, ui, track, ax);
     });
+    sounds::lane(app, ui, Rect::from_min_max(pos2(all.left(), split), all.max), track, ax);
 
     // Tête de lecture.
     let x = ax.x(app.scene_time());

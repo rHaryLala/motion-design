@@ -1,0 +1,540 @@
+//! Son : lecture des fichiers, réglages d'un son posé sur la vidéo, et mélange.
+//! La lecture dans l'application et l'export passent par le même `Mix` : ils sonnent pareil.
+
+use crate::model::Project;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error;
+use symphonia::core::formats::{FormatOptions, TrackType, probe::Hint};
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::meta::MetadataOptions;
+
+/// Cadence de travail, celle de la vidéo : les sons y sont ramenés à l'ouverture.
+pub const RATE: u32 = 48_000;
+pub const EXTENSIONS: [&str; 9] = ["mp3", "wav", "m4a", "aac", "ogg", "oga", "flac", "aif", "aiff"];
+/// Au-delà, un son occuperait trop de mémoire.
+const MAX_MINUTES: usize = 20;
+/// Échantillons résumés par une valeur de l'onde : 5 ms.
+const BUCKET: usize = 240;
+/// Un son plus long est une musique, plus court un bruitage.
+const MUSIC: f64 = 10.0;
+
+pub type Frame = [f32; 2];
+
+/// Un fichier son décodé. Le fichier d'origine est gardé pour être rangé dans le projet.
+pub struct Audio {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pcm: Vec<[i16; 2]>,
+    peaks: Vec<u8>,
+}
+
+impl std::fmt::Debug for Audio {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Audio({}, {:.2} s)", self.name, self.duration())
+    }
+}
+
+impl Audio {
+    pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Audio, String> {
+        let bytes = Arc::new(bytes);
+        let (raw, rate) = read(&bytes).map_err(|e| format!("Son illisible ({name}) : {e}"))?;
+        let pcm = resample(&raw, rate);
+        drop(raw);
+        let peak = |c: &[[i16; 2]]| {
+            let m = c.iter().flatten().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+            (m.min(32767) >> 7) as u8
+        };
+        let peaks = pcm.chunks(BUCKET).map(peak).collect();
+        let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|b| b.to_vec());
+        Ok(Audio { name: name.into(), bytes, pcm, peaks })
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.pcm.len() as f64 / RATE as f64
+    }
+
+    /// Niveau le plus fort entre deux instants du fichier, de 0 à 1.
+    pub fn peak(&self, a: f64, b: f64) -> f32 {
+        let at = |t: f64| (t.max(0.0) * RATE as f64) as usize / BUCKET;
+        let (a, n) = (at(a), self.peaks.len());
+        if a >= n {
+            return 0.0;
+        }
+        let b = at(b).clamp(a, n - 1);
+        *self.peaks[a..=b].iter().max().unwrap() as f32 / 255.0
+    }
+}
+
+/// Permet à la bibliothèque de lire les octets sans les recopier.
+#[derive(Clone)]
+struct Shared(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+fn read(bytes: &Arc<Vec<u8>>) -> Result<(Vec<Frame>, u32), String> {
+    let known = |e: Error| match e {
+        Error::Unsupported(_) => "ce format n'est pas pris en charge".to_string(),
+        e => e.to_string(),
+    };
+    let src = std::io::Cursor::new(Shared(bytes.clone()));
+    let mss = MediaSourceStream::new(Box::new(src), MediaSourceStreamOptions::default());
+    let mut format = symphonia::default::get_probe()
+        .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(known)?;
+    let track = format.default_track(TrackType::Audio).ok_or("aucun son dans ce fichier")?;
+    let id = track.id;
+    let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("format inconnu")?;
+    let mut dec = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(known)?;
+    let (mut out, mut rate, mut buf) = (Vec::new(), 0, Vec::new());
+    // Un fichier coupé net reste utilisable jusqu'à la coupure.
+    while let Ok(Some(packet)) = format.next_packet() {
+        if packet.track_id != id {
+            continue;
+        }
+        match dec.decode(&packet) {
+            Ok(a) => {
+                let n = a.spec().channels().count();
+                if rate == 0 {
+                    rate = a.spec().rate();
+                }
+                buf.resize(a.samples_interleaved(), 0.0f32);
+                a.copy_to_slice_interleaved(&mut buf);
+                out.extend(buf.chunks_exact(n.max(1)).map(stereo));
+            }
+            Err(Error::DecodeError(_)) => {}
+            Err(_) => break,
+        }
+        if out.len() > rate as usize * 60 * MAX_MINUTES {
+            return Err(format!("il dure plus de {MAX_MINUTES} minutes"));
+        }
+    }
+    if out.is_empty() || !(4_000..=768_000).contains(&rate) {
+        return Err("aucun son dans ce fichier".into());
+    }
+    Ok((out, rate))
+}
+
+/// Ramène n'importe quel nombre de voies à deux.
+fn stereo(s: &[f32]) -> Frame {
+    match s {
+        [m] => [*m, *m],
+        [l, r] => [*l, *r],
+        // Voie centrale, puis voies arrière du 5.1.
+        s => {
+            let side = |i: usize| s[i] + 0.7 * s[2] + 0.7 * s.get(4 + i).copied().unwrap_or(0.0);
+            [side(0) / 2.4, side(1) / 2.4]
+        }
+    }
+}
+
+/// Fonction de Bessel I0, pour la fenêtre de Kaiser.
+fn bessel(x: f64) -> f64 {
+    let (mut sum, mut term) = (1.0, 1.0);
+    for k in 1..40 {
+        term *= (x / 2.0 / k as f64).powi(2);
+        sum += term;
+    }
+    sum
+}
+
+/// Change la cadence sans repliement ni perte d'aigus audible : sinus cardinal fenêtré.
+fn resample(src: &[Frame], rate: u32) -> Vec<[i16; 2]> {
+    let quant = |v: f32| (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+    if rate == RATE {
+        return src.iter().map(|f| f.map(quant)).collect();
+    }
+    let gcd = |mut a: u32, mut b: u32| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let g = gcd(rate, RATE);
+    let (up, down) = ((RATE / g) as usize, (rate / g) as usize);
+    let cut = (RATE as f64 / rate as f64).min(1.0) * 0.95;
+    let half = (24.0 / cut).ceil() as usize;
+    let mut table = vec![0.0f32; up * half * 2];
+    for (phase, row) in table.chunks_exact_mut(half * 2).enumerate() {
+        let mut w: Vec<f64> = (0..half * 2)
+            .map(|k| {
+                let x = k as f64 - (half - 1) as f64 - phase as f64 / up as f64;
+                let a = std::f64::consts::PI * x * cut;
+                let sinc = if a.abs() < 1e-9 { 1.0 } else { a.sin() / a };
+                sinc * bessel(8.0 * (1.0 - (x / half as f64).powi(2)).max(0.0).sqrt())
+            })
+            .collect();
+        let sum: f64 = w.iter().sum();
+        w.iter_mut().for_each(|v| *v /= sum);
+        row.iter_mut().zip(w).for_each(|(d, v)| *d = v as f32);
+    }
+    let n = (src.len() as u64 * up as u64).div_ceil(down as u64) as usize;
+    let mut out = vec![[0i16; 2]; n];
+    let one = |i: usize| {
+        let at = i as u64 * down as u64;
+        let (base, phase) = ((at / up as u64) as usize, (at % up as u64) as usize);
+        let row = &table[phase * half * 2..][..half * 2];
+        let mut acc = [0.0f32; 2];
+        // Le premier coefficient correspond à l'échantillon base - half + 1.
+        let skip = (half - 1).saturating_sub(base);
+        let from = (base + skip + 1).saturating_sub(half);
+        for (w, s) in row[skip..].iter().zip(src.get(from..).unwrap_or(&[])) {
+            acc[0] += w * s[0];
+            acc[1] += w * s[1];
+        }
+        acc.map(quant)
+    };
+    let cores = std::thread::available_parallelism().map_or(4, |c| c.get());
+    let size = n.div_ceil(cores).max(1);
+    std::thread::scope(|sc| {
+        for (k, part) in out.chunks_mut(size).enumerate() {
+            let one = &one;
+            sc.spawn(move || part.iter_mut().enumerate().for_each(|(i, d)| *d = one(k * size + i)));
+        }
+    });
+    out
+}
+
+// ---------------------------------------------------------------- sons posés sur la vidéo
+
+/// Un son placé sur la vidéo entière : il continue d'une scène à l'autre.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    pub id: u64,
+    pub name: String,
+    pub audio: u64,
+    /// Début dans la vidéo, en secondes.
+    pub start: f64,
+    /// Partie sautée au début du fichier.
+    pub offset: f64,
+    /// Durée sur la vidéo.
+    pub len: f64,
+    /// 1 : volume d'origine.
+    pub volume: f32,
+    pub fade_in: f32,
+    pub fade_out: f32,
+    pub looped: bool,
+    pub muted: bool,
+}
+
+pub const MIN_SOUND: f64 = 0.1;
+
+impl Sound {
+    /// Une musique part du début de la vidéo et finit en douceur ; un bruitage se pose à `at`.
+    pub fn new(id: u64, audio: u64, a: &Audio, at: f64) -> Sound {
+        let len = a.duration();
+        let music = len > MUSIC;
+        Sound {
+            id,
+            name: a.name.clone(),
+            audio,
+            start: if music { 0.0 } else { at.max(0.0) },
+            offset: 0.0,
+            len: len.max(MIN_SOUND),
+            volume: 1.0,
+            fade_in: 0.0,
+            fade_out: if music { 1.5 } else { 0.0 },
+            looped: false,
+            muted: false,
+        }
+    }
+
+    pub fn end(&self) -> f64 {
+        self.start + self.len
+    }
+
+    /// Instant du fichier entendu `x` secondes après le début du son.
+    pub fn source(&self, x: f64, total: f64) -> f64 {
+        let t = self.offset + x;
+        if self.looped && total > 0.0 { t.rem_euclid(total) } else { t }
+    }
+
+    /// Durée maximale : sans boucle, on s'arrête où le fichier s'arrête.
+    pub fn max_len(&self, total: f64) -> f64 {
+        if self.looped { f64::MAX } else { (total - self.offset).max(MIN_SOUND) }
+    }
+
+    /// Déplace le début sans décaler ce qu'on entend ensuite.
+    pub fn trim_start(&mut self, t: f64, total: f64) {
+        let lo = if self.looped { 0.0 } else { (self.start - self.offset).max(0.0) };
+        let t = t.clamp(lo, (self.end() - MIN_SOUND).max(lo));
+        let d = t - self.start;
+        self.offset = self.source(d, total).max(0.0);
+        self.start = t;
+        self.len -= d;
+    }
+
+    /// Coupe en deux à l'instant `t` de la vidéo ; renvoie la seconde moitié.
+    pub fn split(&mut self, t: f64, id: u64, total: f64) -> Option<Sound> {
+        if t < self.start + MIN_SOUND || t > self.end() - MIN_SOUND {
+            return None;
+        }
+        let mut b = Sound { id, fade_in: 0.0, ..self.clone() };
+        b.trim_start(t, total);
+        self.len = t - self.start;
+        self.fade_out = 0.0;
+        Some(b)
+    }
+
+    pub(crate) fn sanitize(&mut self) {
+        let ok = |v: &mut f64, lo: f64| *v = if v.is_finite() { v.clamp(lo, 36_000.0) } else { lo };
+        ok(&mut self.start, 0.0);
+        ok(&mut self.offset, 0.0);
+        ok(&mut self.len, MIN_SOUND);
+        for (v, hi) in [(&mut self.volume, 4.0), (&mut self.fade_in, 60.0), (&mut self.fade_out, 60.0)] {
+            *v = if v.is_finite() { v.clamp(0.0, hi) } else { 0.0 };
+        }
+    }
+}
+
+// ---------------------------------------------------------------- mélange
+
+struct Voice {
+    audio: Arc<Audio>,
+    start: u64,
+    end: u64,
+    offset: u64,
+    volume: f32,
+    fade_in: f32,
+    fade_out: f32,
+    looped: bool,
+}
+
+/// Tous les sons d'un projet, prêts à être additionnés.
+#[derive(Default)]
+pub struct Mix {
+    voices: Vec<Voice>,
+}
+
+impl Mix {
+    pub fn new(p: &Project) -> Mix {
+        let at = |t: f64| (t * RATE as f64).round() as u64;
+        let total = at(p.duration());
+        let voices = p.sounds.iter().filter(|s| !s.muted && s.volume > 0.0).filter_map(|s| {
+            let audio = p.audios.get(&s.audio)?.clone();
+            let mut end = at(s.end()).min(total);
+            let (start, offset, n) = (at(s.start), at(s.offset), audio.pcm.len() as u64);
+            if !s.looped {
+                end = end.min(start + n.saturating_sub(offset));
+            }
+            (end > start && n > 0).then_some(Voice {
+                audio,
+                start,
+                end,
+                offset,
+                volume: s.volume,
+                fade_in: s.fade_in * RATE as f32,
+                // Le fondu suit la fin réelle, même si la vidéo a raccourci.
+                fade_out: s.fade_out * RATE as f32,
+                looped: s.looped,
+            })
+        });
+        Mix { voices: voices.collect() }
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.voices.is_empty()
+    }
+
+    /// Remplit `out` avec le son de la vidéo à partir de l'échantillon `from`.
+    pub fn read(&self, from: u64, out: &mut [Frame]) {
+        out.fill([0.0; 2]);
+        let to = from + out.len() as u64;
+        for v in &self.voices {
+            let (a, b) = (from.max(v.start), to.min(v.end));
+            let n = v.audio.pcm.len() as u64;
+            for t in a..b {
+                let (x, left) = (t - v.start, v.end - t);
+                let i = v.offset + x;
+                let s = v.audio.pcm[(if v.looped { i % n } else { i }) as usize];
+                let g = v.volume * ramp(x as f32, v.fade_in) * ramp(left as f32, v.fade_out) / 32767.0;
+                let d = &mut out[(t - from) as usize];
+                d[0] += s[0] as f32 * g;
+                d[1] += s[1] as f32 * g;
+            }
+        }
+        out.iter_mut().flatten().for_each(|v| *v = soft(*v));
+    }
+}
+
+fn ramp(x: f32, len: f32) -> f32 {
+    if x >= len {
+        return 1.0;
+    }
+    let k = x / len;
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// Arrondit les dépassements au lieu de les couper net. Intact en dessous de 0,9.
+fn soft(v: f32) -> f32 {
+    const T: f32 = 0.9;
+    let a = v.abs();
+    if a <= T { v } else { (T + (1.0 - T) * ((a - T) / (1.0 - T)).tanh()).copysign(v) }
+}
+
+/// Fichier WAV 16 bits stéréo. Sert à l'export en images et aux essais.
+pub fn wav(frames: &[[i16; 2]], rate: u32) -> Vec<u8> {
+    let n = frames.len() as u32 * 4;
+    let mut b = Vec::with_capacity(44 + n as usize);
+    b.extend(b"RIFF");
+    b.extend((36 + n).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend([1, 0, 2, 0]);
+    b.extend(rate.to_le_bytes());
+    b.extend((rate * 4).to_le_bytes());
+    b.extend([4, 0, 16, 0]);
+    b.extend(b"data");
+    b.extend(n.to_le_bytes());
+    b.extend(frames.iter().flatten().flat_map(|v| v.to_le_bytes()));
+    b
+}
+
+/// Passe du mélange aux échantillons d'un fichier.
+pub fn to_i16(f: &[Frame]) -> impl Iterator<Item = [i16; 2]> + '_ {
+    f.iter().map(|f| f.map(|v| (v * 32767.0).round() as i16))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Aspect;
+
+    fn tone(hz: f64, secs: f64, rate: u32, amp: f64) -> Audio {
+        let f: Vec<[i16; 2]> = (0..(secs * rate as f64) as usize)
+            .map(|i| {
+                let v = (i as f64 / rate as f64 * hz * std::f64::consts::TAU).sin() * amp * 32767.0;
+                [v as i16; 2]
+            })
+            .collect();
+        Audio::decode("note", wav(&f, rate)).unwrap()
+    }
+
+    /// Projet de 2 secondes contenant un son.
+    fn with(a: Audio, set: impl FnOnce(&mut Sound)) -> Project {
+        let mut p = Project::blank(Aspect::Wide);
+        p.scenes[0].duration = 2.0;
+        let (id, key) = (p.new_id(), p.new_id());
+        let mut s = Sound::new(id, key, &a, 0.0);
+        set(&mut s);
+        p.audios.insert(key, Arc::new(a));
+        p.sounds.push(s);
+        p
+    }
+
+    fn level(p: &Project, a: f64, b: f64) -> f32 {
+        let mut out = vec![[0.0; 2]; ((b - a) * RATE as f64) as usize];
+        Mix::new(p).read((a * RATE as f64) as u64, &mut out);
+        out.iter().flatten().fold(0.0, |m, v| v.abs().max(m))
+    }
+
+    #[test]
+    fn resampling_keeps_length_pitch_and_level() {
+        for rate in [8_000, 22_050, 44_100, 48_000, 96_000] {
+            let a = tone(1000.0, 1.0, rate, 0.5);
+            assert!((a.duration() - 1.0).abs() < 1e-3, "{rate} : {}", a.duration());
+            // Comparaison avec la note idéale, loin des bords.
+            let worst = (4800..43_200)
+                .map(|i| {
+                    let t = i as f64 / RATE as f64;
+                    let want = (t * 1000.0 * std::f64::consts::TAU).sin() * 0.5;
+                    (a.pcm[i][0] as f64 / 32767.0 - want).abs()
+                })
+                .fold(0.0, f64::max);
+            assert!(worst < 2e-3, "{rate} : écart {worst}");
+        }
+    }
+
+    #[test]
+    fn sounds_too_high_for_the_target_rate_do_not_fold_back() {
+        // 30 kHz n'existe pas à 48 kHz : il doit disparaître, pas devenir 18 kHz.
+        let a = tone(30_000.0, 0.5, 96_000, 0.8);
+        let max = a.pcm[2400..21_600].iter().flatten().map(|v| v.unsigned_abs()).max().unwrap();
+        assert!(max < 33, "{max}");
+    }
+
+    #[test]
+    fn unreadable_files_are_explained() {
+        let e = Audio::decode("photo", b"\x89PNG\r\n\x1a\n pas un son".repeat(20)).unwrap_err();
+        assert!(e.contains("Son illisible (photo)"), "{e}");
+        assert!(Audio::decode("vide", Vec::new()).is_err());
+        assert!(Audio::decode("muet", wav(&[], 44_100)).is_err());
+    }
+
+    #[test]
+    fn music_starts_the_video_and_an_effect_starts_at_the_playhead() {
+        let music = Sound::new(1, 2, &tone(100.0, 11.0, 8_000, 0.1), 3.0);
+        assert_eq!((music.start, music.fade_out), (0.0, 1.5));
+        let fx = Sound::new(1, 2, &tone(100.0, 0.5, 8_000, 0.1), 3.0);
+        assert_eq!((fx.start, fx.fade_out), (3.0, 0.0));
+    }
+
+    #[test]
+    fn a_sound_is_heard_only_where_it_is_placed() {
+        let p = with(tone(440.0, 0.5, RATE, 0.5), |s| s.start = 1.0);
+        assert_eq!(level(&p, 0.0, 1.0), 0.0);
+        assert!((level(&p, 1.0, 1.5) - 0.5).abs() < 0.01);
+        assert_eq!(level(&p, 1.5, 2.0), 0.0);
+        // Au-delà de la vidéo, silence.
+        assert_eq!(level(&with(tone(440.0, 5.0, RATE, 0.5), |_| {}), 2.0, 3.0), 0.0);
+    }
+
+    #[test]
+    fn volume_mute_and_loop() {
+        let half = with(tone(440.0, 0.5, RATE, 0.5), |s| s.volume = 0.5);
+        assert!((level(&half, 0.0, 0.5) - 0.25).abs() < 0.01);
+        let mute = with(tone(440.0, 0.5, RATE, 0.5), |s| s.muted = true);
+        assert!(Mix::new(&mute).is_silent());
+        let again = with(tone(440.0, 0.5, RATE, 0.5), |s| (s.looped, s.len) = (true, 9.0));
+        assert!(level(&again, 1.8, 2.0) > 0.45);
+    }
+
+    #[test]
+    fn the_fade_out_follows_the_real_end_of_the_video() {
+        let mut p = with(tone(440.0, 30.0, RATE, 0.5), |s| s.fade_out = 1.0);
+        assert!(level(&p, 0.9, 1.0) > 0.45);
+        assert!(level(&p, 1.45, 1.5) < 0.3);
+        assert!(level(&p, 1.98, 2.0) < 0.01);
+        p.scenes[0].duration = 4.0;
+        assert!(level(&p, 1.9, 2.0) > 0.45);
+        assert!(level(&p, 3.98, 4.0) < 0.01);
+    }
+
+    #[test]
+    fn reading_in_pieces_gives_the_same_sound() {
+        let p = with(tone(330.0, 1.3, RATE, 0.9), |s| (s.start, s.fade_in, s.volume) = (0.2, 0.3, 1.8));
+        let m = Mix::new(&p);
+        let mut whole = vec![[0.0; 2]; 96_000];
+        m.read(0, &mut whole);
+        let mut parts = Vec::new();
+        while parts.len() < whole.len() {
+            let mut b = vec![[0.0; 2]; 701.min(whole.len() - parts.len())];
+            m.read(parts.len() as u64, &mut b);
+            parts.extend(b);
+        }
+        assert!(whole == parts);
+        // Même poussé trop fort, rien ne dépasse.
+        assert!(whole.iter().flatten().all(|v| v.abs() <= 1.0));
+    }
+
+    #[test]
+    fn trimming_and_splitting_keep_the_music_in_place() {
+        let mut s = Sound::new(1, 2, &tone(100.0, 11.0, 8_000, 0.1), 0.0);
+        s.trim_start(2.0, 11.0);
+        assert_eq!((s.start, s.offset, s.len), (2.0, 2.0, 9.0));
+        // On peut revenir en arrière, mais pas avant le début du fichier.
+        s.trim_start(-5.0, 11.0);
+        assert_eq!((s.start, s.offset, s.len), (0.0, 0.0, 11.0));
+        let b = s.split(4.0, 9, 11.0).unwrap();
+        assert_eq!((s.start, s.len, s.fade_out), (0.0, 4.0, 0.0));
+        assert_eq!((b.id, b.start, b.offset, b.len, b.fade_out), (9, 4.0, 4.0, 7.0, 1.5));
+        assert!(s.split(4.0, 10, 11.0).is_none());
+    }
+}
