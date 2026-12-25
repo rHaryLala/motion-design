@@ -266,24 +266,27 @@ fn toggle(ctx: &Context, s: &mut State) {
     }
 }
 
+/// Tenu, Espace déplace la vue ; un simple appui lance ou arrête la lecture. `used` : la souris a servi entre-temps.
+fn tap(ctx: &Context, used: &mut Option<bool>) -> bool {
+    let (down, up, mouse) = ctx.input(|i| {
+        let up = i.events.iter().any(|e| matches!(e, Event::Key { key: Key::Space, pressed: false, .. }));
+        (i.key_pressed(Key::Space), up, i.pointer.any_down())
+    });
+    if down && used.is_none() {
+        *used = Some(false);
+    }
+    if let Some(u) = used {
+        *u |= mouse;
+    }
+    // Un appui très bref commence et finit entre deux affichages.
+    up && used.take() == Some(false)
+}
+
 pub fn keys(ctx: &Context, s: &mut State) {
     let Some(f) = &mut s.reel else { return };
     let hit = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
     let (now, last, chosen) = (f.now, f.last(), f.chosen);
-    // Tenu, Espace déplace la vue ; un simple appui lance ou arrête la lecture.
-    let (down, dragged) = ctx.input(|i| (i.key_down(Key::Space), i.pointer.any_down()));
-    let tapped = match (&mut f.space, down) {
-        (Some(used), true) => {
-            *used |= dragged;
-            false
-        }
-        (None, true) => {
-            f.space = Some(dragged);
-            false
-        }
-        (_, false) => f.space.take() == Some(false),
-    };
-    if tapped {
+    if tap(ctx, &mut f.space) {
         toggle(ctx, s);
     }
     if hit(Key::ArrowLeft) {
@@ -345,7 +348,8 @@ pub fn show(app: &mut App, ui: &mut Ui, s: &mut State) {
     let x_of = |t: f64| strip.left() + ((t - first) / long) as f32 * strip.width();
     let t_of = |x: f32| first + ((x - strip.left()) / strip.width()) as f64 * long;
     let resp = ui.interact(strip, ui.scope_id().with("bande"), Sense::click_and_drag());
-    let held = resp.is_pointer_button_down_on();
+    // Un clic très bref commence et finit entre deux affichages.
+    let held = resp.is_pointer_button_down_on() || resp.clicked();
     if let Some(m) = resp.interact_pointer_pos().filter(|_| held) {
         let f = s.reel.as_mut().unwrap();
         f.held = true;
@@ -365,7 +369,8 @@ pub fn show(app: &mut App, ui: &mut Ui, s: &mut State) {
 
     let f = s.reel.as_ref().unwrap();
     let x = x_of(f.times[f.now] + f.step() / 2.0);
-    let foot = ui.min_rect().bottom();
+    let rows = (s.touches.len() as f32 * ROW).min(ROW * ROWS);
+    let foot = strip.bottom() + if rows > 0.0 { 6.0 + rows } else { 2.0 };
     p.vline(x, strip.top() - 2.0..=foot, Stroke::new(3.5, Color32::from_black_alpha(110)));
     p.vline(x, strip.top() - 2.0..=foot, Stroke::new(1.6, Color32::WHITE));
     p.circle_filled(pos2(x, strip.top() - 2.0), 4.0, Color32::WHITE);
@@ -602,6 +607,28 @@ mod tests {
         set(&mut s, 1, 20);
         see(&ctx, &mut s, 20);
         assert_eq!(alpha(&s, square(20)), 0);
+    }
+
+    #[test]
+    fn space_plays_unless_it_was_held_to_move_the_view() {
+        let ctx = Context::default();
+        let mut used = None;
+        let mut frame = |keys: &[bool], mouse: Option<bool>| {
+            let key = |p: &bool| Event::Key { key: Key::Space, physical_key: None, pressed: *p, repeat: false, modifiers: Modifiers::NONE };
+            let mut events: Vec<Event> = keys.iter().map(key).collect();
+            if let Some(pressed) = mouse {
+                events.push(Event::PointerButton { pos: pos2(5.0, 5.0), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            }
+            let mut hit = false;
+            _ = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| hit |= tap(ui.ctx(), &mut used));
+            hit
+        };
+        assert!(!frame(&[], None));
+        assert!(frame(&[true, false], None), "un appui très bref");
+        assert!(!frame(&[true], None) && !frame(&[], None) && frame(&[false], None));
+        // Tenu pour déplacer la vue, il ne lance rien.
+        assert!(!frame(&[true], None) && !frame(&[], Some(true)) && !frame(&[], Some(false)) && !frame(&[false], None));
+        assert!(frame(&[true, false], None));
     }
 
     #[test]

@@ -1006,7 +1006,7 @@ impl App {
                         "Double-clique sur un texte pour l'écrire.",
                         "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
                         "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action ; S la coupe en morceaux.",
-                        "« Supprimer le fond » détoure une photo ou une personne filmée. Sur une photo, un pinceau corrige la découpe.",
+                        "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
                         "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
                         "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
                         "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",

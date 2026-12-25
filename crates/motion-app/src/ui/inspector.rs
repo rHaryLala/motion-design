@@ -458,10 +458,7 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
                 return;
             }
             if let Some(f) = film.and_then(|v| v.people_progress(For::Preview)) {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-                ui.painter().rect_filled(r, 3, ui.visuals().extreme_bg_color);
-                ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * f, r.height())), 3, LIME);
-                ui.label(format!("Détourage… {:.0} %", f * 100.0));
+                progress(ui, "Détourage", f);
             }
             if film.is_some() {
                 let s = "Dans une vidéo, seules les personnes sont reconnues. Pour un objet, filme-le devant un fond uni.";
@@ -497,6 +494,20 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
             *act = Some(Act::Brush);
         }
     }
+    if let Some(v) = film.filter(|_| !i.cut.touches.is_empty()) {
+        if let Some(e) = v.trail_error() {
+            ui.add(Label::new(RichText::new(e).color(REC)).wrap());
+        } else if let Some(f) = v.trail_progress(For::Preview) {
+            progress(ui, "Suivi des coups de pinceau", f);
+        }
+    }
+}
+
+fn progress(ui: &mut Ui, name: &str, part: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+    ui.painter().rect_filled(r, 3, ui.visuals().extreme_bg_color);
+    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * part, r.height())), 3, LIME);
+    ui.label(format!("{name}… {:.0} %", part * 100.0));
 }
 
 fn text(ui: &mut Ui, t: &mut TextProps, focus: &mut bool, name: &mut String) {

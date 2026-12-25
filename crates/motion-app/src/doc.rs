@@ -1178,6 +1178,40 @@ mod tests {
         assert_eq!((cut_of(&d).mode, cut_of(&d).touches.len()), (CutMode::Auto, 0));
     }
 
+    #[test]
+    fn a_video_is_brushed_over_the_passage_its_layer_shows() {
+        let mut d = doc();
+        let v = video("suivi.mp4");
+        let id = d.import(Media::Video(v.clone()), None, None, 0.0);
+        assert!(d.picture(id).is_none());
+        d.set_cut(id, CutMode::Auto, 0.0);
+        let l = d.scene_mut().layer_mut(id).unwrap();
+        (l.start, l.end) = (0.2, 0.7);
+        let Kind::Image(i) = &mut l.kind else { panic!() };
+        i.video = Some(Take { from: 0.5, speed: 0.5, ..Take::default() });
+        // Une demi-seconde au ralenti ×½ montre un quart de seconde du fichier.
+        let (film, cut, (from, to)) = d.footage(id).unwrap();
+        assert!(Arc::ptr_eq(film, &v) && cut.mode == CutMode::Auto);
+        assert!((from - 0.5).abs() < 1e-6 && (to - 0.75).abs() < 1e-6, "{from} {to}");
+        assert!((d.footage_at(id, 0.4).unwrap() - 0.6).abs() < 1e-6);
+        assert!((d.footage_at(id, 0.0).unwrap() - 0.5).abs() < 1e-6, "avant le calque : sa première image");
+        let when = Some(motion_core::cut::When::new(0.6));
+        let touch = Touch { keep: true, size: 0.1, points: vec![vec2(0.5, 0.5)], when };
+        d.set_touches(id, vec![touch.clone()]);
+        d.commit();
+        // « Garder » puis « Supprimer » : les traits reviennent.
+        d.set_cut(id, CutMode::Keep, 0.0);
+        d.set_cut(id, CutMode::Auto, 0.0);
+        assert_eq!(cut_of(&d).touches, [touch]);
+        // Une autre vidéo repart sans eux, et annuler les rend.
+        d.commit();
+        d.import(Media::Video(video("images-b.mp4")), Some(id), None, 0.0);
+        assert_eq!((cut_of(&d).mode, cut_of(&d).touches.len()), (CutMode::Auto, 0));
+        d.commit();
+        d.undo();
+        assert_eq!(cut_of(&d).touches.len(), 1);
+    }
+
     /// Une image rouge avec un carré bleu au milieu.
     fn plain(back: [u8; 3]) -> Media {
         let mut p = motion_core::tiny_skia::Pixmap::new(200, 100).unwrap();

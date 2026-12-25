@@ -38,7 +38,10 @@ Sur une photo : personnes, animaux et objets, en quelques secondes.
 Sur une vidéo : seulement les personnes. Compte une à deux minutes pour 10 secondes de vidéo ;
 tu peux continuer à travailler, et l'export attend tout seul que ce soit fini.
 « Bord » resserre ou élargit la découpe.
-« Retoucher au pinceau » (photos) : peins ce qu'il faut garder ou effacer. Clic droit : l'inverse. Molette : zoomer.
+« Retoucher au pinceau » : peins ce qu'il faut garder ou effacer. Clic droit : l'inverse. Molette : zoomer.
+Sur une vidéo : arrête-toi sur une image et peins, ton trait suit ce qu'il couvre, avant et après.
+Sous la vidéo, chaque trait a sa barre : tire ses bords pour choisir quand il agit, la corbeille le supprime.
+Si le trait s'arrête trop tôt ou se décale (geste rapide, quelqu'un passe devant), repeins un peu plus loin.
 « Couleur unie » enlève un fond vert, bleu ou blanc, quel que soit le sujet, même en vidéo.
 « Choisir la couleur dans l'image » sert à cliquer sur le fond ; « Tolérance » en enlève plus ou moins.
 Ta photo ou ta vidéo d'origine n'est jamais modifiée : « Garder » remet le fond.
