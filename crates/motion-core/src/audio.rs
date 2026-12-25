@@ -2,6 +2,7 @@
 //! La lecture dans l'application et l'export passent par le même `Mix` : ils sonnent pareil.
 
 use crate::model::{ImageProps, Kind, Project};
+use crate::pace::Paced;
 use crate::rhythm::{Beat, Rhythm};
 use crate::video::Video;
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ pub type Frame = [f32; 2];
 pub struct Audio {
     pub name: String,
     pub bytes: Vec<u8>,
-    pcm: Vec<[i16; 2]>,
+    pub(crate) pcm: Vec<[i16; 2]>,
     peaks: Vec<u8>,
     pub rhythm: Rhythm,
 }
@@ -68,6 +69,13 @@ impl Audio {
         pcm.resize((duration * RATE as f64).round() as usize, [0; 2]);
         let peaks = peaks(&pcm);
         Ok(Audio { name: String::new(), bytes: Vec::new(), pcm, peaks, rhythm: Rhythm::default() })
+    }
+
+    /// Son déjà à la bonne cadence.
+    #[cfg(test)]
+    pub fn raw(pcm: Vec<[i16; 2]>) -> Audio {
+        let peaks = peaks(&pcm);
+        Audio { name: String::new(), bytes: Vec::new(), pcm, peaks, rhythm: Rhythm::default() }
     }
 
     pub fn duration(&self) -> f64 {
@@ -346,6 +354,8 @@ const SEAM: f32 = 0.004;
 
 struct Voice {
     audio: Arc<Audio>,
+    /// Le même son à la vitesse de la vidéo ; les places ci-dessous s'y rapportent.
+    paced: Option<Arc<Paced>>,
     start: u64,
     end: u64,
     /// Début de la partie qui tourne en boucle, puis avance dans cette partie.
@@ -367,23 +377,41 @@ impl PartialEq for Voice {
     fn eq(&self, o: &Voice) -> bool {
         let times = |v: &Voice| (v.start, v.end, v.base, v.offset, v.looped);
         Arc::ptr_eq(&self.audio, &o.audio)
+            && self.paced.as_ref().map(Arc::as_ptr) == o.paced.as_ref().map(Arc::as_ptr)
             && times(self) == times(o)
             && (self.volume, self.fade_in, self.fade_out) == (o.volume, o.fade_in, o.fade_out)
+    }
+}
+
+impl Voice {
+    fn len(&self) -> u64 {
+        self.paced.as_ref().map_or(self.audio.pcm.len() as u64, |p| p.len())
+    }
+
+    fn at(&self, i: u64) -> Frame {
+        match &self.paced {
+            Some(p) => p.at(i),
+            None => self.audio.pcm[i as usize].map(f32::from),
+        }
     }
 }
 
 impl Mix {
     /// Tous les sons, en attendant que ceux des vidéos soient lus.
     pub fn new(p: &Project) -> Mix {
-        Mix::with(p, |v| v.sound().cloned())
+        Mix::with(p, |v| v.sound().cloned(), Video::paced)
     }
 
     /// Les sons déjà lus : pendant la préparation d'une vidéo, elle est muette.
     pub fn ready(p: &Project) -> Mix {
-        Mix::with(p, |v| v.sound_ready().cloned())
+        Mix::with(p, |v| v.sound_ready().cloned(), Video::paced_ready)
     }
 
-    fn with(p: &Project, sound: impl Fn(&Video) -> Option<Arc<Audio>>) -> Mix {
+    fn with(
+        p: &Project,
+        sound: impl Fn(&Video) -> Option<Arc<Audio>>,
+        paced: impl Fn(&Video, f64) -> Option<Arc<Paced>>,
+    ) -> Mix {
         let at = |t: f64| (t * RATE as f64).round() as u64;
         let total = at(p.duration());
         let mut voices = Vec::new();
@@ -391,6 +419,7 @@ impl Mix {
             let Some(audio) = p.audios.get(&s.audio).cloned() else { continue };
             voices.push(Voice {
                 audio,
+                paced: None,
                 start: at(s.start),
                 end: at(s.end()).min(total),
                 base: 0,
@@ -408,14 +437,19 @@ impl Mix {
                 let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { continue };
                 let video = p.videos.get(asset).filter(|_| !t.muted && t.volume > 0.0);
                 let Some((video, audio)) = video.and_then(|v| Some((v, sound(v)?))) else { continue };
+                let paced = if t.speed == 1.0 { None } else { paced(video, t.speed) };
+                if t.speed != 1.0 && paced.is_none() {
+                    continue;
+                }
                 let span = video.duration - t.from;
                 let looped = t.looped && span > 0.05;
                 voices.push(Voice {
                     audio,
+                    paced,
                     start: at(from + l.start.max(0.0)),
                     end: at(from + l.end.min(s.duration)),
-                    base: at(t.from),
-                    offset: at(if looped { t.skip.rem_euclid(span) } else { t.skip.max(0.0) }),
+                    base: at(t.from / t.speed),
+                    offset: at(if looped { t.skip.rem_euclid(span) } else { t.skip.max(0.0) } / t.speed),
                     volume: t.volume,
                     fade_in: SEAM * RATE as f32,
                     fade_out: SEAM * RATE as f32,
@@ -424,9 +458,9 @@ impl Mix {
             }
         }
         for v in voices.iter_mut().filter(|v| !v.looped) {
-            v.end = v.end.min(v.start + (v.audio.pcm.len() as u64).saturating_sub(v.base + v.offset));
+            v.end = v.end.min(v.start + v.len().saturating_sub(v.base + v.offset));
         }
-        voices.retain(|v| v.end > v.start && v.audio.pcm.len() as u64 > v.base);
+        voices.retain(|v| v.end > v.start && v.len() > v.base);
         Mix { voices }
     }
 
@@ -440,15 +474,15 @@ impl Mix {
         let to = from + out.len() as u64;
         for v in &self.voices {
             let (a, b) = (from.max(v.start), to.min(v.end));
-            let n = v.audio.pcm.len() as u64 - v.base;
+            let n = v.len() - v.base;
             for t in a..b {
                 let (x, left) = (t - v.start, v.end - t);
                 let i = v.offset + x;
-                let s = v.audio.pcm[(v.base + if v.looped { i % n } else { i }) as usize];
+                let s = v.at(v.base + if v.looped { i % n } else { i });
                 let g = v.volume * ramp(x as f32, v.fade_in) * ramp(left as f32, v.fade_out) / 32767.0;
                 let d = &mut out[(t - from) as usize];
-                d[0] += s[0] as f32 * g;
-                d[1] += s[1] as f32 * g;
+                d[0] += s[0] * g;
+                d[1] += s[1] * g;
             }
         }
         out.iter_mut().flatten().for_each(|v| *v = soft(*v));

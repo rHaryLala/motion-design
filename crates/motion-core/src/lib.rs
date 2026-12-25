@@ -8,6 +8,7 @@ pub mod geom;
 pub mod globe;
 pub mod model;
 pub mod presets;
+pub mod pace;
 pub mod render;
 pub mod rhythm;
 pub mod scene;

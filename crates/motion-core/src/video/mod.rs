@@ -12,6 +12,7 @@ pub use light::{Want, wanted};
 
 use crate::audio::Audio;
 use crate::model::Asset;
+use crate::pace::Paced;
 use decode::{Planes, Reader};
 use index::{Index, SoundOnly, Tint};
 use light::{Handle, Light};
@@ -19,6 +20,7 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub const EXTENSIONS: [&str; 5] = ["mp4", "mov", "m4v", "mkv", "webm"];
@@ -46,6 +48,9 @@ struct Opened {
     poster: Arc<Asset>,
     light: OnceLock<Handle>,
     sound: OnceLock<Result<Arc<Audio>, String>>,
+    /// Le son aux vitesses utilisées dans le projet.
+    paces: Mutex<Vec<Arc<Paced>>>,
+    pacing: AtomicBool,
 }
 
 /// Même fichier, dans le même état.
@@ -127,6 +132,8 @@ impl Video {
             poster: Arc::new(Asset::plain(poster)),
             light: OnceLock::new(),
             sound: OnceLock::new(),
+            paces: Mutex::default(),
+            pacing: AtomicBool::new(false),
             index: index.clone(),
         };
         let duration = index.duration;
@@ -273,6 +280,39 @@ impl Video {
             .map(Arc::new)
         };
         f.sound.get_or_init(read).as_ref().ok()
+    }
+
+    /// Son de la vidéo à une autre vitesse, s'il est prêt.
+    pub fn paced_ready(&self, speed: f64) -> Option<Arc<Paced>> {
+        let paces = lock(&self.file.as_ref()?.paces);
+        paces.iter().find(|p| p.speed() == speed).cloned()
+    }
+
+    /// Son de la vidéo à une autre vitesse, préparé maintenant s'il ne l'est pas encore.
+    pub fn paced(&self, speed: f64) -> Option<Arc<Paced>> {
+        if let Some(p) = self.paced_ready(speed) {
+            return Some(p);
+        }
+        let p = Arc::new(Paced::new(self.sound()?.clone(), speed));
+        lock(&self.file.as_ref()?.paces).push(p.clone());
+        Some(p)
+    }
+
+    /// Prépare en tâche de fond le son aux vitesses `speeds`, et oublie les autres.
+    /// Une seule préparation à la fois : la suivante part au prochain appel.
+    pub fn tune(self: &Arc<Self>, speeds: &[f64]) {
+        let Some(f) = self.file.as_ref().filter(|_| self.sound_ready().is_some()) else { return };
+        lock(&f.paces).retain(|p| speeds.contains(&p.speed()));
+        let next = speeds.iter().find(|s| **s != 1.0 && self.paced_ready(**s).is_none());
+        if let Some(speed) = next.copied()
+            && !f.pacing.swap(true, Relaxed)
+        {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                _ = guarded(|| Ok(me.paced(speed)));
+                me.file.iter().for_each(|f| f.pacing.store(false, Relaxed));
+            });
+        }
     }
 
     /// Prépare la copie légère et le son en tâche de fond. `dir` garde les copies d'une fois sur l'autre.

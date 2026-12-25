@@ -527,3 +527,53 @@ fn the_mix_follows_the_layers() {
     assert_eq!(loud(&p).0, None);
     assert!(Mix::new(&p).is_silent());
 }
+
+#[test]
+fn the_sound_follows_the_speed() {
+    let hits = |p: &Project| {
+        let mut out = vec![[0.0f32; 2]; 48_000 * 8];
+        Mix::new(p).read(0, &mut out);
+        // Instants où un claquement commence après un silence.
+        let loud = |i: usize| out[i][0].abs() > 0.1;
+        let mut found: Vec<f64> = Vec::new();
+        for i in (0..out.len()).filter(|i| loud(*i)) {
+            let t = i as f64 / 48_000.0;
+            if found.last().is_none_or(|l| t - l > 0.4) {
+                found.push(t);
+            }
+        }
+        found
+    };
+    let near = |a: Vec<f64>, b: &[f64]| {
+        assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.045), "{a:?} au lieu de {b:?}");
+    };
+    // Claquement à 1 s du fichier ; le calque montre la suite de 0,25 s, à partir de 0,5 s.
+    let mut p = project(&file("images-b.mp4"), 8.0);
+    let take = Take { from: 0.25, ..Take::default() };
+    for (speed, at) in [(1.0, 1.25), (0.5, 2.0), (2.0, 0.875), (0.25, 3.5)] {
+        p.scenes[0].layers = vec![clip(2, 50, 0.5, 8.0, Take { speed, ..take })];
+        near(hits(&p), &[at]);
+    }
+    // En boucle à double vitesse, il revient toutes les 0,875 s. Coupé, il ne bouge pas.
+    p.scenes[0].layers = vec![clip(2, 50, 0.5, 4.5, Take { speed: 2.0, looped: true, ..take })];
+    let want = [0.875, 1.75, 2.625, 3.5, 4.375];
+    near(hits(&p), &want);
+    let b = p.scenes[0].layers[0].split(2.1, 3).unwrap();
+    p.scenes[0].layers.push(b);
+    near(hits(&p), &want);
+
+    // La lecture attend que le son soit prêt, puis garde le même : il ne repart pas à chaque image.
+    let v = p.videos[&50].clone();
+    v.tune(&[]);
+    assert!(Mix::ready(&p).is_silent());
+    v.tune(&[2.0, 1.0]);
+    let end = Instant::now() + Duration::from_secs(5);
+    while v.paced_ready(2.0).is_none() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mix = Mix::ready(&p);
+    assert!(mix == Mix::new(&p) && !mix.is_silent());
+    v.tune(&[2.0]);
+    assert!(mix == Mix::ready(&p));
+}
