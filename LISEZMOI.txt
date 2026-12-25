@@ -24,7 +24,9 @@ Tire les bords de sa barre dans la timeline pour la couper. À droite, glisse le
 sur la bande d'images pour choisir le passage, règle son volume, ou mets-la en boucle.
 Ralenti ou accéléré : choisis la vitesse à droite, ou glisse dessus un effet de l'onglet Effets.
 Sa barre change de longueur ; « Adapter la scène à la vidéo » règle la scène.
-Pour changer de vitesse en route, coupe la vidéo avec S : chaque morceau a la sienne.
+Pour freiner sur un geste puis repartir : à droite, choisis « Ralenti sur l'action »,
+tire le repère jusqu'au bon moment, puis règle « Force ».
+Tu peux aussi couper la vidéo avec S : chaque morceau a sa vitesse.
 Pour un ralenti très fluide, filme en 120 ou 240 images par seconde.
 Une copie légère se prépare pour l'aperçu ; l'export utilise toujours ta vidéo d'origine.
 Garde le fichier d'origine : le projet retient où il est, sans le copier.

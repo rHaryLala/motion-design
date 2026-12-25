@@ -13,13 +13,14 @@ Logiciel de motion design écrit en Rust, entièrement hors ligne, avec export 4
 4. Range calques et scènes en les glissant. La pastille entre deux scènes règle la transition.
 5. Ajoute tes vidéos : clique sur **Vidéo**, ou glisse un fichier MP4, MOV ou MKV (H.264 ou H.265) sur l'image. Lâchée sur une photo, la vidéo la remplace. Ses bords se tirent dans la timeline ; à droite, on choisit le passage montré, la vitesse, le volume, la boucle, et on adapte la scène à sa durée. Le projet retient où est le fichier, sans le copier.
 6. Ralentis ou accélère une vidéo, de 0,1× à 10× : boutons et curseur à droite, ou effets « Ralenti » et « Accéléré » à glisser dessus. Le son suit sans changer la voix. **S** coupe la vidéo en deux, et chaque morceau a sa vitesse.
+   Pour que la vitesse change pendant la lecture, choisis un mouvement : « Ralenti sur l'action », « Départ lent », « Arrivée lente » ou « À-coups ». Tire le repère sur le moment à montrer au ralenti, puis dose la force.
 7. Ajoute une musique ou des bruitages sous les calques : clique, ou glisse un fichier MP3, WAV, M4A, OGG, FLAC ou AIFF depuis l'Explorateur. Le son joue sur toute la vidéo ; volume, fondus et boucle se règlent à droite.
 8. Choisis la musique, puis **Caler sur le rythme** : les scènes et l'arrivée des calques vont sur le temps le plus proche. Les temps sont marqués sur l'onde et aimantent ce que tu glisses ; Maj libère. Si le tempo est faux, double-le, divise-le par deux ou tape-le en rythme.
 9. **Exporter** : MP4 avec le son jusqu'en 4K, de 24 à 60 images par seconde, ou images PNG accompagnées d'un `son.wav`.
 
 Pour un mouvement libre, active « Enregistrer un mouvement », avance dans le temps, puis déplace le calque. Le bouton « ? » rappelle les gestes et les raccourcis.
 
-Le détourage automatique et la vitesse variable dans un même morceau ne font pas partie de cette version. Les vidéos en VP9 ou AV1, comme celles de YouTube, ne se lisent pas.
+Le détourage automatique ne fait pas partie de cette version. Les vidéos en VP9 ou AV1, comme celles de YouTube, ne se lisent pas.
 
 ## Compiler
 
