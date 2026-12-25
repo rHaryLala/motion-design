@@ -1,13 +1,14 @@
 //! Bibliothèque : tout ce qu'on peut glisser sur l'image ou dans la timeline.
 
 use super::home::{round_corners, template_image};
-use crate::app::{App, Pick};
+use crate::app::{App, Pick, Then};
 use crate::doc::{Doc, Drag, Effect, Element};
+use crate::mine::{self, Shape};
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::presets::{LoopPreset, Preset};
 use motion_core::{
-    Aspect, Color, DecorStyle, Fill, Kind, Pace, PhotoLook, Project, Ramp, Scene, ShapeKind, templates,
+    Aspect, Color, DecorStyle, Fill, Hook, Kind, Pace, PhotoLook, Project, Ramp, Scene, ShapeKind, templates,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,12 +20,17 @@ pub enum Tab {
     Elements,
     Motion,
     Effects,
+    Sounds,
 }
 
 #[derive(Default)]
 pub struct State {
     pub tab: Tab,
     moment: Moment,
+    /// Dans l'onglet des sons : ceux du logiciel, ou les siens.
+    pub own: bool,
+    /// Place du panneau à l'écran.
+    pub area: Option<Rect>,
     demos: HashMap<String, Arc<Project>>,
 }
 
@@ -40,23 +46,34 @@ const TILE: (f32, f32) = (150.0, 104.0);
 const FPS: f64 = 20.0;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    let area = ui.max_rect();
+    app.library.area = Some(area);
     Frame::new().inner_margin(Margin { left: 12, right: 6, top: 10, bottom: 0 }).show(ui, |ui| {
-        let tabs = [(Tab::Scenes, "Scènes"), (Tab::Elements, "Éléments"), (Tab::Motion, "Animer"), (Tab::Effects, "Effets")];
+        let tabs = [(Tab::Scenes, "Scènes"), (Tab::Elements, "Éléments"), (Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Sounds, "Sons")];
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width() - 6.0);
             segmented(ui, &mut app.library.tab, &tabs);
         });
-        ScrollArea::vertical().id_salt(app.library.tab as u8).auto_shrink([false, false]).show(ui, |ui| {
+        let part = (app.library.tab as u8, app.library.own);
+        ScrollArea::vertical().id_salt(part).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 10.0);
             match app.library.tab {
                 Tab::Scenes => scenes(app, ui),
                 Tab::Elements => elements(app, ui),
                 Tab::Motion => motion(app, ui),
                 Tab::Effects => effects(app, ui),
+                Tab::Sounds => sounds(app, ui),
             }
             ui.add_space(12.0);
         });
     });
+    if app.over_mine(ui.ctx()) && ui.input(|i| !i.raw.hovered_files.is_empty()) {
+        app.library.own = true;
+        let r = area.shrink(5.0);
+        ui.painter().rect(r, 8, DARK.gamma_multiply(0.8), Stroke::new(2.0, LIME), StrokeKind::Inside);
+        let f = FontId::new(14.0, bold());
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, "Garder dans « Mes sons »", f, LIME);
+    }
 }
 
 fn hint(ui: &mut Ui, s: &str) {
@@ -164,6 +181,132 @@ fn effects(app: &mut App, ui: &mut Ui) {
     }
 }
 
+fn sounds(app: &mut App, ui: &mut Ui) {
+    app.open_mine();
+    hint(ui, "Clique pour écouter. Glisse sur un titre ou entre deux scènes : le bruitage tombe au bon moment et le suit.");
+    let n = app.mine.list.len();
+    let own = if n > 0 { format!("Mes sons ({n})") } else { "Mes sons".into() };
+    segmented(ui, &mut app.library.own, &[(false, "Du logiciel"), (true, &own)]);
+    if !app.library.own {
+        for (g, list) in mine::groups() {
+            group(app, ui, g, &list);
+        }
+        return;
+    }
+    ui.add_space(4.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let hot = resp.hovered();
+    ui.painter().rect_filled(r, 8, if hot { HOVER } else { CARD });
+    ui.painter().rect_stroke(r, 8, Stroke::new(1.0, if hot { LIME } else { LINE }), StrokeKind::Inside);
+    let c = if hot { LIME } else { TEXT };
+    let g = ui.painter().layout_no_wrap("Importer mes sons…".into(), FontId::new(13.0, bold()), c);
+    let x = r.center().x - (g.size().x + 26.0) / 2.0;
+    icon(ui.painter(), Rect::from_center_size(pos2(x + 9.0, r.center().y), Vec2::splat(18.0)), Icon::Plus, c);
+    ui.painter().galley(pos2(x + 26.0, r.center().y - g.size().y / 2.0), g, c);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Importer mes sons"));
+    if resp.on_hover_text("MP3, WAV, M4A, OGG, FLAC. Tu peux en choisir plusieurs.").clicked() {
+        app.ask_mine();
+    }
+    if n == 0 {
+        ui.add_space(4.0);
+        hint(ui, "Tes sons restent ici d'un projet à l'autre. Tu peux aussi glisser des fichiers, ou un dossier entier, de l'Explorateur sur ce panneau.");
+        return;
+    }
+    let list: Vec<Drag> = app.mine.list.iter().map(|m| Drag::Mine(m.id)).collect();
+    group(app, ui, "", &list);
+}
+
+/// Onde d'un son, bouton pour le poser, et avancée de l'écoute.
+fn sound_tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
+    let (r, resp) = ui.allocate_exact_size(size + vec2(0.0, 18.0), Sense::click_and_drag());
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let img = Rect::from_min_size(r.min, size);
+    let q = Rect::from_min_size(img.right_top() + vec2(-24.0, 2.0), Vec2::splat(22.0));
+    let add = ui.interact(q, resp.id.with("poser"), Sense::click());
+    let hot = resp.hovered() || add.hovered();
+    let name = app.mine.name(item);
+    let p = ui.painter();
+    p.rect_filled(img, 6, if hot { HOVER } else { CARD });
+    let part = app.mine.ear.filter(|e| e.0 == item).map(|(_, since, secs)| (since.elapsed().as_secs_f64() / secs) as f32);
+    let shape = app.mine.shapes.get(&item);
+    let lost = matches!(shape, Some(Err(_)));
+    if let Some(Ok(Shape { bars, secs })) = shape {
+        // La durée tient dessous.
+        let wave = Rect::from_min_max(img.min + vec2(8.0, 3.0), img.max - vec2(8.0, 14.0));
+        let step = wave.width() / bars.len() as f32;
+        for (i, v) in bars.iter().enumerate() {
+            let x = wave.left() + (i as f32 + 0.5) * step;
+            let h = (v.powf(0.7) * wave.height() * 0.5).max(0.75);
+            let c = if part.is_some_and(|k| i as f32 / bars.len() as f32 <= k) { LIME } else { SOUND };
+            p.vline(x, Rangef::new(wave.center().y - h, wave.center().y + h), Stroke::new((step * 0.55).max(1.0), c));
+        }
+        let s = if *secs < 60.0 { format!("{secs:.1} s") } else { format!("{:.0} min {:02.0}", (secs / 60.0).floor(), secs % 60.0) };
+        p.text(img.left_bottom() + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, s, FontId::proportional(9.5), WEAK);
+    }
+    if lost {
+        p.text(img.center(), Align2::CENTER_CENTER, "Illisible", FontId::proportional(11.5), WEAK);
+    }
+    if hot {
+        p.rect_filled(q, 5, if add.hovered() { LIME } else { CARD });
+        icon(p, q.shrink(5.0), Icon::Plus, if add.hovered() { DARK } else { TEXT });
+    }
+    // Un nom trop long se lit en entier dans la bulle.
+    let f = FontId::proportional(11.0);
+    let whole = p.layout_no_wrap(name.clone(), f.clone(), TEXT).size().x;
+    let mut short = name.clone();
+    while p.layout_no_wrap(format!("{short}…"), f.clone(), TEXT).size().x > size.x && whole > size.x {
+        short.pop();
+    }
+    let short = if whole > size.x { format!("{}…", short.trim_end()) } else { short };
+    caption(ui, r, img, &short, hot);
+    let tip = match shape {
+        Some(Err(e)) => e.clone(),
+        _ if whole > size.x => name.clone(),
+        _ => String::new(),
+    };
+    add.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Poser {name}")));
+    if add.on_hover_text("Poser à la tête de lecture").clicked() {
+        app.sound_item(item, Then::Put(None, app.time));
+    }
+    act(app, ui, &resp, item, &tip);
+    resp.context_menu(|ui| sound_menu(app, ui, item));
+}
+
+fn sound_menu(app: &mut App, ui: &mut Ui, item: Drag) {
+    ui.set_min_width(210.0);
+    let mut put = None;
+    if ui.button("Poser à la tête de lecture").clicked() {
+        put = Some(None);
+    }
+    if let Some(l) = app.doc.layer() {
+        let id = l.id;
+        for h in [Hook::Enter(id), Hook::Exit(id)] {
+            if ui.button(format!("Poser {}", app.hook_name(h))).clicked() {
+                put = Some(Some(h));
+            }
+        }
+    }
+    if let Some(on) = put {
+        app.sound_item(item, Then::Put(on, app.time));
+        ui.close();
+    }
+    if let Drag::Mine(id) = item {
+        ui.separator();
+        let key = ui.scope_id().with(("retirer", id));
+        let sure = ui.data(|d| d.get_temp(key)).unwrap_or(false);
+        let b = ui.button(if sure { "Oui, le retirer de la liste" } else { "Retirer de « Mes sons »…" });
+        let b = b.on_hover_text("Ton fichier d'origine et tes projets ne changent pas");
+        if b.clicked() && sure {
+            app.forget_mine(id);
+            ui.close();
+        } else if b.clicked() {
+            ui.data_mut(|d| d.insert_temp(key, true));
+        }
+    }
+}
+
 fn group(app: &mut App, ui: &mut Ui, title: &str, items: &[Drag]) {
     ui.add_space(4.0);
     if !title.is_empty() {
@@ -172,12 +315,16 @@ fn group(app: &mut App, ui: &mut Ui, title: &str, items: &[Drag]) {
     let gap = 8.0;
     let cols = (ui.available_width() / 92.0).floor().clamp(2.0, 5.0);
     let w = ((ui.available_width() - gap * (cols - 1.0)) / cols).floor();
-    let h = (w * TILE.1 / TILE.0).round();
+    let sound = items.first().is_some_and(|i| i.is_sound());
+    let h = if sound { 46.0 } else { (w * TILE.1 / TILE.0).round() };
     for row in items.chunks(cols as usize) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for item in row {
-                tile(app, ui, *item, vec2(w, h));
+                match item.is_sound() {
+                    true => sound_tile(app, ui, *item, vec2(w, h)),
+                    false => tile(app, ui, *item, vec2(w, h)),
+                }
             }
         });
     }
@@ -194,7 +341,7 @@ fn caption(ui: &Ui, r: Rect, img: Rect, s: &str, on: bool) {
 
 /// Clic ou début de glissement sur une tuile.
 fn act(app: &mut App, ui: &Ui, resp: &Response, item: Drag, tip: &str) {
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, item.label()));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, app.mine.name(item)));
     resp.dnd_set_drag_payload(item);
     if resp.hovered() && !DragAndDrop::has_any_payload(ui.ctx()) {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);

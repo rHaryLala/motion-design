@@ -13,8 +13,9 @@ POUR COMMENCER
    dans l'image ou dans la timeline.
 4. Range les calques et les scènes en les glissant.
 5. Ajoute tes vidéos : clique sur « Vidéo », ou glisse le fichier sur l'image.
-6. Ajoute ta musique : clique sous les calques, ou glisse le fichier depuis l'Explorateur.
-7. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
+6. Glisse un bruitage de l'onglet « Sons » sur un titre, ou entre deux scènes.
+7. Ajoute ta musique : clique sous les calques, ou glisse le fichier depuis l'Explorateur.
+8. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
 
 LES VIDÉOS
 Formats lus : MP4, MOV et MKV en H.264 ou H.265 (téléphones, enregistrements d'écran), jusqu'à 20 minutes.
@@ -48,6 +49,19 @@ Ta photo ou ta vidéo d'origine n'est jamais modifiée : « Garder » remet le f
 Pour un bon résultat : un sujet net, bien éclairé, qui se distingue du fond. Les cheveux très fins peuvent manquer.
 Prévois environ 1,5 Go de mémoire libre pendant le détourage d'une photo.
 
+LES BRUITAGES
+Onglet « Sons » : clique sur un bruitage pour l'écouter, glisse-le pour le poser. Les 16 sons sont libres de droits.
+Sur un titre ou une photo : il tombe pile à l'arrivée, puis le suit si tu le déplaces, le copies ou le supprimes.
+Dans la timeline, lâche-le au bout de la barre d'un calque pour marquer son départ.
+Entre deux scènes : il accompagne le passage. Sur la ligne du bas, ou avec « + » : il se place où tu veux.
+Clique ensuite sur le bruitage pour régler son volume, le décaler, le remplacer ou le détacher.
+Tire ses bords pour n'en garder qu'une partie.
+« Mes sons » : importe tes propres fichiers une fois, ils restent là pour tous tes projets.
+Tu peux glisser un dossier entier de l'Explorateur sur le panneau. Le logiciel trouve tout seul le moment fort.
+Clic droit sur un son pour le retirer de la liste ; ton fichier d'origine n'est pas touché.
+Un fichier de plus de 10 secondes, lâché sur la ligne du bas, devient une musique.
+Si tu utilises des sons trouvés sur Internet, vérifie que leur licence te permet de publier ta vidéo.
+
 LE SON
 Formats lus : MP3, WAV, M4A, OGG, FLAC, AIFF, jusqu'à 20 minutes par fichier.
 La musique joue sur toute la vidéo et s'éteint en douceur à la fin.
@@ -60,6 +74,7 @@ LE RYTHME
 Quand tu ajoutes une musique, le logiciel cherche son tempo et marque les temps en blanc sur l'onde.
 Clique sur la musique, puis sur « Caler sur le rythme » : les scènes et l'arrivée des calques
 vont sur le temps le plus proche. Ctrl+Z annule tout d'un coup.
+Un titre qui porte un bruitage frappe exactement sur le temps.
 Une scène, un calque ou un son que tu glisses s'aimante aux temps ; garde Maj appuyé pour le libérer.
 Si le tempo est faux : « × 2 », « ÷ 2 », ou « Taper le tempo » puis clique en rythme.
 Si tu changes la durée d'une scène après coup, clique de nouveau sur « Caler sur le rythme ».

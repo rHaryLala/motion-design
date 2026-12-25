@@ -148,14 +148,17 @@ impl Motion {
     /// Instant de l'entrée, en secondes après son départ, où le premier de ses `n` éléments est là pour l'œil :
     /// c'est là qu'un bruitage doit tomber. Une sortie compte à rebours depuis la fin.
     pub fn lands(&self, n: usize) -> f32 {
+        // Mesuré sur les images : la moitié du calque est en place (voir tests/bruitages.rs).
         let part = match self.preset {
             Preset::Typewriter => 0.0,
-            Preset::Fade | Preset::Tracking => 0.4,
-            Preset::Wipe | Preset::Draw => 0.5,
-            // Taille normale atteinte pour la première fois, avant le dépassement ; premier rebond.
-            Preset::Pop | Preset::Bounce => 0.37,
-            // Freinage fort : les trois quarts du trajet se font dans ce premier cinquième.
-            _ => 0.2,
+            Preset::Flip => 0.22,
+            Preset::Pop => 0.34,
+            // Le premier contact avec le sol.
+            Preset::Bounce => 0.364,
+            Preset::Slide | Preset::ZoomIn | Preset::Blur | Preset::Reveal => 0.4,
+            Preset::ZoomOut | Preset::Turn | Preset::Fade | Preset::Tracking => 0.48,
+            Preset::Spin | Preset::Wipe | Preset::Whip => 0.52,
+            Preset::Draw => 0.66,
         };
         let s = if n > 1 { self.stagger.clamp(0.0, 0.98) } else { 0.0 };
         self.dur * (1.0 - s) * part

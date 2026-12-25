@@ -1,14 +1,14 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
 use super::{dropped, hovering};
-use crate::app::{App, file_pos, is_project, is_sound, is_video};
+use crate::app::{App, Then, file_pos, is_project, is_sound, is_video};
 use crate::doc::{Drag, covers};
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::geom::{Box2, Proj};
 use motion_core::scene::{content_area, layer_proj};
 use motion_core::video::For;
-use motion_core::{CutMode, FillMode, Kind, Layer, Project, Scene, vec2 as v2};
+use motion_core::{CutMode, FillMode, Hook, Kind, Layer, Project, Scene, vec2 as v2};
 use std::sync::Arc;
 
 type P = (f32, f32);
@@ -113,6 +113,23 @@ pub fn photo_at(app: &App, at: Pos2) -> Option<u64> {
         matches!(l.kind, Kind::Image(_)) && l.opacity.at(t) >= 0.02 && !covers(p, l, t) && quad(p, l, t).contains(at, 0.0)
     })?;
     Some(l.id)
+}
+
+/// Calque qu'accompagnerait un bruitage lâché là, verrouillé ou non. Un décor qui remplit l'image n'arrive pas.
+fn heard(p: &Project, s: &Scene, lt: f64, at: P, margin: f32) -> Option<u64> {
+    let mut all = s.layers.iter().rev().filter(|l| l.active_at(lt) && l.opacity.at(lt - l.start) >= 0.02);
+    let photo = |l: &Layer| matches!(l.kind, Kind::Image(_));
+    all.find(|l| {
+        let t = lt - l.start;
+        quad(p, l, t).contains(at, margin) && (photo(l) || !covers(p, l, t))
+    })
+    .map(|l| l.id)
+}
+
+/// Le même, depuis un point de l'écran.
+pub fn layer_at(app: &App, at: Pos2) -> Option<u64> {
+    let cam = app.stage.view.filter(|c| c.canvas.contains(at))?;
+    heard(&app.doc.project, app.doc.scene(), app.scene_time(), cam.from_screen(at), 6.0 / cam.k)
 }
 
 /// Calque visé par la souris : le plus proche de nous, les fonds en dernier recours.
@@ -286,6 +303,18 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
     };
     let lt = app.scene_time();
     let at_p = cam.from_screen(at);
+    if item.is_sound() {
+        let target = heard(&app.doc.project, app.doc.scene(), lt, at_p, 6.0 / cam.k);
+        let on = target.map(Hook::Enter);
+        match target.and_then(|id| app.doc.scene().layer(id)) {
+            Some(l) => aim(app, cam, p, l, &capital(&app.hook_name(on.unwrap()))),
+            None => frame_hint(p, cam.canvas, "À la tête de lecture"),
+        }
+        if dropped(ui, area, ok).is_some() {
+            app.sound_item(item, Then::Put(on, app.time));
+        }
+        return true;
+    }
     let target = aimed(&app.doc.project, app.doc.scene(), lt, at_p, 6.0 / cam.k, item);
     if item.targets_layer() {
         match target.and_then(|id| app.doc.scene().layer(id)) {
@@ -326,6 +355,15 @@ fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
     let path = f.path.clone().unwrap_or_default();
     // Windows ne dit rien de la souris pendant ce geste : on regarde de nous-mêmes.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    if app.over_mine(ui.ctx()) {
+        return true;
+    }
+    if let Some(l) = file_pos(ui.ctx()).filter(|_| is_sound(&path)).and_then(|at| layer_at(app, at)) {
+        if let Some(l) = app.doc.scene().layer(l) {
+            aim(app, cam, p, l, &format!("Attacher ce bruitage à « {} »", l.name));
+        }
+        return true;
+    }
     let over = file_pos(ui.ctx()).filter(|_| is_video(&path)).and_then(|at| photo_at(app, at));
     match over.and_then(|id| app.doc.scene().layer(id)) {
         Some(l) => aim(app, cam, p, l, &format!("Remplacer « {} »", l.name)),
@@ -342,8 +380,13 @@ fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
     true
 }
 
-fn tag(p: &Painter, at: Pos2, s: &str) {
-    let s: String = s.chars().take(40).collect();
+pub(super) fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+pub(super) fn tag(p: &Painter, at: Pos2, s: &str) {
+    let s: String = s.chars().take(56).collect();
     let g = p.layout_no_wrap(s, FontId::new(12.0, bold()), DARK);
     let r = Rect::from_center_size(at, g.size() + vec2(14.0, 6.0));
     p.rect_filled(r, 5, LIME);

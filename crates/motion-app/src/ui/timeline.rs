@@ -1,12 +1,12 @@
 //! En bas : la bande des scènes, les calques de la scène affichée sur leur règle de temps, et les sons.
 
 use super::{dropped, film, hovering, sounds, stage};
-use crate::app::App;
+use crate::app::{App, Then};
 use crate::doc::Drag;
 use crate::engine::preview_fps;
 use crate::theme::*;
 use eframe::egui::*;
-use motion_core::{Dir, Layer, MIN_SCENE, Prop, TransitionKind};
+use motion_core::{Dir, Hook, Layer, MIN_SCENE, Prop, TransitionKind};
 use std::sync::Arc;
 
 pub struct State {
@@ -84,6 +84,26 @@ fn scenes(app: &mut App, ui: &mut Ui) {
             });
         });
     });
+
+    // Un bruitage accompagne le passage le plus proche.
+    if let Some((item, at)) = hovering(ui, strip).filter(|(d, _)| d.is_sound()) {
+        let mids = cards.windows(2).map(|c| (c[0].right() + c[1].left()) / 2.0).enumerate();
+        let near = mids.min_by(|a, b| (a.1 - at.x).abs().total_cmp(&(b.1 - at.x).abs()));
+        let on = near.map(|(i, _)| Hook::Scene(app.doc.project.scenes[i].id));
+        if let (Some((_, x)), Some(h)) = (near, on) {
+            let r = Rect::from_center_size(pos2(x, strip.center().y), vec2(30.0, 74.0));
+            ui.painter().rect(r, 8, LIME.gamma_multiply(0.15), Stroke::new(2.0, LIME), StrokeKind::Inside);
+            let x = x.clamp(strip.left() + 140.0, (strip.right() - 140.0).max(strip.left() + 140.0));
+            stage::tag(ui.painter(), pos2(x, strip.top() + 9.0), &stage::capital(&app.hook_name(h)));
+        }
+        if dropped(ui, strip, |_| true).is_some() {
+            match on {
+                Some(_) => app.sound_item(item, Then::Put(on, 0.0)),
+                None => app.fail("Il faut deux scènes : le bruitage accompagne le passage de l'une à l'autre"),
+            }
+        }
+        return;
+    }
 
     // Dépôt : ranger une scène, ou ajouter un modèle, entre deux cartes.
     let ok = |d: &Drag| matches!(d, Drag::Scene(_) | Drag::Template(_));
@@ -177,7 +197,14 @@ fn transition(app: &mut App, ui: &mut Ui, i: usize) {
     ui.painter().circle_filled(c, 10.0, if hot { HOVER } else { CARD });
     let (ic, col) = if t.kind == TransitionKind::Cut { (Icon::Plus, WEAK) } else { (Icon::Swap, LIME) };
     icon(ui.painter(), Rect::from_center_size(c, Vec2::splat(13.0)), ic, col);
+    let id = app.doc.project.scenes[i].id;
+    let heard = |s: &&motion_core::Sound| s.cue.is_some_and(|c| c.on == Some(Hook::Scene(id)));
+    let with = app.doc.project.sounds.iter().find(heard).map(|s| s.name.clone());
+    if with.is_some() {
+        icon(ui.painter(), Rect::from_center_size(c + vec2(0.0, 19.0), Vec2::splat(13.0)), Icon::Note, SOUND);
+    }
     let name = TransitionKind::ALL.iter().find(|k| k.0 == t.kind).unwrap().1;
+    let name = with.map_or(name.to_string(), |s| format!("{name}, avec « {s} »"));
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Transition : {name}")));
     let resp = resp.on_hover_text(format!("Transition : {name}"));
     Popup::menu(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -427,6 +454,29 @@ fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
         let r = Rect::from_min_max(pos2(full.left() + 8.0, y - 1.5), pos2(full.right() - 14.0, y + 1.5));
         ui.painter().rect_filled(r, 1, LIME);
     };
+    if item.is_sound() {
+        let from = app.doc.project.scene_start(app.doc.scene);
+        // Au bout de sa barre, c'est le départ du calque qu'on vise.
+        let on = under.and_then(|id| app.doc.scene().layer(id)).map(|l| {
+            let late = at.x > track.left() && ax.t(at.x) > l.start + l.len() * 0.75;
+            if late { Hook::Exit(l.id) } else { Hook::Enter(l.id) }
+        });
+        let free = if at.x > track.left() { from + ax.t(at.x).max(0.0) } else { app.time };
+        let t = on.and_then(|h| app.doc.project.moment(h)).unwrap_or(free);
+        let x = ax.x(t - from).max(track.left());
+        ui.painter().vline(x, full.y_range(), Stroke::new(1.5, LIME));
+        if let Some(i) = under.and_then(|id| ids.iter().position(|x| *x == id)) {
+            let r = Rect::from_min_size(pos2(full.left() + 4.0, top + i as f32 * ROW), vec2(full.width() - 14.0, ROW));
+            ui.painter().rect(r, 6, LIME.gamma_multiply(0.15), Stroke::new(2.0, LIME), StrokeKind::Inside);
+        }
+        let s = on.map_or(format!("{:.2} s", t - from), |h| stage::capital(&app.hook_name(h)));
+        let y = if at.y - 26.0 > full.top() { at.y - 26.0 } else { at.y + 30.0 };
+        stage::tag(ui.painter(), pos2(x.clamp(track.left() + 120.0, (track.right() - 120.0).max(track.left() + 120.0)), y), &s);
+        if dropped(ui, full, ok).is_some() {
+            app.sound_item(item, Then::Put(on, t));
+        }
+        return;
+    }
     match item {
         Drag::Layer(_) => line(top + slot as f32 * ROW),
         Drag::Element(_) => {

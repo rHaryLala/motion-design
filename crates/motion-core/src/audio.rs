@@ -481,6 +481,14 @@ impl Mix {
         Mix { voices }
     }
 
+    /// Un seul son, du début à la fin.
+    pub fn solo(audio: Arc<Audio>) -> Mix {
+        let end = audio.pcm.len() as u64;
+        let (fade_in, fade_out) = (0.0, 0.0);
+        let v = Voice { audio, paced: None, start: 0, end, base: 0, offset: 0, volume: 1.0, fade_in, fade_out, looped: false };
+        Mix { voices: if end > 0 { vec![v] } else { Vec::new() } }
+    }
+
     pub fn is_silent(&self) -> bool {
         self.voices.is_empty()
     }

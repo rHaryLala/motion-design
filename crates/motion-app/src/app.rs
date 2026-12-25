@@ -2,13 +2,14 @@
 
 use crate::doc::{Doc, Drag, Effect, Media};
 use crate::engine::{Engine, preview_fps};
+use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::{export, home, inspector, library, retouch, sounds, stage, timeline};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
-use motion_core::{Aspect, Asset, Audio, CutMode, Kind, Layer, Project, Scene, Video};
+use motion_core::{Aspect, Asset, Audio, CutMode, Hook, Kind, Layer, Project, Scene, Video, cue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -22,6 +23,18 @@ pub struct Play {
     range: (f64, f64),
     /// Simple aperçu d'une animation : on revient ensuite où l'on était.
     back: Option<f64>,
+    /// L'aperçu d'un bruitage s'entend, celui d'une animation non.
+    loud: bool,
+}
+
+/// Ce qu'on fait d'un bruitage une fois lu.
+#[derive(Clone, Copy)]
+pub enum Then {
+    Listen(Drag),
+    /// Le poser : attaché, ou libre à cet instant de la vidéo.
+    Put(Option<Hook>, f64),
+    /// Le mettre à la place d'un autre.
+    Swap(u64),
 }
 
 /// Réponse d'une boîte de dialogue du système ou d'un chargement en tâche de fond.
@@ -35,6 +48,14 @@ enum FileMsg {
     /// Vidéo choisie à la place de celle qu'on ne trouvait plus.
     Found(Result<Media, String>, Arc<Video>),
     Sound(Result<Arc<Audio>, String>, Option<u64>),
+    /// Bruitage lu, et son moment fort.
+    Cue(Result<(Arc<Audio>, f64), String>, Then),
+    /// Fichiers à garder dans « Mes sons ».
+    Keep(Vec<PathBuf>),
+    Kept(PathBuf, mine::Shape),
+    /// Fin d'un rangement : nombre de sons gardés, et ce qui n'a pas pu l'être.
+    KeptAll(usize, Vec<String>),
+    Shape(Drag, Result<mine::Shape, String>),
     ExportTo(PathBuf),
 }
 
@@ -118,6 +139,7 @@ pub struct App {
     pub library: library::State,
     pub timeline: timeline::State,
     pub tap: sounds::Tap,
+    pub mine: mine::State,
     pub export: export::State,
     pub home: home::State,
     pub dialog: Dialog,
@@ -179,6 +201,7 @@ impl App {
             library: Default::default(),
             timeline: Default::default(),
             tap: Default::default(),
+            mine: Default::default(),
             export: Default::default(),
             home: home::State::new(),
             dialog: Dialog::None,
@@ -439,7 +462,7 @@ impl App {
         self.ask(move |d, tx| {
             let d = d.set_title("Choisir une musique ou un son").add_filter("Sons", &EXTENSIONS);
             if let Some(p) = d.pick_file() {
-                _ = tx.send(FileMsg::Sound(read_sound(&p), on));
+                _ = tx.send(FileMsg::Sound(mine::read(&p), on));
             }
         });
     }
@@ -568,10 +591,13 @@ impl App {
     }
 
     pub fn toggle_play(&mut self) {
+        // Lancer la vidéo fait taire le son qu'on écoutait ; pendant qu'elle joue, on peut en écouter un autre.
+        self.player.hush();
+        self.mine.ear = None;
         if self.play.take().is_none() {
             let d = self.doc.project.duration();
             let from = if self.time >= d - self.frame_len() * 1.5 { 0.0 } else { self.time };
-            self.play = Some(Play { since: Instant::now(), from, range: (0.0, d), back: None });
+            self.play = Some(Play { since: Instant::now(), from, range: (0.0, d), back: None, loud: true });
         } else {
             self.seek(self.time);
         }
@@ -599,7 +625,23 @@ impl App {
         let d = self.doc.scene().duration;
         let (a, b) = (s + a.clamp(0.0, d), s + b.clamp(0.0, d - 0.001));
         let back = self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time);
-        self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(back) });
+        self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(back), loud: false });
+    }
+
+    /// Joue le moment où tombe un bruitage, avec le son.
+    pub fn preview_sound(&mut self, id: u64) {
+        // Pendant la lecture, il s'entendra à son tour.
+        if self.reading() {
+            return;
+        }
+        let Some((s, t)) = self.doc.sound_mut(id).cloned().and_then(|s| Some((s.clone(), s.struck()?))) else { return };
+        let end = self.doc.sound_end(&s);
+        let a = s.start.max(t - 1.6);
+        let b = end.min(t + 1.8).max(a + 0.4).min(self.doc.project.duration() - 0.001);
+        let back = self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time);
+        self.player.hush();
+        self.mine.ear = None;
+        self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(back), loud: true });
     }
 
     /// Après un changement d'animation : montre tout de suite ce que ça donne.
@@ -646,7 +688,7 @@ impl App {
             self.seek(b);
             return;
         } else if self.looping {
-            self.play = Some(Play { since: Instant::now(), from: p.range.0, range: p.range, back: None });
+            self.play = Some(Play { since: Instant::now(), from: p.range.0, range: p.range, back: None, loud: true });
             self.time = 0.0;
         } else {
             self.seek(p.range.1);
@@ -666,9 +708,155 @@ impl App {
         }
     }
 
+    /// Lit un bruitage hors de l'interface, puis l'écoute, le pose ou le met à la place d'un autre.
+    pub fn sound_item(&mut self, item: Drag, then: Then) {
+        let path = match item {
+            Drag::Sfx(_) => None,
+            Drag::Mine(id) => match self.mine.get(id) {
+                Some(m) => Some(m.path.clone()),
+                None => return self.fail("Ce son n'est plus dans « Mes sons »"),
+            },
+            _ => return,
+        };
+        self.in_background(move |tx| {
+            let read = |p: PathBuf| mine::read(&p).map(|a| (a.clone(), a.strong(0.0, a.duration())));
+            let r = match (item, path) {
+                (Drag::Sfx(s), _) => Ok(cue::ready(s)),
+                (_, Some(p)) => read(p),
+                _ => return,
+            };
+            _ = tx.send(FileMsg::Cue(r, then));
+        });
+    }
+
+    fn cue_ready(&mut self, a: Arc<Audio>, hit: f64, then: Then) {
+        match then {
+            Then::Listen(d) => {
+                // Un extrait en cours s'arrête : on ne veut entendre que ce son.
+                if self.play.as_ref().is_some_and(|p| p.back.is_some()) {
+                    self.seek(self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time));
+                }
+                self.mine.ear = Some((d, Instant::now(), a.duration()));
+                self.player.listen(a);
+            }
+            Then::Put(on, at) if self.open => {
+                let on = on.filter(|h| self.doc.project.moment(*h).is_some());
+                if on.is_none() && a.duration() > motion_core::audio::MUSIC {
+                    // Un long fichier posé librement est une musique, avec sa ligne et son rythme.
+                    self.doc.add_sound(a, None, at);
+                    return;
+                }
+                let name = a.name.clone();
+                let id = self.doc.add_cue(a, hit, on, at);
+                if let Some(h) = on {
+                    let what = self.hook_name(h);
+                    self.say(format!("« {name} » : {what}"));
+                }
+                self.preview_sound(id);
+            }
+            Then::Swap(id) if self.open => {
+                self.doc.swap_cue(id, a, hit);
+                self.preview_sound(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Ce qu'accompagne un bruitage, en toutes lettres.
+    pub fn hook_name(&self, h: Hook) -> String {
+        let layer = |id: u64| {
+            let l = self.doc.project.scenes.iter().find_map(|s| s.layer(id));
+            let name = l.map_or("ce calque", |l| l.name.lines().next().unwrap_or_default());
+            let short: String = name.chars().take(28).collect();
+            if short.len() < name.len() { format!("{short}…") } else { short }
+        };
+        match h {
+            Hook::Enter(id) => format!("à l'arrivée de « {} »", layer(id)),
+            Hook::Exit(id) => format!("au départ de « {} »", layer(id)),
+            Hook::Scene(id) => {
+                let i = self.doc.project.scenes.iter().position(|s| s.id == id).unwrap_or(0) + 1;
+                format!("au passage de la scène {i} à la scène {}", i + 1)
+            }
+        }
+    }
+
+    /// Choisit des fichiers à garder dans « Mes sons ».
+    pub fn ask_mine(&mut self) {
+        self.ask(|d, tx| {
+            let d = d.set_title("Choisir un ou plusieurs sons à garder").add_filter("Sons", &EXTENSIONS);
+            if let Some(list) = d.pick_files() {
+                _ = tx.send(FileMsg::Keep(list));
+            }
+        });
+    }
+
+    /// Range des fichiers, ou tous les sons d'un dossier, dans « Mes sons ».
+    fn keep_sounds(&mut self, from: Vec<PathBuf>) {
+        self.library.own = true;
+        self.say("Copie dans « Mes sons »…");
+        self.in_background(move |tx| {
+            let (home, mut n, mut bad) = (mine::dir(), 0, Vec::new());
+            for f in mine::gather(&from) {
+                match mine::keep(&home, &f) {
+                    Ok((p, shape)) => {
+                        n += 1;
+                        _ = tx.send(FileMsg::Kept(p, shape));
+                    }
+                    Err(e) => bad.push(e),
+                }
+            }
+            _ = tx.send(FileMsg::KeptAll(n, bad));
+        });
+    }
+
+    /// Au premier passage dans l'onglet : liste « Mes sons », et dessine toutes les ondes en tâche de fond.
+    pub fn open_mine(&mut self) {
+        if std::mem::replace(&mut self.mine.seen, true) {
+            return;
+        }
+        let mut list: Vec<(Drag, Option<PathBuf>)> = mine::groups().flat_map(|g| g.1).map(|d| (d, None)).collect();
+        list.extend(mine::files(&mine::dir()).into_iter().map(|p| (self.mine.insert(p.clone()), Some(p))));
+        let ctx = self.ctx.clone();
+        self.in_background(move |tx| {
+            for (d, p) in list {
+                let a = match (d, p) {
+                    (Drag::Sfx(s), _) => Ok(cue::ready(s).0),
+                    (_, Some(p)) => mine::read(&p),
+                    _ => continue,
+                };
+                _ = tx.send(FileMsg::Shape(d, a.map(|a| mine::Shape::of(&a))));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Retire un son de « Mes sons ». Le fichier d'origine et les projets qui s'en servent n'en savent rien.
+    pub fn forget_mine(&mut self, id: u64) {
+        let Some(i) = self.mine.list.iter().position(|m| m.id == id) else { return };
+        let gone = std::fs::remove_file(&self.mine.list[i].path);
+        if gone.is_err() && self.mine.list[i].path.exists() {
+            return self.fail("Windows ne laisse pas retirer ce son pour le moment");
+        }
+        let m = self.mine.list.remove(i);
+        self.mine.shapes.remove(&Drag::Mine(id));
+        self.say(format!("« {} » est retiré de « Mes sons »", m.name));
+    }
+
+    /// Vrai quand un fichier tenu à la souris serait gardé dans « Mes sons ».
+    pub fn over_mine(&self, ctx: &Context) -> bool {
+        self.open
+            && self.library.tab == library::Tab::Sounds
+            && file_pos(ctx).is_some_and(|p| self.library.area.is_some_and(|a| a.contains(p)))
+    }
+
     /// Clic dans la bibliothèque : agit sur la sélection, ou ajoute au centre.
     pub fn use_item(&mut self, item: Drag) {
         match item {
+            // Un second clic arrête un son long ; un bruitage repart du début.
+            Drag::Sfx(_) | Drag::Mine(_) => match self.mine.ear.take() {
+                Some((d, since, secs)) if d == item && secs > 4.0 && since.elapsed().as_secs_f64() < secs => self.player.hush(),
+                _ => self.sound_item(item, Then::Listen(item)),
+            },
             Drag::Element(e) => {
                 self.doc.insert(e, None, 0.0);
             }
@@ -826,7 +1014,28 @@ impl App {
                 FileMsg::Media(Ok(_), ..) => {}
                 FileMsg::Found(Ok(Media::Video(v)), lost) if self.open => self.found(&lost, v),
                 FileMsg::Found(Ok(_), _) => {}
+                FileMsg::Cue(Ok((a, hit)), then) => self.cue_ready(a, hit, then),
+                FileMsg::Cue(Err(e), _) => self.fail(e),
+                FileMsg::Keep(list) => self.keep_sounds(list),
+                FileMsg::Kept(p, shape) => {
+                    let d = self.mine.insert(p);
+                    self.mine.shapes.insert(d, Ok(shape));
+                }
+                FileMsg::KeptAll(n, bad) => match (n, bad.first()) {
+                    (0, None) => self.fail("Aucun son dans ce dossier"),
+                    (_, Some(e)) if bad.len() == 1 => self.fail(e.clone()),
+                    (_, Some(_)) => self.fail(format!("{n} sons gardés, {} illisibles", bad.len())),
+                    (1, _) => self.say("Gardé dans « Mes sons »"),
+                    _ => self.say(format!("{n} sons gardés dans « Mes sons »")),
+                },
+                FileMsg::Shape(d, s) => _ = self.mine.shapes.insert(d, s),
                 FileMsg::Sound(Ok(a), on) if self.open => {
+                    let cue = on.filter(|id| self.doc.sound_mut(*id).is_some_and(|s| s.cue.is_some()));
+                    if let Some(id) = cue {
+                        self.doc.add_sound(a, on, 0.0);
+                        self.preview_sound(id);
+                        continue;
+                    }
                     if let Some(b) = a.rhythm.beat {
                         self.say(format!("Rythme trouvé : {} temps par minute", sounds::tempo(b)));
                     }
@@ -842,6 +1051,13 @@ impl App {
         if files.is_empty() {
             return;
         }
+        if self.over_mine(ctx) {
+            let list: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
+            let list: Vec<PathBuf> = list.into_iter().filter(|p| p.is_dir() || is_sound(p)).collect();
+            if !list.is_empty() {
+                return self.keep_sounds(list);
+            }
+        }
         let spot = file_pos(ctx);
         let at = spot.and_then(|p| self.stage.to_project(p));
         // Seule la première vidéo prend la place de la photo visée.
@@ -850,8 +1066,18 @@ impl App {
             let p = f.path().to_path_buf();
             if is_project(&p) {
                 self.leave(Next::Open(p));
+            } else if let Some(id) = spot.filter(|_| self.open && is_sound(&p)).and_then(|s| stage::layer_at(self, s)) {
+                // Lâché sur un calque, un son s'y attache.
+                self.in_background(move |tx| {
+                    let r = mine::read(&p).map(|a| (a.clone(), a.strong(0.0, a.duration())));
+                    _ = tx.send(match r {
+                        // Une musique reste une musique, où qu'on la lâche.
+                        Ok((a, _)) if a.duration() > motion_core::audio::MUSIC => FileMsg::Sound(Ok(a), None),
+                        r => FileMsg::Cue(r, Then::Put(Some(Hook::Enter(id)), 0.0)),
+                    });
+                });
             } else if self.open && is_sound(&p) {
-                self.in_background(move |tx| _ = tx.send(FileMsg::Sound(read_sound(&p), None)));
+                self.in_background(move |tx| _ = tx.send(FileMsg::Sound(mine::read(&p), None)));
             } else if self.open {
                 let on = if is_video(&p) { on.take() } else { None };
                 self.in_background(move |tx| _ = tx.send(FileMsg::Media(read_media(&p), on, at)));
@@ -1007,6 +1233,8 @@ impl App {
                         "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
                         "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action ; S la coupe en morceaux.",
                         "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
+                        "Onglet « Sons » : clique pour écouter un bruitage, glisse-le sur un titre et il tombe quand le titre arrive. Il le suit partout.",
+                        "Tes propres sons : importe-les dans « Mes sons », ils y restent pour tous tes projets.",
                         "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
                         "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
                         "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
@@ -1085,7 +1313,7 @@ impl App {
         let Some(at) = ctx.pointer_latest_pos() else { return };
         ctx.set_cursor_icon(CursorIcon::Grabbing);
         let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("fantome")));
-        let g = p.layout_no_wrap(d.label(), FontId::new(13.0, bold()), DARK);
+        let g = p.layout_no_wrap(self.mine.name(*d), FontId::new(13.0, bold()), DARK);
         let r = Rect::from_min_size(at + egui::vec2(14.0, 10.0), g.size() + egui::vec2(20.0, 12.0));
         p.rect_filled(r, 7, LIME);
         p.galley(r.min + egui::vec2(10.0, 6.0), g, DARK);
@@ -1176,12 +1404,6 @@ fn read_media(p: &Path) -> Result<Media, String> {
     if is_video(p) { Video::open(p).map(|v| Media::Video(Arc::new(v))) } else { read_image(p).map(Media::Image) }
 }
 
-fn read_sound(p: &Path) -> Result<Arc<Audio>, String> {
-    let name = p.file_stem().map_or("Son".into(), |n| n.to_string_lossy().to_string());
-    let bytes = std::fs::read(p).map_err(|e| format!("Impossible de lire {} : {e}", p.display()))?;
-    Audio::decode(&name, bytes).map(Arc::new)
-}
-
 fn read_image(p: &Path) -> Result<Arc<Asset>, String> {
     let name = p.file_stem().map_or("Image".into(), |n| n.to_string_lossy().to_string());
     let bytes = std::fs::read(p).map_err(|e| format!("Impossible de lire {} : {e}", p.display()))?;
@@ -1248,8 +1470,17 @@ impl eframe::App for App {
             }
             self.keep_safe();
         }
+        // Un son écouté seul s'arrête quand on quitte l'éditeur.
+        if !self.open && self.mine.ear.take().is_some() {
+            self.player.hush();
+        }
+        match self.mine.ear {
+            Some((_, since, secs)) if since.elapsed().as_secs_f64() > secs => self.mine.ear = None,
+            Some(_) => ui.ctx().request_repaint(),
+            None => {}
+        }
         // Le simple aperçu d'une animation reste muet : on ne veut pas un bout de musique à chaque essai.
-        let play = self.play.as_ref().filter(|p| self.open && p.back.is_none()).map(|p| (p.since, p.from));
+        let play = self.play.as_ref().filter(|p| self.open && p.loud).map(|p| (p.since, p.from));
         self.tune_videos();
         if let Some(e) = self.player.update(&self.doc.project, play) {
             self.fail(e);

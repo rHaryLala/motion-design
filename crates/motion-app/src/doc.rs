@@ -103,7 +103,7 @@ impl Element {
 }
 
 /// Tout ce qui se glisse à la souris.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Drag {
     Enter(Preset),
     Exit(Preset),

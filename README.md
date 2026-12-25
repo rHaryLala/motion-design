@@ -9,15 +9,18 @@ Logiciel de motion design écrit en Rust, entièrement hors ligne, avec export 4
 3. Glisse ce que tu veux depuis la gauche :
    - une animation ou un effet sur un calque, dans l'image ou dans la timeline ;
    - un titre, une forme, un objet sur l'image ;
-   - un modèle entre deux scènes.
+   - un modèle entre deux scènes ;
+   - un bruitage sur un titre, une photo ou le passage entre deux scènes.
 4. Range calques et scènes en les glissant. La pastille entre deux scènes règle la transition.
 5. Ajoute tes vidéos : clique sur **Vidéo**, ou glisse un fichier MP4, MOV ou MKV (H.264 ou H.265) sur l'image. Lâchée sur une photo, la vidéo la remplace. Ses bords se tirent dans la timeline ; à droite, on choisit le passage montré, la vitesse, le volume, la boucle, et on adapte la scène à sa durée. Le projet retient où est le fichier, sans le copier.
 6. Ralentis ou accélère une vidéo, de 0,1× à 10× : boutons et curseur à droite, ou effets « Ralenti » et « Accéléré » à glisser dessus. Le son suit sans changer la voix. **S** coupe la vidéo en deux, et chaque morceau a sa vitesse.
    Pour que la vitesse change pendant la lecture, choisis un mouvement : « Ralenti sur l'action », « Départ lent », « Arrivée lente » ou « À-coups ». Tire le repère sur le moment à montrer au ralenti, puis dose la force.
 7. Supprime le fond d'une photo ou d'une vidéo : effet à glisser, ou **Fond** à droite. Une photo se détoure en quelques secondes (personnes, animaux, objets) ; dans une vidéo, seules les personnes sont reconnues. **Retoucher au pinceau** corrige la découpe ; dans une vidéo, le trait suit ce qu'il couvre. **Couleur unie** enlève un fond vert, bleu ou blanc.
-8. Ajoute une musique ou des bruitages sous les calques : clique, ou glisse un fichier MP3, WAV, M4A, OGG, FLAC ou AIFF depuis l'Explorateur. Le son joue sur toute la vidéo ; volume, fondus et boucle se règlent à droite.
-9. Choisis la musique, puis **Caler sur le rythme** : les scènes et l'arrivée des calques vont sur le temps le plus proche. Les temps sont marqués sur l'onde et aimantent ce que tu glisses ; Maj libère. Si le tempo est faux, double-le, divise-le par deux ou tape-le en rythme.
-10. **Exporter** : MP4 avec le son jusqu'en 4K, de 24 à 60 images par seconde, ou images PNG accompagnées d'un `son.wav`.
+8. Pose des bruitages depuis l'onglet **Sons** : clique pour écouter, glisse pour poser. Sur un titre, le bruitage tombe pile quand le titre arrive (ou part, au bout de sa barre), puis il le suit quand tu le déplaces, le copies ou le supprimes. Sur la ligne du bas, il se place librement. Volume, décalage et remplacement sont à droite.
+   **Mes sons** garde tes propres fichiers d'un projet à l'autre : importe-les, ou glisse un dossier entier de l'Explorateur sur le panneau. Leur moment fort est trouvé tout seul.
+9. Ajoute une musique sous les calques : clique, ou glisse un fichier MP3, WAV, M4A, OGG, FLAC ou AIFF depuis l'Explorateur. Le son joue sur toute la vidéo ; volume, fondus et boucle se règlent à droite.
+10. Choisis la musique, puis **Caler sur le rythme** : les scènes et l'arrivée des calques vont sur le temps le plus proche. Un titre qui porte un bruitage frappe sur le temps. Les temps sont marqués sur l'onde et aimantent ce que tu glisses ; Maj libère. Si le tempo est faux, double-le, divise-le par deux ou tape-le en rythme.
+11. **Exporter** : MP4 avec le son jusqu'en 4K, de 24 à 60 images par seconde, ou images PNG accompagnées d'un `son.wav`.
 
 Pour un mouvement libre, active « Enregistrer un mouvement », avance dans le temps, puis déplace le calque. Le bouton « ? » rappelle les gestes et les raccourcis.
 
@@ -45,4 +48,4 @@ Les tests se lancent avec `cargo test`.
 
 ## Ressources embarquées
 
-Les licences des composants vidéo et son sont dans `LICENCES.txt`, à joindre à toute copie du programme. Les polices sont sous licence SIL Open Font License, jointe dans `crates/motion-core/assets/fonts`. Les contours des terres viennent de Natural Earth (domaine public). Les deux réseaux de détourage, dans `crates/motion-core/models`, viennent de BiRefNet et de MODNet ; `tools/modeles.py` les prépare. Les objets (micro, fusée, trophée…) sont générés par `tools/objects.py`.
+Les licences des composants vidéo et son sont dans `LICENCES.txt`, à joindre à toute copie du programme. Les polices sont sous licence SIL Open Font License, jointe dans `crates/motion-core/assets/fonts`. Les contours des terres viennent de Natural Earth (domaine public). Les deux réseaux de détourage, dans `crates/motion-core/models`, viennent de BiRefNet et de MODNet ; `tools/modeles.py` les prépare. Les objets (micro, fusée, trophée…) sont générés par `tools/objects.py`. Les 16 bruitages sont calculés par le programme : ils sont libres de droits.

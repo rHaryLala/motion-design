@@ -3,7 +3,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
-use motion_core::audio::{Frame, Mix, RATE};
+use motion_core::audio::{Audio, Frame, Mix, RATE};
 use motion_core::Project;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,6 +32,8 @@ enum Msg {
 #[derive(Default)]
 struct Shared {
     cue: Mutex<Option<Cue>>,
+    /// Son écouté seul, et son numéro : le même, relancé, repart du début.
+    solo: Mutex<Option<(u64, Arc<Mix>)>>,
     trouble: Mutex<Option<String>>,
 }
 
@@ -45,6 +47,9 @@ pub struct Player {
     mix: Arc<Mix>,
     since: Option<Instant>,
     told: bool,
+    /// Nombre de sons écoutés seuls.
+    solos: u64,
+    waiting: bool,
 }
 
 impl Player {
@@ -53,7 +58,7 @@ impl Player {
         let (tx, rx) = channel();
         let (s, t) = (shared.clone(), tx.clone());
         std::thread::spawn(move || device(&s, &t, &rx));
-        Player { shared, tx, mix: Default::default(), since: None, told: false }
+        Player { shared, tx, mix: Default::default(), since: None, told: false, solos: 0, waiting: false }
     }
 
     /// À appeler à chaque image de l'interface. `play` : instant de départ et temps de la vidéo.
@@ -75,7 +80,20 @@ impl Player {
         self.since = play.map(|p| p.0);
         *lock(&self.shared.cue) = play.map(|(since, from)| Cue { mix: self.mix.clone(), since, from });
         let e = lock(&self.shared.trouble).take()?;
-        (play.is_some() && !std::mem::replace(&mut self.told, true)).then_some(e)
+        let wanted = play.is_some() || std::mem::take(&mut self.waiting);
+        (wanted && !std::mem::replace(&mut self.told, true)).then_some(e)
+    }
+
+    /// Fait entendre un son tout de suite, par-dessus la lecture s'il y en a une.
+    pub fn listen(&mut self, a: Arc<Audio>) {
+        self.solos += 1;
+        self.waiting = true;
+        *lock(&self.shared.solo) = Some((self.solos, Arc::new(Mix::solo(a))));
+        _ = self.tx.send(Msg::Open);
+    }
+
+    pub fn hush(&mut self) {
+        *lock(&self.shared.solo) = None;
     }
 }
 
@@ -136,6 +154,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     let n = conf.channels.max(1) as usize;
     let mut r = Renderer::new(conf.sample_rate);
     let mut buf: Vec<Frame> = Vec::new();
+    let mut ear = Ear::new(conf.sample_rate);
     dev.build_output_stream(
         conf,
         move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
@@ -143,7 +162,9 @@ fn build<T: SizedSample + FromSample<f32>>(
             let late = t.playback.checked_duration_since(t.callback).unwrap_or_default();
             buf.resize(out.len() / n, [0.0; 2]);
             let cue = lock(&shared.cue).clone();
-            r.fill(cue.as_ref(), Instant::now() + late.min(Duration::from_secs(1)), &mut buf);
+            let heard = Instant::now() + late.min(Duration::from_secs(1));
+            r.fill(cue.as_ref(), heard, &mut buf);
+            ear.add(lock(&shared.solo).clone(), heard, &mut buf);
             for (o, f) in out.chunks_mut(n).zip(&buf) {
                 for (c, v) in o.iter_mut().enumerate() {
                     *v = T::from_sample(match c {
@@ -164,28 +185,56 @@ fn build<T: SizedSample + FromSample<f32>>(
     )
 }
 
+/// Le son écouté seul. Il commence au premier échantillon joué : le temps d'ouvrir la carte son ne le coupe pas.
+struct Ear {
+    r: Renderer,
+    now: Option<(u64, Cue)>,
+    buf: Vec<Frame>,
+}
+
+impl Ear {
+    fn new(rate: u32) -> Ear {
+        Ear { r: Renderer::new(rate), now: None, buf: Vec::new() }
+    }
+
+    fn add(&mut self, solo: Option<(u64, Arc<Mix>)>, heard: Instant, out: &mut [Frame]) {
+        if solo.as_ref().map(|s| s.0) != self.now.as_ref().map(|n| n.0) {
+            self.now = solo.map(|(n, mix)| (n, Cue { mix, since: heard, from: 0.0 }));
+            self.r.restart = true;
+        }
+        self.buf.resize(out.len(), [0.0; 2]);
+        self.r.fill(self.now.as_ref().map(|n| &n.1), heard, &mut self.buf);
+        for (o, s) in out.iter_mut().zip(&self.buf) {
+            (o[0], o[1]) = ((o[0] + s[0]).clamp(-1.0, 1.0), (o[1] + s[1]).clamp(-1.0, 1.0));
+        }
+    }
+}
+
 /// Calcule les échantillons envoyés à la carte son, à sa propre cadence.
 struct Renderer {
     /// Échantillons du mélange par échantillon joué.
     step: f64,
     now: Option<(Arc<Mix>, f64)>,
     raw: Vec<Frame>,
+    /// Le prochain son part de son début, même si le précédent venait à peine de commencer.
+    restart: bool,
 }
 
 impl Renderer {
     fn new(rate: u32) -> Renderer {
-        Renderer { step: RATE as f64 / rate.max(1) as f64, now: None, raw: Vec::new() }
+        Renderer { step: RATE as f64 / rate.max(1) as f64, now: None, raw: Vec::new(), restart: false }
     }
 
     /// `heard` : instant où le premier échantillon de `out` sortira des haut-parleurs.
     fn fill(&mut self, cue: Option<&Cue>, heard: Instant, out: &mut [Frame]) {
         out.fill([0.0; 2]);
         let old = self.now.take();
+        let restart = std::mem::take(&mut self.restart);
         let new = cue.map(|c| {
             let ahead = heard.saturating_duration_since(c.since).as_secs_f64();
             let want = ((c.from + ahead) * RATE as f64).round();
             let pos = match &old {
-                Some((_, p)) if (p - want).abs() < DRIFT * RATE as f64 => *p,
+                Some((_, p)) if !restart && (p - want).abs() < DRIFT * RATE as f64 => *p,
                 _ => want,
             };
             (c.mix.clone(), pos)
@@ -241,7 +290,7 @@ fn cubic(s: &[Frame], x: f64) -> Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use motion_core::audio::{Audio, wav};
+    use motion_core::audio::wav;
     use motion_core::Aspect;
 
     /// Une note tenue pendant quatre secondes.
@@ -336,6 +385,44 @@ mod tests {
             })
             .fold(0.0, f64::max);
         assert!(worst < 1e-3, "{worst}");
+    }
+
+    #[test]
+    fn a_sound_heard_alone_starts_at_its_beginning_and_restarts_on_a_second_click() {
+        let p = note();
+        let a = p.audios.values().next().unwrap().clone();
+        let mix = Arc::new(Mix::solo(a));
+        let t = Instant::now();
+        let mut e = Ear::new(RATE);
+        let mut want = vec![[0.0; 2]; 960];
+        mix.read(0, &mut want);
+        // La carte son met une demi-seconde à s'ouvrir.
+        let mut heard = vec![[0.0; 2]; 960];
+        e.add(Some((1, mix.clone())), t + ms(500), &mut heard);
+        assert!(heard[SMOOTH..] == want[SMOOTH..]);
+        e.add(Some((1, mix.clone())), t + ms(520), &mut heard);
+        assert_eq!(e.r.now.as_ref().unwrap().1, 1920.0);
+        e.add(Some((2, mix.clone())), t + ms(540), &mut heard);
+        assert_eq!(e.r.now.as_ref().unwrap().1, 960.0);
+        // Il s'ajoute à la lecture, puis se tait sans claquer.
+        let mut out = vec![[0.25; 2]; 960];
+        e.add(None, t + ms(560), &mut out);
+        assert!(out[SMOOTH..].iter().all(|f| *f == [0.25; 2]));
+    }
+
+    #[test]
+    fn listening_without_a_sound_card_tells_it_once_and_never_blocks() {
+        let mut pl = Player::new();
+        let (tx, _rx) = channel();
+        pl.tx = tx;
+        let a = note().audios.values().next().unwrap().clone();
+        let p = Project::blank(Aspect::Wide);
+        pl.listen(a.clone());
+        *lock(&pl.shared.trouble) = Some("Aucun haut-parleur".into());
+        assert!(pl.update(&p, None).is_some());
+        pl.listen(a);
+        *lock(&pl.shared.trouble) = Some("Aucun haut-parleur".into());
+        assert!(pl.update(&p, None).is_none());
     }
 
     #[test]

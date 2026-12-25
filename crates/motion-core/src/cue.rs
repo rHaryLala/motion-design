@@ -82,17 +82,21 @@ impl Sound {
         }
     }
 
-    /// Après une coupe au bord : le moment fort est cherché dans ce qui reste, s'il n'y est plus.
-    pub fn recut(&mut self, a: &Audio) {
+    /// Pendant qu'on tire un bord : retient la partie gardée, sans toucher au moment fort.
+    pub fn trimmed(&mut self) {
         let Some(c) = &mut self.cue else { return };
         // Un début sauté faute de place n'est pas une coupe.
         let from = if self.offset > c.from && self.start <= 0.0 { c.from } else { self.offset };
-        let to = self.offset + self.len;
-        (c.from, c.to) = (from, to.max(from + MIN_SOUND));
-        if (from..=to).contains(&c.hit) {
+        (c.from, c.to) = (from, (self.offset + self.len).max(from + MIN_SOUND));
+    }
+
+    /// Une fois le bord lâché : si le moment fort est coupé, il est cherché dans ce qui reste.
+    pub fn recut(&mut self, a: &Audio) {
+        let Some(c) = &mut self.cue else { return };
+        if (c.from..=c.to).contains(&c.hit) {
             return;
         }
-        c.hit = a.strong(from, to);
+        c.hit = a.strong(c.from, c.to);
         // Attaché, le morceau gardé tombe juste à son tour. Libre, il reste où il est.
         if c.on.is_some() {
             c.nudge = 0.0;
@@ -281,16 +285,16 @@ mod tests {
     fn an_attached_sound_strikes_when_its_layer_arrives_and_follows_it() {
         let (mut p, _, b) = project();
         let id = put(&mut p, Sfx::Impact, Some(Hook::Enter(b)), 0.0);
-        // 4 s de scène, 1 s de barre, 0,4 s d'attente, et le glissement est là pour l'œil après 0,1 s.
-        assert!((struck(&p, id) - 5.5).abs() < 1e-6, "{}", struck(&p, id));
+        // 4 s de scène, 1 s de barre, 0,4 s d'attente, et le glissement est là pour l'œil après 0,2 s.
+        assert!((struck(&p, id) - 5.6).abs() < 1e-6, "{}", struck(&p, id));
         p.scenes[0].set_duration(6.0);
         p.scenes[1].layers[0].start = 2.0;
         p.place_cues();
-        assert!((struck(&p, id) - 8.5).abs() < 1e-6);
+        assert!((struck(&p, id) - 8.6).abs() < 1e-6);
         p.scenes.swap(0, 1);
         p.sounds[0].cue.as_mut().unwrap().nudge = -0.25;
         p.place_cues();
-        assert!((struck(&p, id) - 2.25).abs() < 1e-6);
+        assert!((struck(&p, id) - 2.35).abs() < 1e-6);
         let before = p.sounds.clone();
         p.place_cues();
         assert_eq!(p.sounds, before);
@@ -302,13 +306,13 @@ mod tests {
         let id = put(&mut p, Sfx::LongRiser, Some(Hook::Enter(a)), 0.0);
         let s = p.sounds[0].clone();
         assert_eq!(s.start, 0.0);
-        assert!((s.offset - 2.5).abs() < 1e-6 && (struck(&p, id) - 1.5).abs() < 1e-6);
+        assert!((s.offset - 2.4).abs() < 1e-6 && (struck(&p, id) - 1.6).abs() < 1e-6);
         // Le titre arrive plus tard : le début du son revient.
         p.scenes[0].set_duration(9.0);
         p.scenes[0].layers[0].start = 5.0;
         p.place_cues();
         let s = &p.sounds[0];
-        assert!(s.offset == 0.0 && (s.start - 1.5).abs() < 1e-6 && (s.len - s.cue.unwrap().to).abs() < 1e-9);
+        assert!(s.offset == 0.0 && (s.start - 1.6).abs() < 1e-6 && (s.len - s.cue.unwrap().to).abs() < 1e-9);
     }
 
     #[test]
@@ -332,7 +336,7 @@ mod tests {
         let (mut p, a, _) = project();
         p.scenes[0].layers[0].exit = Some(Motion::new(Preset::Slide, 0.5));
         let id = put(&mut p, Sfx::Whip, Some(Hook::Exit(a)), 0.0);
-        assert!((struck(&p, id) - 3.9).abs() < 1e-6, "{}", struck(&p, id));
+        assert!((struck(&p, id) - 3.8).abs() < 1e-6, "{}", struck(&p, id));
         p.scenes[0].duration = 3.0;
         p.place_cues();
         assert!((struck(&p, id) - 3.0).abs() < 1e-6);
@@ -367,10 +371,21 @@ mod tests {
         // Même avec un tempo, un bruitage ne mène jamais la vidéo.
         p.sounds[0].beat = Some(Beat { bpm: 100.0, first: 0.0 });
         assert_eq!(p.music().unwrap().id, sid);
-        let gap = struck(&p, id) - 1.4;
+        // Un passage a le sien, qui tombe au milieu de la transition.
+        p.scenes[0].transition = Transition { kind: TransitionKind::Whip, dur: 0.6, ..Default::default() };
+        let on = Hook::Scene(p.scenes[0].id);
+        let swish = put(&mut p, Sfx::Whoosh, Some(on), 0.0);
         assert!(p.sync(sid).unwrap());
-        // L'arrivée, à 1,4 s, va sur le temps à 1,2 s.
-        assert!((struck(&p, id) - 1.2 - gap).abs() < 1e-3, "{}", struck(&p, id));
+        // Le coup, à 1,6 s, va sur le temps à 1,2 s. Le milieu du passage, à 3,7 s, sur celui à 4,2 s.
+        assert!((struck(&p, id) - 1.2).abs() < 1e-3, "{}", struck(&p, id));
+        let t = struck(&p, swish);
+        assert!((t - 0.2 - (t - 0.2).round()).abs() < 1e-3, "{t}");
+        assert!(!p.sync(sid).unwrap());
+        // Un titre qui arrive dès le début de sa scène attend le temps suivant plutôt que d'être coupé.
+        p.scenes[0].layers[0].start = 0.0;
+        p.scenes[0].layers[0].enter.as_mut().unwrap().delay = 0.0;
+        p.sync(sid).unwrap();
+        assert!((struck(&p, id) - 0.2).abs() < 1e-3 || (struck(&p, id) - 1.2).abs() < 1e-3, "{}", struck(&p, id));
     }
 
     #[test]
@@ -449,7 +464,7 @@ mod tests {
         p.sounds.push(s);
         p.audios.insert(71, Arc::new(a));
         p.place_cues();
-        assert!((p.sounds[0].start - 1.0).abs() < 0.02);
+        assert!((p.sounds[0].start - 1.1).abs() < 0.02);
         // Coupé en deux, chaque morceau reste où il était ; seul le premier suit encore le titre.
         let mut whole = p.sounds[0].clone();
         let b = whole.split(2.0, 72, 2.0).unwrap();
@@ -463,10 +478,11 @@ mod tests {
         let mut s = Sound::cue(70, 71, &p.audios[&71], 0.5, 1.5);
         s.cue.as_mut().unwrap().on = Some(Hook::Enter(t));
         s.trim_start(s.start + 1.0, 2.0);
+        s.trimmed();
         s.recut(&p.audios[&71]);
         p.sounds[0] = s;
         p.place_cues();
-        assert!((p.sounds[0].start - 1.0).abs() < 0.02, "{:?}", p.sounds[0]);
+        assert!((p.sounds[0].start - 1.1).abs() < 0.02, "{:?}", p.sounds[0]);
         assert!((p.sounds[0].offset - 1.0).abs() < 1e-6);
     }
 }

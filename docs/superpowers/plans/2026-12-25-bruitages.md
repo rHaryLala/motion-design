@@ -43,20 +43,20 @@ sons attachés d'après les calques et les scènes ; l'application a un onglet, 
 `Hook::{Enter(u64), Exit(u64), Scene(u64)}` ; `Project::place_cues()` ; `Sound::cue(id, audio, &Audio, hit, at)` ;
 `Audio::strong(from, to) -> f64` ; `cue::ready(Sfx) -> (Arc<Audio>, f64)` ; `Project::unheard(&Sound) -> bool`.
 
-- [ ] Essais : lignes 1, 3 et 4 ; moment fort retrouvé dans les 16 sons, rangés avec un silence devant ; enregistrement et ouverture ; calque caché muet ; son sans attache inchangé.
+- [x] Essais : lignes 1, 3 et 4 ; moment fort retrouvé dans les 16 sons, rangés avec un silence devant ; enregistrement et ouverture ; calque caché muet ; son sans attache inchangé.
 
 ### Tâche 4 — Dans le document (`doc.rs`)
 
-- [ ] Essais : ligne 2 ; bruitage posé, déplacé avec son calque, annulé et rétabli ; copié-collé avec le calque.
+- [x] Essais : ligne 2 ; bruitage posé, déplacé avec son calque, annulé et rétabli ; copié-collé avec le calque.
 
 ### Tâche 5 — L'interface (`library.rs`, `sounds.rs`, `timeline.rs`, `stage.rs`, `sound.rs`)
 
-- [ ] Onglet « Sons », écoute au clic, dépôts, ligne partagée, panneau de droite, aide.
-- [ ] Essais : rangement sur les lignes, décalage au glissement, ligne 5. Vérifier à l'écran.
+- [x] Onglet « Sons », écoute au clic, dépôts, ligne partagée, panneau de droite, aide.
+- [x] Essais : rangement sur les lignes, décalage au glissement, ligne 5. Vérifier à l'écran.
 
 ### Tâche 5 bis — Mes sons (`mine.rs`)
 
-- [ ] Copie dans le dossier du logiciel, noms en double, dossier entier, fichier illisible, retrait ; décodage hors de l'interface.
+- [x] Copie dans le dossier du logiciel, noms en double, dossier entier, fichier illisible, retrait ; décodage hors de l'interface.
 
 ### Tâche 6 — Livrer
 

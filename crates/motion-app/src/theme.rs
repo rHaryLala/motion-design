@@ -354,8 +354,16 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     ui.painter().rect_filled(r, 7, ui.visuals().extreme_bg_color);
     let mut changed = false;
     let each = w / options.len() as f32;
+    let need = |s: &str| ui.painter().layout_no_wrap(s.into(), FontId::new(12.0, bold()), TEXT).size().x + 8.0;
+    let mut wide: Vec<f32> = options.iter().map(|o| need(o.1)).collect();
+    // Parts égales, sauf si un mot n'y tient pas : chacun prend alors sa place, et le reste se partage.
+    let spare = (w - wide.iter().sum::<f32>()) / options.len() as f32;
+    let tight = wide.iter().any(|n| *n > each);
+    wide.iter_mut().for_each(|n| *n = if tight { *n + spare } else { each });
+    let mut x = r.left();
     for (i, (v, label)) in options.iter().enumerate() {
-        let c = Rect::from_min_size(r.min + vec2(each * i as f32, 0.0), vec2(each, r.height())).shrink(2.0);
+        let c = Rect::from_min_size(pos2(x, r.top()), vec2(wide[i], r.height())).shrink(2.0);
+        x += wide[i];
         let resp = ui.interact(c, ui.scope_id().with((label, i, "seg")), Sense::click());
         let on = value == v;
         let font = FontId::new(12.0, if on { bold() } else { FontFamily::Proportional });

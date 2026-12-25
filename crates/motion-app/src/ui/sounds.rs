@@ -2,11 +2,15 @@
 //! Un son appartient à toute la vidéo ; la piste montre ce qu'on en entend dans la scène affichée.
 
 use super::inspector::{num, section, slide64};
+use super::{dropped, hovering, stage};
 use super::timeline::{Axis, nearest, stick, thinned};
-use crate::app::App;
+use crate::app::{App, Then};
+use crate::doc::Drag;
+use crate::mine;
 use crate::theme::*;
 use eframe::egui::{self, *};
-use motion_core::{Beat, Sound};
+use motion_core::cue::{self, arrives};
+use motion_core::{Beat, Hook, Sound};
 use motion_core::audio::MIN_SOUND;
 
 /// Tempo en train d'être tapé.
@@ -22,7 +26,8 @@ const EMPTY: f32 = 34.0;
 
 /// Hauteur réservée en bas de la timeline.
 pub fn height(app: &App, room: f32) -> f32 {
-    match app.doc.project.sounds.len() {
+    let plain = app.doc.project.sounds.iter().filter(|s| s.cue.is_none()).count();
+    match plain + app.doc.cue_lanes().len() {
         0 => EMPTY,
         n => (n as f32 * ROW + 6.0).min((room * 0.55).max(ROW + 6.0)),
     }
@@ -31,6 +36,7 @@ pub fn height(app: &App, room: f32) -> f32 {
 pub(super) fn lane(app: &mut App, ui: &mut Ui, area: Rect, track: Rect, ax: Axis) {
     ui.painter().rect_filled(area, 0, Color32::from_rgb(0x16, 0x16, 0x19));
     ui.painter().hline(area.x_range(), area.top(), Stroke::new(1.0, LINE));
+    let held = hovering(ui, area).filter(|(d, _)| d.is_sound());
     if app.doc.project.sounds.is_empty() {
         let r = area.shrink2(vec2(10.0, 5.0));
         let resp = ui.interact(r, Id::unique("ajouter un son"), Sense::click());
@@ -39,21 +45,343 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, area: Rect, track: Rect, ax: Axis
             ui.painter().rect_filled(r, 6, CARD);
         }
         icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(12.0, 0.0), Vec2::splat(17.0)), Icon::Note, SOUND);
-        let s = "Ajouter une musique ou un son : clique, ou glisse un fichier depuis l'Explorateur";
+        let s = "Ajouter une musique ou un son : clique, ou glisse un fichier de l'Explorateur ou de l'onglet Sons";
         ui.painter().text(r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, s, FontId::proportional(12.5), c);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Ajouter une musique ou un son"));
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             app.ask_sound(None);
         }
+    } else {
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(area.shrink2(vec2(0.0, 3.0))));
+        ScrollArea::vertical().id_salt("sons").auto_shrink([false, false]).show(&mut ui, |ui| {
+            let lanes = app.doc.cue_lanes();
+            let plain = app.doc.project.sounds.iter().filter(|s| s.cue.is_none()).map(|s| s.id);
+            let ids: Vec<u64> = plain.collect();
+            for (i, l) in lanes.iter().enumerate() {
+                cues(app, ui, l, track, ax, i);
+            }
+            for (i, id) in ids.into_iter().enumerate() {
+                row(app, ui, id, track, ax, i == 0 && lanes.is_empty());
+            }
+        });
+    }
+    if let Some((item, at)) = held {
+        land(app, ui, area, track, ax, item, at);
+    }
+}
+
+/// Instants de la vidéo qui attirent un bruitage : bords des scènes, tête de lecture, arrivées des calques, temps.
+fn pull(app: &App, ax: Axis, t: f64) -> Option<f64> {
+    let p = &app.doc.project;
+    let from = p.scene_start(app.doc.scene);
+    let mut marks = vec![0.0, app.time];
+    marks.extend((0..p.scenes.len()).map(|i| p.scene_start(i)));
+    marks.extend(app.doc.scene().layers.iter().map(|l| from + arrives(l)));
+    nearest(marks.into_iter(), t, (7.0 / ax.px) as f64).or_else(|| app.timeline.beats.near(t, ax.px))
+}
+
+/// Un son de l'onglet tenu au-dessus de la piste : posé librement, avec l'aimant.
+fn land(app: &mut App, ui: &Ui, area: Rect, track: Rect, ax: Axis, item: Drag, at: Pos2) {
+    let from = app.doc.project.scene_start(app.doc.scene);
+    let t = if at.x > track.left() { (from + ax.t(at.x)).clamp(0.0, app.doc.project.duration()) } else { app.time };
+    let t = pull(app, ax, t).filter(|_| !ui.input(|i| i.modifiers.shift)).unwrap_or(t);
+    let x = ax.x(t - from);
+    ui.painter().vline(x, area.y_range(), Stroke::new(1.5, LIME));
+    let x = x.clamp(track.left() + 30.0, track.right() - 30.0);
+    stage::tag(ui.painter(), pos2(x, area.top() + 10.0), &format!("{:.2} s", t - from));
+    if dropped(ui, area, |_| true).is_some() {
+        app.sound_item(item, Then::Put(None, t));
+    }
+}
+
+/// Une ligne partagée par tous les bruitages qui ne se chevauchent pas.
+fn cues(app: &mut App, ui: &mut Ui, ids: &[u64], track: Rect, ax: Axis, n: usize) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    if !ui.is_rect_visible(r) {
         return;
     }
-    let mut ui = ui.new_child(UiBuilder::new().max_rect(area.shrink2(vec2(0.0, 3.0))));
-    ScrollArea::vertical().id_salt("sons").auto_shrink([false, false]).show(&mut ui, |ui| {
-        let ids: Vec<u64> = app.doc.project.sounds.iter().map(|s| s.id).collect();
-        for (i, id) in ids.into_iter().enumerate() {
-            row(app, ui, id, track, ax, i == 0);
+    let head = Rect::from_min_max(r.min, pos2(track.left() - 4.0, r.bottom()));
+    let mut list: Vec<Sound> = app.doc.project.sounds.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
+    list.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let silent = list.iter().all(|s| s.muted);
+    let (ic, c) = if silent { (Icon::SpeakerOff, LIME) } else { (Icon::Speaker, Color32::from_gray(96)) };
+    let button = |x: f32, i: Icon, tip: &str, c: Color32| {
+        let q = Rect::from_center_size(pos2(x, r.center().y), Vec2::splat(22.0));
+        let b = ui.interact(q, ui.scope_id().with((tip, n)), Sense::click());
+        icon(ui.painter(), q.shrink(3.0), i, if b.hovered() { Color32::WHITE } else { c });
+        b.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
+        b.on_hover_text(tip).clicked()
+    };
+    let mute = button(head.left() + 20.0, ic, "Couper ou remettre ces bruitages", c);
+    let more = n == 0 && button(head.right() - 14.0, Icon::Plus, "Ajouter une musique ou un son", WEAK);
+    icon(ui.painter(), Rect::from_center_size(pos2(head.left() + 47.0, r.center().y), Vec2::splat(16.0)), Icon::Note, SOUND);
+    let name = if n == 0 { "Bruitages".to_string() } else { format!("Bruitages {}", n + 1) };
+    let c = if silent { Color32::from_gray(100) } else { TEXT };
+    ui.painter().text(pos2(head.left() + 62.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.5), c);
+    let from = app.doc.project.scene_start(app.doc.scene);
+    let (a, b) = (from + ax.t(track.left()), from + ax.t(track.right()));
+    if !list.iter().any(|s| s.start < b && app.doc.sound_end(s) > a) {
+        let at = pos2(track.left() + 7.0, r.center().y);
+        ui.painter().text(at, Align2::LEFT_CENTER, "Ailleurs dans la vidéo", FontId::proportional(11.5), Color32::from_gray(110));
+    }
+    let next: Vec<f64> = list.iter().skip(1).map(|s| s.start).chain([f64::MAX]).collect();
+    for (s, next) in list.iter().zip(next) {
+        cue_clip(app, ui, s, r, track, ax, next);
+    }
+    if mute {
+        app.doc.project.sounds.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.muted = !silent);
+    }
+    if more {
+        app.ask_sound(None);
+    }
+}
+
+/// Un bruitage sur sa ligne : on glisse son moment fort, on tire ses bords.
+fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, next: f64) {
+    let (id, on) = (s.id, app.doc.sel == Some(s.id));
+    let Some(audio) = app.doc.project.audios.get(&s.audio).cloned() else { return };
+    let (Some(c), Some(hit)) = (s.cue, s.struck()) else { return };
+    let (total, video) = (audio.duration(), app.doc.project.duration());
+    let from = app.doc.project.scene_start(app.doc.scene);
+    let x_of = |t: f64| ax.x(t - from);
+    let end = app.doc.sound_end(s);
+    let zone = Rect::from_min_max(pos2(track.left() - 3.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
+    // Un clic très court reste assez large pour être pris.
+    let left = x_of(s.start);
+    let bar = Rect::from_min_max(pos2(left, r.top() + 3.0), pos2(x_of(end).max(left + 9.0), r.bottom() - 3.0));
+    let seen = bar.intersect(zone);
+    if !seen.is_positive() {
+        return;
+    }
+    let p = ui.painter_at(zone.intersect(ui.clip_rect()));
+    let quiet = s.muted || app.doc.project.unheard(s);
+    let base = if quiet { Color32::from_gray(90) } else { SOUND };
+    p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
+    p.add(wave(s, &audio, end, seen, bar, |x| ax.t(x) + from, base));
+    // Le moment fort.
+    let x = x_of(hit);
+    let ink = if quiet { WEAK } else { Color32::WHITE };
+    if bar.expand(1.0).x_range().contains(x) {
+        p.vline(x, bar.y_range(), Stroke::new(1.5, ink));
+        p.circle_filled(pos2(x, bar.bottom() - 1.0), 3.0, ink);
+    }
+    if on {
+        p.rect_stroke(bar, 6, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+    }
+    // Le nom, dans la barre s'il y tient, sinon à côté tant qu'il y a de la place.
+    let g = p.layout_no_wrap(s.name.clone(), FontId::new(11.0, bold()), ink);
+    let inside = g.size().x + 24.0 < seen.width();
+    // Il laisse voir le moment fort.
+    let after = |tx: f32| if (tx - 5.0..tx + g.size().x + 4.0).contains(&x) { x + 8.0 } else { tx };
+    let (tx, stop) = if inside { (after(seen.left() + 7.0), seen.right()) } else { (bar.right() + 5.0, x_of(next.min(1e6)) - 4.0) };
+    if stop - tx > 14.0 {
+        let q = Rect::from_min_max(pos2(tx, r.top()), pos2(stop, r.bottom()));
+        let y = r.center().y - g.size().y / 2.0;
+        if inside {
+            let back = Rect::from_min_size(pos2(tx - 3.0, y), g.size() + vec2(6.0, 0.0));
+            p.rect_filled(back, 4, Color32::from_black_alpha(130));
+        }
+        p.with_clip_rect(q.intersect(p.clip_rect())).galley(pos2(tx, y), g, ink);
+    }
+
+    let free = ui.input(|i| i.modifiers.shift);
+    let base = c.on.and_then(|h| app.doc.project.moment(h));
+    // Attaché, il revient d'abord à sa vraie place.
+    let near = (7.0 / ax.px) as f64;
+    let home = |t: f64| base.filter(|b| (b - t).abs() < near);
+    let snap = |app: &App, t: f64| home(t).or_else(|| pull(app, ax, t)).filter(|_| !free).unwrap_or(t);
+    let sense = Sense::click_and_drag();
+    let origin = |ui: &Ui, resp: &Response, v: f64| -> f64 {
+        if resp.drag_started() {
+            ui.data_mut(|d| d.insert_temp(resp.id, v));
+        }
+        ui.data(|d| d.get_temp(resp.id)).unwrap_or(v)
+    };
+    let moved = |resp: &Response| (resp.total_drag_delta().unwrap_or_default().x / ax.px) as f64;
+    let key = |k: &str| ui.scope_id().with((k, id));
+    let (k_body, k_left, k_right) = (key("bruit"), key("bruit-debut"), key("bruit-bout"));
+    let body = ui.interact(seen, k_body, sense);
+    if body.clicked() || body.drag_started() || body.secondary_clicked() {
+        app.doc.sel = Some(id);
+    }
+    let mut note = None;
+    if body.dragged() {
+        let v = origin(ui, &body, hit) + moved(&body);
+        let v = snap(app, v).clamp(0.0, video);
+        app.doc.strike(id, v);
+        note = Some(match base {
+            Some(b) if (v - b).abs() < 0.005 => "Pile au bon moment".into(),
+            Some(b) => format!("{:+.2} s", v - b),
+            None => format!("{:.2} s", v - from),
+        });
+    }
+    // Un bord hors de l'écran, ou d'une barre minuscule, n'a pas de poignée.
+    if bar.width() > 34.0 {
+        let edge = |x: f32| Rect::from_center_size(pos2(x, r.center().y), vec2(9.0, ROW)).intersect(zone);
+        let (a, b) = (ui.interact(edge(bar.left()), k_left, sense), ui.interact(edge(bar.right()), k_right, sense));
+        let mut new = s.clone();
+        if a.dragged() {
+            new.trim_start(origin(ui, &a, s.start) + moved(&a), total);
+        } else if b.dragged() {
+            let v = origin(ui, &b, end) + moved(&b);
+            new.len = (v - s.start).clamp(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND)));
+        }
+        if a.dragged() || b.dragged() {
+            note = Some(format!("{:.2} s", new.len));
+        }
+        if new != *s {
+            new.trimmed();
+            app.doc.sel = Some(id);
+            *app.doc.sound_mut(id).unwrap() = new;
+        }
+        if a.drag_stopped() || b.drag_stopped() {
+            app.doc.sound_mut(id).unwrap().recut(&audio);
+        }
+        if [&a, &b].iter().any(|h| h.hovered() || h.dragged()) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if a.drag_stopped() || b.drag_stopped() {
+            app.doc.project.place_cues();
+            app.preview_sound(id);
+        }
+    }
+    if body.drag_stopped() {
+        app.preview_sound(id);
+    }
+    if let Some(n) = note {
+        let g = p.layout_no_wrap(n, FontId::new(12.0, bold()), DARK);
+        let q = Rect::from_center_size(pos2(seen.center().x, bar.center().y), g.size() + vec2(12.0, 6.0));
+        p.rect_filled(q, 5, LIME);
+        p.galley(q.min + vec2(6.0, 3.0), g, DARK);
+    }
+    body.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Bruitage {}", s.name)));
+    if !body.dragged() {
+        let what = c.on.map_or("Posé librement".into(), |h| stage::capital(&app.hook_name(h)));
+        body.clone().on_hover_text(format!("{} — {what}", s.name));
+    }
+    body.context_menu(|ui| menu(app, ui, id));
+}
+
+/// Tous les bruitages, rangés comme dans l'onglet, pour en prendre un.
+fn pick_sound(app: &mut App, ui: &mut Ui) -> Option<Drag> {
+    app.open_mine();
+    let mut out = None;
+    let mut list = |ui: &mut Ui, title: &str, items: Vec<(Drag, String)>| {
+        ui.menu_button(title, |ui| {
+            ui.set_min_width(170.0);
+            ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (d, name) in items {
+                    if ui.button(name).clicked() {
+                        out = Some(d);
+                    }
+                }
+            });
+        });
+    };
+    for (g, l) in mine::groups() {
+        list(ui, g, l.into_iter().map(|d| (d, d.label())).collect());
+    }
+    if !app.mine.list.is_empty() {
+        let own = app.mine.list.iter().map(|m| (Drag::Mine(m.id), m.name.clone())).collect();
+        list(ui, "Mes sons", own);
+    }
+    if out.is_some() {
+        ui.close();
+    }
+    out
+}
+
+/// Réglages d'un bruitage.
+fn cue_panel(app: &mut App, ui: &mut Ui, s: &mut Sound) {
+    let id = s.id;
+    let Some(c) = s.cue else { return };
+    section(ui, "Bruitage", |ui| {
+        ui.horizontal(|ui| {
+            if primary(ui, "Écouter", 30.0).on_hover_text("Joue ce moment de la vidéo, avec le son").clicked() {
+                app.preview_sound(id);
+            }
+            let b = ui.add(Button::new("Remplacer par…").min_size(vec2(ui.available_width(), 30.0)));
+            Popup::menu(&b).show(|ui| {
+                ui.set_min_width(170.0);
+                if let Some(d) = pick_sound(app, ui) {
+                    app.sound_item(d, Then::Swap(id));
+                }
+                if ui.button("Un fichier…").clicked() {
+                    app.ask_sound(Some(id));
+                    ui.close();
+                }
+            });
+        });
+        num(ui, "Volume", &mut s.volume, 0.0..=200.0, 100.0, " %");
+        s.volume = s.volume.clamp(0.0, 4.0);
+        switch(ui, "Couper le son", &mut s.muted);
+    });
+    let mut on = c.on;
+    section(ui, "Moment", |ui| {
+        match c.on {
+            Some(h) => {
+                ui.add(Label::new(stage::capital(&app.hook_name(h))).wrap());
+                if let Hook::Enter(l) | Hook::Exit(l) = h {
+                    let mut late = matches!(h, Hook::Exit(_));
+                    if segmented(ui, &mut late, &[(false, "Arrivée"), (true, "Départ")]) {
+                        on = Some(if late { Hook::Exit(l) } else { Hook::Enter(l) });
+                    }
+                }
+                let mut nudge = c.nudge;
+                let far = nudge.abs().max(1.0).min(cue::NUDGE);
+                if slide64(ui, "Décalage", &mut nudge, -far, far)
+                    && let Some(c) = &mut s.cue
+                {
+                    c.nudge = nudge;
+                }
+                if app.doc.project.unheard(s) {
+                    let why = match h {
+                        Hook::Scene(_) => "Aucune scène ne suit : ce bruitage se tait.",
+                        _ => "Ce calque ne se voit pas : son bruitage se tait.",
+                    };
+                    ui.label(weak(why));
+                }
+                if ui.add(Button::new("Détacher").min_size(vec2(ui.available_width(), 28.0)))
+                    .on_hover_text("Le bruitage reste où il est, et ne suit plus rien").clicked()
+                {
+                    on = None;
+                }
+            }
+            None => {
+                let mut t = s.struck().unwrap_or(s.start);
+                if slide64(ui, "Frappe à", &mut t, 0.0, app.doc.project.duration()) {
+                    s.strike(t);
+                }
+                let b = ui.add(Button::new("Attacher à…").min_size(vec2(ui.available_width(), 28.0)));
+                Popup::menu(&b.on_hover_text("Il suivra ce titre, cette photo ou ce passage")).show(|ui| {
+                    ui.set_min_width(200.0);
+                    let scene = app.doc.scene();
+                    let next = app.doc.scene + 1 < app.doc.project.scenes.len();
+                    let hooks = scene.layers.iter().rev().map(|l| Hook::Enter(l.id)).chain(next.then_some(Hook::Scene(scene.id)));
+                    let hooks: Vec<Hook> = hooks.collect();
+                    ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for h in hooks {
+                            if ui.button(stage::capital(&app.hook_name(h))).clicked() {
+                                on = Some(h);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
         }
     });
+    if on != c.on {
+        // Les autres réglages d'abord : ils sont relus juste après.
+        if let Some(d) = app.doc.sound_mut(id) {
+            *d = s.clone();
+        }
+        app.doc.hook(id, on);
+        *s = app.doc.sound_mut(id).unwrap().clone();
+        if on.is_some() {
+            app.preview_sound(id);
+        }
+    }
 }
 
 fn row(app: &mut App, ui: &mut Ui, id: u64, track: Rect, ax: Axis, first: bool) {
@@ -110,8 +438,17 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
     app.doc.sel = Some(id);
     let t = app.scene_time();
     let beat = app.doc.sound().is_some_and(|s| app.doc.project.beat_of(s).is_some());
-    if ui.add_enabled(beat, Button::new("Caler la vidéo sur le rythme")).clicked() {
+    let cue = app.doc.sound().and_then(|s| s.cue);
+    if cue.is_none() && ui.add_enabled(beat, Button::new("Caler la vidéo sur le rythme")).clicked() {
         app.sync(id);
+        ui.close();
+    }
+    if cue.is_some() && ui.button("Écouter").clicked() {
+        app.preview_sound(id);
+        ui.close();
+    }
+    if cue.is_some_and(|c| c.on.is_some()) && ui.button("Détacher").clicked() {
+        app.doc.hook(id, None);
         ui.close();
     }
     if ui.button("Couper à la tête de lecture (S)").clicked() {
@@ -328,6 +665,15 @@ fn tap(app: &mut App, id: u64) {
     }
 }
 
+fn fades(ui: &mut Ui, s: &mut Sound) {
+    section(ui, "Fondus", |ui| {
+        let far = if s.cue.is_some() { 2.0 } else { 10.0 };
+        num(ui, "Entrée", &mut s.fade_in, 0.0..=far, 1.0, " s");
+        num(ui, "Sortie", &mut s.fade_out, 0.0..=far, 1.0, " s");
+        (s.fade_in, s.fade_out) = (s.fade_in.clamp(0.0, 60.0), s.fade_out.clamp(0.0, 60.0));
+    });
+}
+
 /// Réglages du son choisi.
 pub fn panel(app: &mut App, ui: &mut Ui) {
     let Some(mut s) = app.doc.sound().cloned() else { return };
@@ -348,6 +694,21 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             ui.add(e).on_hover_text("Nom du son");
         });
     });
+    if s.cue.is_some() {
+        cue_panel(app, ui, &mut s);
+        fades(ui, &mut s);
+        let id = s.id;
+        if app.doc.sound().is_some_and(|now| *now != s) {
+            *app.doc.sound_mut(id).unwrap() = s;
+            app.doc.project.place_cues();
+        }
+        if delete {
+            app.doc.delete();
+        } else if copy {
+            app.doc.duplicate();
+        }
+        return;
+    }
     section(ui, "Son", |ui| {
         let b = Button::new("Remplacer le son…").min_size(vec2(ui.available_width(), 30.0));
         replace = ui.add(b).on_hover_text("Le nouveau son garde la place et les réglages").clicked();
@@ -408,11 +769,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             ui.label(weak("« Sauter » passe le début du fichier, une intro trop longue par exemple."));
         }
     });
-    section(ui, "Fondus", |ui| {
-        num(ui, "Entrée", &mut s.fade_in, 0.0..=10.0, 1.0, " s");
-        num(ui, "Sortie", &mut s.fade_out, 0.0..=10.0, 1.0, " s");
-        (s.fade_in, s.fade_out) = (s.fade_in.clamp(0.0, 60.0), s.fade_out.clamp(0.0, 60.0));
-    });
+    fades(ui, &mut s);
     let id = s.id;
     if s != before && let Some(d) = app.doc.sound_mut(id) {
         *d = s;

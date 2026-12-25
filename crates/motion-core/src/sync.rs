@@ -1,9 +1,11 @@
 //! Calage de la vidéo sur les temps d'une musique.
 
 use crate::audio::Sound;
+use crate::cue::{Hook, arrives};
 use crate::model::{Layer, MIN_SCENE, Project, Scene, TransitionKind};
 use crate::presets::LoopPreset;
 use crate::rhythm::Beat;
+use std::collections::HashMap;
 
 /// Deux instants plus proches que cela sont le même.
 const SAME: f64 = 1e-3;
@@ -65,14 +67,35 @@ impl Project {
         if grid.at.first().is_none_or(|t| *t > self.duration()) {
             return Err("Cette musique ne s'entend pas dans la vidéo.".into());
         }
+        // Avec un bruitage, c'est son moment fort qui va sur le temps : son retard sur l'arrivée du calque,
+        // ou son avance sur la fin de la scène.
+        let (mut late, mut early) = (HashMap::new(), HashMap::new());
+        for s in self.sounds.iter().filter(|s| !s.muted) {
+            let Some(c) = s.cue else { continue };
+            match c.on {
+                Some(Hook::Enter(id)) => {
+                    if let Some(l) = self.scenes.iter().find_map(|s| s.layer(id)) {
+                        late.entry(id).or_insert(arrives(l) - arrival(l) + c.nudge);
+                    }
+                }
+                Some(Hook::Scene(id)) => {
+                    let end = self.scenes.iter().position(|s| s.id == id).map(|i| self.scene_start(i) + self.scenes[i].duration);
+                    if let (Some(end), Some(t)) = (end, self.moment(Hook::Scene(id))) {
+                        early.entry(id).or_insert(end - t - c.nudge);
+                    }
+                }
+                _ => {}
+            }
+        }
         let (mut start, mut moved) = (0.0, false);
         let n = self.scenes.len();
         for (i, scene) in self.scenes.iter_mut().enumerate() {
             let before = scene.clone();
-            let need = grid.place(scene, start, i + 1 < n);
+            let need = grid.place(scene, start, i + 1 < n, &late);
             let least = need.max(MIN_SCENE);
-            let end = grid.near(start + scene.duration, |t| t >= start + least - SAME);
-            let d = end.map_or(scene.duration.max(need), |t| t - start);
+            let gap = early.get(&scene.id).copied().filter(|_| i + 1 < n).unwrap_or(0.0);
+            let end = grid.near(start + scene.duration - gap, |t| t + gap >= start + least - SAME);
+            let d = end.map_or(scene.duration.max(need), |t| t + gap - start);
             if (d - scene.duration).abs() > SAME {
                 scene.set_duration(d);
             }
@@ -111,20 +134,24 @@ impl Grid {
     }
 
     /// Cale les calques d'une scène qui commence à `from`. Renvoie la durée qu'il leur faut.
-    fn place(&self, s: &mut Scene, from: f64, followed: bool) -> f64 {
+    /// `late` : ce qui sépare l'arrivée d'un calque du moment fort de son bruitage.
+    fn place(&self, s: &mut Scene, from: f64, followed: bool, late: &HashMap<u64, f64>) -> f64 {
+        let late = |l: &Layer| late.get(&l.id).copied().unwrap_or(0.0);
+        let mark = |l: &Layer| arrival(l) + late(l);
         let old: Vec<f64> = s.layers.iter().map(settled).collect();
         let tail = if followed && s.transition.kind != TransitionKind::Cut { s.transition.dur as f64 } else { 0.0 };
         let mut order: Vec<usize> = (0..s.layers.len()).filter(|i| !s.layers[*i].locked).collect();
-        order.sort_by(|a, b| arrival(&s.layers[*a]).total_cmp(&arrival(&s.layers[*b])));
+        order.sort_by(|a, b| mark(&s.layers[*a]).total_cmp(&mark(&s.layers[*b])));
         let halves: Vec<f64> = self.at.windows(2).map(|w| (w[0] + w[1]) / 2.0).chain(self.at.iter().copied()).collect();
         // `was`, `now` : dernière arrivée, avant et après calage.
         let (mut was, mut now, mut shift) = (0.0, 0.0, 0.0);
         for i in order {
             let l = &mut s.layers[i];
-            let t = arrival(l);
+            let (t, late) = (mark(l), late(l));
             // Une cascade rapide suit son premier calque : son enchaînement est un effet voulu.
             if t - was >= self.period / 4.0 {
-                let fits = |b: f64| b >= from + now + self.period / 8.0;
+                // Son animation ne peut pas commencer avant la scène.
+                let fits = |b: f64| b >= from + (now + self.period / 8.0).max(late - SAME);
                 let set = halves.iter().any(|h| (h - from - t).abs() < SAME) && fits(from + t);
                 // Le temps le plus proche ; le demi-temps si un autre calque occupe déjà ce temps.
                 let to = self.near(from + t, |_| true).filter(|b| fits(*b));
