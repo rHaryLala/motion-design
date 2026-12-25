@@ -32,6 +32,19 @@ Une copie légère se prépare pour l'aperçu ; l'export utilise toujours ta vid
 Garde le fichier d'origine : le projet retient où il est, sans le copier.
 Si tu le déplaces, le logiciel te demande de le retrouver.
 
+SUPPRIMER LE FOND
+Glisse l'effet « Supprimer le fond » sur une photo ou une vidéo, ou choisis « Supprimer » à droite, dans « Fond ».
+Sur une photo : personnes, animaux et objets, en quelques secondes.
+Sur une vidéo : seulement les personnes. Compte une à deux minutes pour 10 secondes de vidéo ;
+tu peux continuer à travailler, et l'export attend tout seul que ce soit fini.
+« Bord » resserre ou élargit la découpe.
+« Retoucher au pinceau » (photos) : peins ce qu'il faut garder ou effacer. Clic droit : l'inverse. Molette : zoomer.
+« Couleur unie » enlève un fond vert, bleu ou blanc, quel que soit le sujet, même en vidéo.
+« Choisir la couleur dans l'image » sert à cliquer sur le fond ; « Tolérance » en enlève plus ou moins.
+Ta photo ou ta vidéo d'origine n'est jamais modifiée : « Garder » remet le fond.
+Pour un bon résultat : un sujet net, bien éclairé, qui se distingue du fond. Les cheveux très fins peuvent manquer.
+Prévois environ 1,5 Go de mémoire libre pendant le détourage d'une photo.
+
 LE SON
 Formats lus : MP3, WAV, M4A, OGG, FLAC, AIFF, jusqu'à 20 minutes par fichier.
 La musique joue sur toute la vidéo et s'éteint en douceur à la fin.
