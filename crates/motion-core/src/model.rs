@@ -3,6 +3,7 @@
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::presets::{LoopMotion, Motion};
+use crate::ramp::{Pace, Ramp};
 use crate::video::{Shot, Video};
 use base64::Engine;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -11,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// 2 : ajout des sons.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -372,7 +373,8 @@ pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.1..=10.0;
 pub struct Take {
     /// Début du passage dans le fichier.
     pub from: f64,
-    /// Avance dans le passage au début du calque. Sert à une boucle dont on a coupé le début.
+    /// Avance dans le passage au début du calque : durée à l'écran, multipliée par `speed`.
+    /// Sert à une boucle dont on a coupé le début.
     #[serde(default)]
     pub skip: f64,
     #[serde(default)]
@@ -380,6 +382,9 @@ pub struct Take {
     /// Secondes du fichier montrées à chaque seconde.
     #[serde(default = "one")]
     pub speed: f64,
+    /// Variation de la vitesse pendant la lecture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<Ramp>,
     pub volume: f32,
     #[serde(default)]
     pub muted: bool,
@@ -394,26 +399,66 @@ fn one() -> f64 {
 
 impl Default for Take {
     fn default() -> Take {
-        Take { from: 0.0, skip: 0.0, looped: false, speed: 1.0, volume: 1.0, muted: false, smooth: true }
+        Take { from: 0.0, skip: 0.0, looped: false, speed: 1.0, ramp: None, volume: 1.0, muted: false, smooth: true }
     }
 }
 
 impl Take {
+    pub fn pace(&self) -> Pace {
+        Pace { speed: self.speed, ramp: self.ramp }
+    }
+
     /// Instant du fichier montré `x` secondes après le début du calque. Passé la fin,
     /// la vidéo reprend au début du passage, ou reste sur sa dernière image.
     pub fn source(&self, x: f64, total: f64) -> f64 {
-        let (x, span) = (self.skip + x * self.speed, total - self.from);
-        if self.looped && span > 0.05 { self.from + x.rem_euclid(span) } else { (self.from + x).min(total) }
+        let span = total - self.from;
+        let looped = self.looped && span > 0.05;
+        if self.ramp.is_none() {
+            let x = self.skip + x * self.speed;
+            return if looped { self.from + x.rem_euclid(span) } else { (self.from + x).min(total) };
+        }
+        let c = self.pace().course();
+        let (start, x) = (c.screen(self.from), self.skip / self.speed + x);
+        if looped {
+            c.file(start + x.rem_euclid(c.screen(total) - start)).clamp(self.from, total)
+        } else {
+            c.file(start + x).min(total)
+        }
     }
 
     /// Image à montrer `x` secondes après le début du calque.
     pub fn shot(&self, x: f64, total: f64) -> Shot {
-        Shot { t: self.source(x, total), soft: (self.smooth && self.speed < 1.0).then_some(self.speed) }
+        let t = self.source(x, total);
+        let speed = if self.ramp.is_none() { self.speed } else { self.pace().course().speed(t) };
+        Shot { t, soft: (self.smooth && speed < 1.0).then_some(speed) }
+    }
+
+    /// Durée à l'écran entre deux instants du fichier.
+    pub fn between(&self, a: f64, b: f64) -> f64 {
+        if self.ramp.is_none() {
+            return (b - a) / self.speed;
+        }
+        let c = self.pace().course();
+        c.screen(b) - c.screen(a)
     }
 
     /// Durée à l'écran de ce qui reste à montrer, sans boucle ni image fixe.
     pub fn left(&self, total: f64) -> f64 {
-        (total - self.from - self.skip).max(0.0) / self.speed
+        self.between(self.source(0.0, total), total).max(0.0)
+    }
+
+    /// Passage du fichier montré par un calque qui dure `len`.
+    pub fn passage(&self, len: f64, total: f64) -> (f64, f64) {
+        let end = if self.looped { total } else { self.source(len, total) };
+        (if self.looped { self.from } else { self.source(0.0, total) }, end)
+    }
+
+    /// Montre un autre passage. Le mouvement le suit.
+    pub fn move_to(&mut self, from: f64) {
+        if let Some(r) = &mut self.ramp {
+            r.at += from - self.from;
+        }
+        (self.from, self.skip) = (from, 0.0);
     }
 
     /// Change la fin de vidéo sans changer l'image du début.
@@ -424,14 +469,18 @@ impl Take {
 
     /// Avance de `dt` secondes à l'écran.
     fn advance(&mut self, dt: f64) {
-        let dt = dt * self.speed;
-        if self.looped { self.skip += dt } else { self.from = (self.from + dt).max(0.0) }
+        if self.looped {
+            self.skip += dt * self.speed;
+        } else {
+            (self.from, self.skip) = (self.source(dt, f64::MAX).max(0.0), 0.0);
+        }
     }
 
     fn sanitize(&mut self) {
         let ok = |v: f64| if v.is_finite() { v.clamp(-36_000.0, 36_000.0) } else { 0.0 };
         (self.from, self.skip) = (ok(self.from).max(0.0), ok(self.skip));
         self.speed = if self.speed.is_nan() { 1.0 } else { self.speed.clamp(*SPEEDS.start(), *SPEEDS.end()) };
+        self.ramp.iter_mut().for_each(Ramp::sanitize);
         self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 4.0) } else { 1.0 };
     }
 }
@@ -862,7 +911,7 @@ impl Layer {
     /// Rogne le début en laissant les images clés, et la vidéo, à la même place dans la scène.
     /// On ne remonte pas avant le début du fichier vidéo.
     pub fn trim_start(&mut self, start: f64) {
-        let first = self.take().filter(|t| !t.looped).map_or(0.0, |t| self.start - t.from / t.speed);
+        let first = self.take().filter(|t| !t.looped).map_or(0.0, |t| self.start - t.between(0.0, t.from));
         let start = start.max(first.min(self.start));
         let dt = self.start - start;
         if let Some(t) = self.take_mut() {
@@ -1202,25 +1251,42 @@ impl Scene {
         }
     }
 
-    /// Change la vitesse d'une vidéo longue de `total`. Le passage montré ne change pas : le calque s'allonge
-    /// ou se raccourcit, et les morceaux de la même vidéo collés derrière lui le restent.
+    /// Change la vitesse d'une vidéo longue de `total`.
     pub fn set_speed(&mut self, id: u64, speed: f64, total: f64) {
+        self.retime(id, total, |t| t.speed = speed.clamp(*SPEEDS.start(), *SPEEDS.end()));
+    }
+
+    /// Fait varier la vitesse d'une vidéo longue de `total`, ou la rend constante.
+    pub fn set_ramp(&mut self, id: u64, ramp: Option<Ramp>, total: f64) {
+        self.retime(id, total, |t| t.ramp = ramp);
+    }
+
+    /// Change l'allure d'une vidéo. Le passage montré reste le même : le calque s'allonge ou se raccourcit,
+    /// et les morceaux de la même vidéo collés derrière lui le restent.
+    fn retime(&mut self, id: u64, total: f64, change: impl FnOnce(&mut Take)) {
         let after = self.pieces(id);
         let Some(l) = self.layer_mut(id) else { return };
         let (start, len, end) = (l.start, l.len(), l.end);
         let Some(t) = l.take_mut() else { return };
-        let mut speed = speed.clamp(*SPEEDS.start(), *SPEEDS.end());
-        if !t.looped {
-            let shown = len.min(t.left(total));
-            let (passage, still) = (shown * t.speed, len - shown);
-            if still < MIN_BAR {
-                // Une barre plus courte ne se saisirait plus, et couper changerait le passage.
-                speed = speed.min((passage / (MIN_BAR - still)).max(t.speed));
-            }
-            l.end = start + passage / speed + still;
+        let (from, to) = (t.source(0.0, total), t.source(len, total));
+        let still = (len - t.left(total)).max(0.0);
+        change(t);
+        if t.looped {
+            t.skip = t.between(t.from, from) * t.speed;
+            return;
         }
+        // Une barre plus courte ne se saisirait plus, et couper changerait le passage. Les vitesses d'un
+        // mouvement sont plafonnées : il faut parfois s'y reprendre.
+        let least = MIN_BAR.min(len) - still;
+        for _ in 0..60 {
+            let shown = t.between(from, to);
+            if shown <= 0.0 || shown >= least - 1e-6 {
+                break;
+            }
+            t.speed = (t.speed * shown / least).max(*SPEEDS.start());
+        }
+        l.end = start + l.take().unwrap().between(from, to) + still;
         let dt = l.end - end;
-        l.take_mut().unwrap().speed = speed;
         for l in self.layers.iter_mut().filter(|l| after[1..].contains(&l.id)) {
             (l.start, l.end) = (l.start + dt, l.end + dt);
         }

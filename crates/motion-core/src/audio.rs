@@ -3,6 +3,7 @@
 
 use crate::model::{ImageProps, Kind, Project};
 use crate::pace::Paced;
+use crate::ramp::Pace;
 use crate::rhythm::{Beat, Rhythm};
 use crate::video::Video;
 use serde::{Deserialize, Serialize};
@@ -410,7 +411,7 @@ impl Mix {
     fn with(
         p: &Project,
         sound: impl Fn(&Video) -> Option<Arc<Audio>>,
-        paced: impl Fn(&Video, f64) -> Option<Arc<Paced>>,
+        paced: impl Fn(&Video, Pace) -> Option<Arc<Paced>>,
     ) -> Mix {
         let at = |t: f64| (t * RATE as f64).round() as u64;
         let total = at(p.duration());
@@ -437,19 +438,21 @@ impl Mix {
                 let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { continue };
                 let video = p.videos.get(asset).filter(|_| !t.muted && t.volume > 0.0);
                 let Some((video, audio)) = video.and_then(|v| Some((v, sound(v)?))) else { continue };
-                let paced = if t.speed == 1.0 { None } else { paced(video, t.speed) };
-                if t.speed != 1.0 && paced.is_none() {
+                let pace = t.pace();
+                let paced = if pace.is_plain() { None } else { paced(video, pace) };
+                if !pace.is_plain() && paced.is_none() {
                     continue;
                 }
                 let span = video.duration - t.from;
                 let looped = t.looped && span > 0.05;
+                let skip = t.skip / t.speed;
                 voices.push(Voice {
                     audio,
                     paced,
                     start: at(from + l.start.max(0.0)),
                     end: at(from + l.end.min(s.duration)),
-                    base: at(t.from / t.speed),
-                    offset: at(if looped { t.skip.rem_euclid(span) } else { t.skip.max(0.0) } / t.speed),
+                    base: at(t.between(0.0, t.from)),
+                    offset: at(if looped { skip.rem_euclid(t.between(t.from, video.duration)) } else { skip.max(0.0) }),
                     volume: t.volume,
                     fade_in: SEAM * RATE as f32,
                     fade_out: SEAM * RATE as f32,

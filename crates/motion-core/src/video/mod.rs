@@ -13,6 +13,7 @@ pub use light::{Want, wanted};
 use crate::audio::Audio;
 use crate::model::Asset;
 use crate::pace::Paced;
+use crate::ramp::Pace;
 use decode::{Planes, Reader};
 use index::{Index, SoundOnly, Tint};
 use light::{Handle, Light};
@@ -309,33 +310,33 @@ impl Video {
     }
 
     /// Son de la vidéo à une autre vitesse, s'il est prêt.
-    pub fn paced_ready(&self, speed: f64) -> Option<Arc<Paced>> {
+    pub fn paced_ready(&self, pace: Pace) -> Option<Arc<Paced>> {
         let paces = lock(&self.file.as_ref()?.paces);
-        paces.iter().find(|p| p.speed() == speed).cloned()
+        paces.iter().find(|p| p.pace() == pace).cloned()
     }
 
     /// Son de la vidéo à une autre vitesse, préparé maintenant s'il ne l'est pas encore.
-    pub fn paced(&self, speed: f64) -> Option<Arc<Paced>> {
-        if let Some(p) = self.paced_ready(speed) {
+    pub fn paced(&self, pace: Pace) -> Option<Arc<Paced>> {
+        if let Some(p) = self.paced_ready(pace) {
             return Some(p);
         }
-        let p = Arc::new(Paced::new(self.sound()?.clone(), speed));
+        let p = Arc::new(Paced::new(self.sound()?.clone(), pace));
         lock(&self.file.as_ref()?.paces).push(p.clone());
         Some(p)
     }
 
-    /// Prépare en tâche de fond le son aux vitesses `speeds`, et oublie les autres.
+    /// Prépare en tâche de fond le son aux allures `paces`, et oublie les autres.
     /// Une seule préparation à la fois : la suivante part au prochain appel.
-    pub fn tune(self: &Arc<Self>, speeds: &[f64]) {
+    pub fn tune(self: &Arc<Self>, paces: &[Pace]) {
         let Some(f) = self.file.as_ref().filter(|_| self.sound_ready().is_some()) else { return };
-        lock(&f.paces).retain(|p| speeds.contains(&p.speed()));
-        let next = speeds.iter().find(|s| **s != 1.0 && self.paced_ready(**s).is_none());
-        if let Some(speed) = next.copied()
+        lock(&f.paces).retain(|p| paces.contains(&p.pace()));
+        let next = paces.iter().find(|p| !p.is_plain() && self.paced_ready(**p).is_none());
+        if let Some(pace) = next.copied()
             && !f.pacing.swap(true, Relaxed)
         {
             let me = self.clone();
             std::thread::spawn(move || {
-                _ = guarded(|| Ok(me.paced(speed)));
+                _ = guarded(|| Ok(me.paced(pace)));
                 me.file.iter().for_each(|f| f.pacing.store(false, Relaxed));
             });
         }

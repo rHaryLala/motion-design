@@ -5,7 +5,7 @@ use motion_core::audio::Mix;
 use motion_core::export::{self, Settings};
 use motion_core::render::{Options, render};
 use motion_core::{
-    Asset, Color, Fill, ImageProps, Kind, Layer, Project, Scene, Shot, Take, Transition, TransitionKind, Video, vec2,
+    Asset, Color, Fill, ImageProps, Kind, Layer, Project, Ramp, RampKind, Scene, Shot, Take, Transition, TransitionKind, Video, vec2,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -429,6 +429,85 @@ fn a_clip_keeps_its_passage_at_any_speed() {
 }
 
 #[test]
+fn a_changing_speed_survives_trimming_splitting_and_looping() {
+    let raw = Take { smooth: false, ..Take::default() };
+    for (kind, name) in RampKind::ALL {
+        let mut p = project(&file("images-b.mp4"), 12.0);
+        p.scenes[0].layers.push(clip(2, 50, 1.0, 2.5, Take { from: 0.25, ..raw }));
+        let ramp = Ramp::new(kind, 0.25, 1.75, None);
+        p.scenes[0].set_ramp(2, Some(ramp), 2.0);
+        let l = &p.scenes[0].layers[0];
+        let (end, t) = (l.end, *l.take().unwrap());
+        // Le passage n'a pas changé, seulement le temps qu'il prend.
+        let (a, b) = t.passage(end - 1.0, 2.0);
+        assert!((a - 0.25).abs() < 1e-9 && (b - 1.75).abs() < 1e-9 && end > 2.6, "{name} : {a} à {b}, fin {end}");
+        let n = ((end - 1.0) * 24.0) as usize;
+        let at = |i: usize| 1.0 + (i as f64 + 0.3) / 24.0;
+        let all: Vec<u32> = (0..n).map(|i| seen(&p, at(i))).collect();
+        assert!(all.is_sorted() && (7..=9).contains(&all[0]) && (47..=52).contains(&all[n - 1]), "{name} : {all:?}");
+        // Le ralenti montre la même image plusieurs fois, le reste en saute.
+        let most = (0..60).map(|k| all.iter().filter(|x| **x == k).count()).max().unwrap();
+        assert!(most >= 3 && all.windows(2).any(|w| w[1] - w[0] >= 2), "{name} : {all:?}");
+        let same = |p: &Project, from: usize| {
+            (from..n).for_each(|i| assert_eq!(seen(p, at(i)), all[i], "{name}, image {i}"));
+        };
+        // Tirer le début, le remettre, couper : chaque image reste à sa place.
+        let l = &mut p.scenes[0].layers[0];
+        l.trim_start(1.5);
+        same(&p, 12);
+        p.scenes[0].layers[0].trim_start(-9.0);
+        assert!(p.scenes[0].layers[0].take().unwrap().from.abs() < 1e-9, "{name}");
+        same(&p, 0);
+        p.scenes[0].layers[0].trim_start(1.0);
+        let b = p.scenes[0].layers[0].split(1.8, 3).unwrap();
+        p.scenes[0].layers.push(b);
+        same(&p, 0);
+        // Sans mouvement, chaque morceau retrouve sa durée et reste collé au suivant.
+        p.scenes[0].set_ramp(3, None, 2.0);
+        p.scenes[0].set_ramp(2, None, 2.0);
+        let ls = &p.scenes[0].layers;
+        assert!((ls[1].end - 2.5).abs() < 1e-9 && (ls[0].end - ls[1].start).abs() < 1e-9, "{name}");
+
+        // En boucle : chaque tour est pareil, même coupé.
+        let mut p = project(&file("images-b.mp4"), 12.0);
+        p.scenes[0].layers.push(clip(2, 50, 0.0, 12.0, Take { from: 0.5, looped: true, ..raw }));
+        p.scenes[0].set_ramp(2, Some(Ramp::new(kind, 0.5, 2.0, None)), 2.0);
+        assert_eq!(p.scenes[0].layers[0].end, 12.0);
+        let turn = p.scenes[0].layers[0].take().unwrap().left(2.0);
+        let all: Vec<u32> = (0..150).map(|i| seen(&p, i as f64 * 0.079)).collect();
+        for i in 0..20 {
+            let t = i as f64 * 0.079 + 0.003;
+            assert!(seen(&p, t).abs_diff(seen(&p, t + turn)) <= 1, "{name} : tour de {turn} s");
+        }
+        let b = p.scenes[0].layers[0].split(turn * 1.4, 3).unwrap();
+        p.scenes[0].layers.push(b);
+        (0..150).for_each(|i| assert_eq!(seen(&p, i as f64 * 0.079), all[i], "{name}, boucle, image {i}"));
+        // Changer de mouvement ne change pas l'image du début du morceau.
+        let first = p.scenes[0].layers[1].take().unwrap().source(0.0, 2.0);
+        p.scenes[0].set_ramp(3, None, 2.0);
+        assert!((p.scenes[0].layers[1].take().unwrap().source(0.0, 2.0) - first).abs() < 1e-6, "{name}");
+    }
+
+    // Un passage très court ou une action tout au bord : la barre reste utilisable et ne recule pas.
+    let mut p = project(&file("images-b.mp4"), 12.0);
+    for (from, to, at) in [(0.0, 0.12, 0.0), (0.0, 2.0, 0.0), (0.0, 2.0, 2.0), (1.9, 2.0, 1.95)] {
+        for (kind, name) in RampKind::ALL {
+            p.scenes[0].layers = vec![clip(2, 50, 1.0, 1.0 + to - from, Take { from, ..raw })];
+            p.scenes[0].set_ramp(2, Some(Ramp { at, force: 1.0, ..Ramp::new(kind, from, to, None) }), 2.0);
+            p.scenes[0].set_speed(2, 10.0, 2.0);
+            let l = &p.scenes[0].layers[0];
+            let (a, b) = l.take().unwrap().passage(l.len(), 2.0);
+            assert!(l.len() > 0.0999 && (a - from).abs() < 1e-6 && (b - to).abs() < 1e-6, "{name} {from}..{to}: {a}..{b} en {}", l.len());
+        }
+    }
+    // Choisir un autre passage emmène le mouvement.
+    let mut t = Take { from: 0.5, ramp: Some(Ramp::new(RampKind::Action, 0.5, 1.5, None)), ..raw };
+    let before = (t.between(0.5, 1.5), t.source(0.4, 9.0) - 0.5);
+    t.move_to(3.0);
+    assert!((t.between(3.0, 4.0) - before.0).abs() < 1e-9 && (t.source(0.4, 9.0) - 3.0 - before.1).abs() < 1e-9);
+}
+
+#[test]
 fn the_still_end_and_the_scene_follow_the_speed() {
     let raw = Take { smooth: false, ..Take::default() };
     let mut p = project(&file("images-b.mp4"), 3.0);
@@ -494,7 +573,7 @@ fn the_project_remembers_where_the_video_is() {
 #[test]
 fn projects_of_the_previous_version_still_open() {
     let p = Project::blank(motion_core::Aspect::Tall);
-    let s = p.to_json().unwrap().replace("\"version\":4", "\"version\":2").replace("\"videos\":{},", "");
+    let s = p.to_json().unwrap().replace("\"version\":5", "\"version\":2").replace("\"videos\":{},", "");
     assert!(s.contains("\"version\":2") && !s.contains("videos"));
     assert_eq!(Project::from_json(&s).unwrap(), p);
 
@@ -502,7 +581,7 @@ fn projects_of_the_previous_version_still_open() {
     let mut p = project(&file("images-b.mp4"), 2.0);
     p.scenes[0].layers.push(clip(2, 50, 0.0, 2.0, Take::default()));
     let s = p.to_json().unwrap();
-    let old = s.replace("\"version\":4", "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
+    let old = s.replace("\"version\":5", "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
     assert!(old.len() < s.len() - 20 && !old.contains("speed\":1.0") && !old.contains("smooth"), "{s}");
     assert_eq!(Project::from_json(&old).unwrap(), p);
     for (v, want) in [("0.0", 0.1), ("-3.0", 0.1), ("1e300", 10.0)] {
@@ -565,6 +644,42 @@ fn a_slow_or_fast_export_reads_the_video_once() {
     let a = film.sound().unwrap();
     let start = (0..200).map(|i| i as f64 * 0.005).find(|t| a.peak(*t, *t) > 0.3).unwrap();
     assert!((start - 0.5).abs() < 0.035, "{start}");
+}
+
+#[test]
+fn an_export_at_a_changing_speed_shows_the_right_pictures() {
+    let v = open("images-b.mp4");
+    std::thread::scope(|s| {
+        for (k, (kind, name)) in RampKind::ALL.into_iter().enumerate() {
+            let v = &v;
+            s.spawn(move || {
+                let t = Take { ramp: Some(Ramp { force: 0.8, ..Ramp::new(kind, 0.0, 2.0, None) }), ..Take::default() };
+                let long = (t.left(2.0) * 30.0).floor() / 30.0;
+                let mut p = project(&file("images-b.mp4"), long);
+                p.scenes[0].layers.push(clip(2, 50, 0.0, long, Take { smooth: false, ..t }));
+                let (_, all) = exported(&p, &format!("export-varie-{k}"));
+                let want: Vec<u32> = (0..all.len()).map(|i| shown(v, t.source(i as f64 / 30.0, 2.0))).collect();
+                assert_eq!(all, want, "{name}");
+                assert_eq!(p.videos[&50].jumps(), 1, "{name}");
+                // Adouci : fondu dans les passages lents, une seule image dans les rapides.
+                p.scenes[0].layers[0] = clip(2, 50, 0.0, long, t);
+                let (film, _) = exported(&p, &format!("export-varie-doux-{k}"));
+                let (mut melted, mut whole) = (0, 0);
+                for i in 0..all.len() {
+                    let at = t.source(i as f64 / 30.0, 2.0);
+                    let speed = t.pace().course().speed(at);
+                    let n = odd(&film.picture(i as f64 / 30.0, 1.0).unwrap());
+                    if speed >= 1.0 {
+                        assert!((n - (want[i] % 2) as f32).abs() < 0.1, "{name}, image {i} à {speed}× : {n}");
+                        whole += 1;
+                    } else if (0.15..0.85).contains(&n) {
+                        melted += 1;
+                    }
+                }
+                assert!(melted > 10 && whole > 5, "{name} : {melted} fondues, {whole} entières");
+            });
+        }
+    });
 }
 
 #[test]
@@ -660,18 +775,42 @@ fn the_sound_follows_the_speed() {
     p.scenes[0].layers.push(b);
     near(hits(&p), &want);
 
+    // Quand la vitesse varie, il s'entend au moment où son image passe, en boucle et coupé aussi.
+    for (kind, name) in RampKind::ALL {
+        let t = Take { speed: 0.8, ramp: Some(Ramp::new(kind, 0.25, 2.0, None)), ..take };
+        let first = 0.5 + t.between(0.25, 1.0);
+        let mut q = p.clone();
+        q.scenes[0].layers = vec![clip(2, 50, 0.5, 8.0, t)];
+        // Un son étiré l'est aussi en son début : au plus fort du ralenti, on compte en temps de vidéo.
+        let most = 0.045f64.max(0.02 / t.pace().course().speed(1.0));
+        let near = |a: Vec<f64>, b: &[f64]| {
+            let ok = a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < most);
+            assert!(ok, "{name} : {a:?} au lieu de {b:?}");
+        };
+        near(hits(&q), &[first]);
+        assert!((t.source(first - 0.5, 2.0) - 1.0).abs() < 1e-6, "{name}");
+        let turn = t.left(2.0);
+        let want: Vec<f64> = (0..9).map(|k| first + k as f64 * turn).filter(|x| *x < 7.7).collect();
+        q.scenes[0].layers = vec![clip(2, 50, 0.5, 7.75, Take { looped: true, ..t })];
+        near(hits(&q), &want);
+        let cut = first + turn * 0.4;
+        let b = q.scenes[0].layers[0].split(cut, 3).unwrap();
+        q.scenes[0].layers.push(b);
+        near(hits(&q), &want);
+    }
+
     // La lecture attend que le son soit prêt, puis garde le même : il ne repart pas à chaque image.
     let v = p.videos[&50].clone();
     v.tune(&[]);
     assert!(Mix::ready(&p).is_silent());
-    v.tune(&[2.0, 1.0]);
+    v.tune(&[2.0.into(), 1.0.into()]);
     let end = Instant::now() + Duration::from_secs(5);
-    while v.paced_ready(2.0).is_none() {
+    while v.paced_ready(2.0.into()).is_none() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(5));
     }
     let mix = Mix::ready(&p);
     assert!(mix == Mix::new(&p) && !mix.is_silent());
-    v.tune(&[2.0]);
+    v.tune(&[2.0.into()]);
     assert!(mix == Mix::ready(&p));
 }
