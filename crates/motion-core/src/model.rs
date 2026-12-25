@@ -248,6 +248,9 @@ pub struct TextProps {
     /// Largeur visible du bandeau.
     #[serde(default)]
     pub ticker_width: f32,
+    /// Largeur maximale : un texte plus long est réduit pour tenir dedans. 0 = sans limite.
+    #[serde(default)]
+    pub fit: f32,
 }
 
 impl TextProps {
@@ -264,6 +267,7 @@ impl TextProps {
             caps: false,
             ticker: 0.0,
             ticker_width: 1200.0,
+            fit: 0.0,
         }
     }
 }

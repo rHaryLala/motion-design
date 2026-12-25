@@ -328,7 +328,7 @@ fn push(
 }
 
 /// Couleur ou dégradé du calque, étalé sur toute sa surface.
-pub fn fill_paint(f: &Fill, t: f64, area: Box2) -> Option<Paint> {
+pub fn fill_paint(f: &Fill, t: f64, area: Box2, round: bool) -> Option<Paint> {
     let (c1, c2) = (f.c1.at(t), f.c2.at(t));
     let (cx, cy) = area.center();
     match f.mode {
@@ -344,7 +344,8 @@ pub fn fill_paint(f: &Fill, t: f64, area: Box2) -> Option<Paint> {
             })
         }
         FillMode::Radial => {
-            let r = area.w().hypot(area.h()) / 2.0;
+            // Dans un cercle, la seconde couleur est atteinte pile au bord.
+            let r = if round { area.w().max(area.h()) } else { area.w().hypot(area.h()) } / 2.0;
             Some(Paint::Radial { c: (cx, cy), r, stops: vec![(0.0, c1), (1.0, c2)] })
         }
     }
@@ -376,7 +377,8 @@ fn vector(c: &Ctx, b: &Bit, clip_frame: bool, out: &mut Vec<Item>) {
     if drawing {
         fill_fx.alpha *= ((fx.draw - 0.65) / 0.35).max(0.0);
     }
-    if let Some(p) = fill_paint(&l.fill, c.t, c.area) {
+    let round = matches!(&l.kind, Kind::Shape(s) if matches!(s.shape, ShapeKind::Ellipse | ShapeKind::Ring));
+    if let Some(p) = fill_paint(&l.fill, c.t, c.area, round) {
         put(geom, p, ink, &fill_fx, 0.0);
     }
     // L'effet de tracé dessine un contour même si le calque n'en a pas.
@@ -553,7 +555,7 @@ fn globe_items(c: &Ctx, g: &GlobeProps, out: &mut Vec<Item>) {
         let line = globe::grid(v, r).and_then(|p| outline(&p, (r * 0.004).max(0.8), c.view.k));
         put(line, Paint::Solid(g.grid), out);
     }
-    if let Some(paint) = fill_paint(&c.l.fill, c.t, c.area) {
+    if let Some(paint) = fill_paint(&c.l.fill, c.t, c.area, true) {
         let land = match g.style {
             GlobeStyle::Dots => globe::land_dots(v, r, g.dot),
             GlobeStyle::Solid => globe::land_shapes(v, r),

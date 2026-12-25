@@ -649,11 +649,15 @@ fn cutout(pm: &mut Pixmap, width: f32, c: Color) {
     }
     let k = [c.r as f32, c.g as f32, c.b as f32, 255.0];
     let alpha = c.a as f32 / 255.0;
-    for (d, v) in pm.data_mut().chunks_exact_mut(4).zip(&near) {
+    // Opacité de chaque pixel avant dessin : elle situe le bord à une fraction de pixel près.
+    let edge: Vec<u8> = pm.data().chunks_exact(4).map(|p| p[3]).collect();
+    for (i, (d, v)) in pm.data_mut().chunks_exact_mut(4).zip(&near).enumerate() {
         if d[3] == 255 || *v == FAR {
             continue;
         }
-        let cover = (width + 0.5 - (len(*v) as f32).sqrt()).clamp(0.0, 1.0) * alpha;
+        let seed = (i as i64 + v.0 as i64 + v.1 as i64 * w as i64) as usize;
+        let inner = edge.get(seed).map_or(0.5, |a| (*a as f32 / 255.0 - 0.5).max(0.0));
+        let cover = (width + 0.5 + inner - (len(*v) as f32).sqrt()).clamp(0.0, 1.0) * alpha;
         let under = cover * (255 - d[3]) as f32 / 255.0;
         for n in 0..4 {
             d[n] = (d[n] as f32 + k[n] * under + 0.5).min(255.0) as u8;

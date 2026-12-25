@@ -183,6 +183,15 @@ struct Glyph {
 /// Mise en page sans cache. L'origine est l'ancre du calque : bord gauche, centre ou bord
 /// droit selon l'alignement, au milieu en hauteur.
 pub fn layout(p: &TextProps) -> Layout {
+    let l = layout_at(p);
+    let w = l.area.map_or(0.0, |a| a.w());
+    if p.fit > 0.0 && p.ticker == 0.0 && w > p.fit {
+        return layout_at(&TextProps { size: p.size * p.fit / w, ..p.clone() });
+    }
+    l
+}
+
+fn layout_at(p: &TextProps) -> Layout {
     let f = fonts();
     let mut chain: Vec<Arc<(Vec<u8>, u32)>> = Vec::new();
     let wanted = [
@@ -342,8 +351,9 @@ pub static LAYOUTS: LayoutCache = LayoutCache(Mutex::new(BTreeMap::new()));
 impl LayoutCache {
     pub fn get(&self, p: &TextProps) -> Arc<Layout> {
         let key = format!(
-            "{}|{}|{}|{}|{}|{}|{:?}|{}|{}",
-            p.font, p.weight, p.italic, p.size, p.tracking, p.line_height, p.align, p.caps, p.text
+            "{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}",
+            p.font, p.weight, p.italic, p.size, p.tracking, p.line_height, p.align, p.caps, p.fit,
+            p.ticker != 0.0, p.text
         );
         {
             let mut m = self.0.lock().unwrap();
@@ -416,6 +426,16 @@ mod tests {
         let wide = layout(&p).area.unwrap().w();
         p.tracking = -50.0;
         assert!(layout(&p).area.unwrap().w() < wide - 20.0);
+    }
+
+    #[test]
+    fn long_text_shrinks_to_the_allowed_width_and_short_text_is_untouched() {
+        let mut p = props("Une très longue phrase");
+        let short = layout(&props("Un")).area.unwrap().w();
+        p.fit = 300.0;
+        assert!((layout(&p).area.unwrap().w() - 300.0).abs() < 1.0);
+        p.text = "Un".into();
+        assert_eq!(layout(&p).area.unwrap().w(), short);
     }
 
     #[test]

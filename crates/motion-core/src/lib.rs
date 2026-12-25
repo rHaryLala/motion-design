@@ -9,7 +9,7 @@ pub mod model;
 pub mod presets;
 pub mod render;
 pub mod scene;
-//pub mod templates;
+pub mod templates;
 pub mod text;
 
 pub use anim::{Anim, Ease, Key, Lerp};

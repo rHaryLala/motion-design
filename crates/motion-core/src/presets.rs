@@ -310,7 +310,8 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
         Preset::Slide => {
             fx.dx = sign * d.x * inv * ext.step * a;
             fx.dy = sign * d.y * inv * ext.step * a;
-            fx.alpha = (p * 2.5).min(1.0);
+            // Un grand trajet part de loin : inutile de le faire apparaître en transparence.
+            fx.alpha = (p * 2.5 * a.max(1.0).powi(2)).min(1.0);
         }
         Preset::Reveal => {
             fx.dx = sign * d.x * inv * ext.frame_w;

@@ -1,0 +1,391 @@
+//! Export : vidéo MP4 (H.264) jusqu'à la 4K, ou images PNG avec fond transparent.
+//! Tout est compilé dans le logiciel, rien à installer.
+
+mod mp4;
+
+use crate::model::Project;
+use crate::render::{Options, Quality, render};
+use openh264::OpenH264API;
+use openh264::encoder::{
+    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, QpRange,
+    RateControlMode, VuiConfig,
+};
+use openh264::formats::YUVSlices;
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::sync_channel;
+use tiny_skia::Pixmap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Mp4,
+    Png,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Light,
+    High,
+    Max,
+}
+
+impl Level {
+    pub const ALL: [(Level, &'static str); 3] =
+        [(Level::Light, "Légère"), (Level::High, "Haute"), (Level::Max, "Maximale")];
+
+    /// Bornes de quantification H.264 : plus c'est bas, plus c'est fidèle.
+    fn qp(self) -> (u8, u8) {
+        match self {
+            Level::Light => (22, 30),
+            Level::High => (16, 24),
+            Level::Max => (10, 18),
+        }
+    }
+
+    /// Bits par pixel visés.
+    fn bpp(self) -> f64 {
+        match self {
+            Level::Light => 0.05,
+            Level::High => 0.12,
+            Level::Max => 0.28,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub format: Format,
+    /// Plus petit côté de l'image : 1080 = Full HD, 2160 = 4K.
+    pub side: u32,
+    pub fps: u32,
+    pub level: Level,
+    pub transparent: bool,
+}
+
+pub const SIDES: [(u32, &str); 4] =
+    [(720, "HD (720p)"), (1080, "Full HD (1080p)"), (1440, "2K (1440p)"), (2160, "4K (2160p)")];
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { format: Format::Mp4, side: 2160, fps: 30, level: Level::High, transparent: false }
+    }
+}
+
+impl Settings {
+    /// Taille exacte en pixels, toujours paire comme l'exige la vidéo.
+    pub fn size(&self, p: &Project) -> (u32, u32) {
+        let (w, h) = (p.width as f64, p.height as f64);
+        let mut k = self.side as f64 / w.min(h);
+        if self.format == Format::Mp4 {
+            // Limite de l'encodeur : 3840 x 2160, dans un sens ou dans l'autre.
+            k = k.min(3840.0 / w.max(h));
+        }
+        let even = |v: f64| ((v * k / 2.0).round() as u32 * 2).max(16);
+        (even(w), even(h))
+    }
+}
+
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicU32,
+    pub total: AtomicU32,
+    pub cancel: AtomicBool,
+}
+
+pub const CANCELLED: &str = "Export annulé";
+
+/// Lance l'export et ne rend la main qu'à la fin. `path` est le fichier MP4,
+/// ou le dossier qui recevra les images.
+pub fn run(p: &Project, s: &Settings, path: &Path, prog: &Progress) -> Result<(), String> {
+    let (w, h) = s.size(p);
+    let n = p.frame_count(s.fps);
+    prog.total.store(n, Ordering::Relaxed);
+    prog.done.store(0, Ordering::Relaxed);
+    let o = Options {
+        width: w,
+        height: h,
+        fps: s.fps as f64,
+        transparent: s.transparent && s.format == Format::Png,
+        quality: Quality::Full,
+    };
+    match s.format {
+        Format::Mp4 => {
+            // Un fichier incomplet ne doit jamais ressembler à une vidéo terminée.
+            let tmp = path.with_extension("mp4.part");
+            let r = video(p, s, &o, n, &tmp, prog).and_then(|_| {
+                fs::rename(&tmp, path).map_err(|e| format!("Écriture impossible : {e}"))
+            });
+            if r.is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+            r
+        }
+        Format::Png => {
+            fs::create_dir_all(path).map_err(|e| format!("Dossier impossible à créer : {e}"))?;
+            frames(
+                p,
+                s.fps,
+                &o,
+                n,
+                prog,
+                |i, pm| save_png(&pm, &path.join(format!("image_{:05}.png", i + 1))),
+                |r: Result<(), String>| r,
+            )
+        }
+    }
+}
+
+/// Enregistre l'image affichée à l'instant `t`.
+pub fn snapshot(p: &Project, t: f64, s: &Settings, path: &Path) -> Result<(), String> {
+    let (w, h) = Settings { format: Format::Png, ..s.clone() }.size(p);
+    let o = Options {
+        width: w,
+        height: h,
+        fps: s.fps as f64,
+        transparent: s.transparent,
+        quality: Quality::Full,
+    };
+    save_png(&render(p, t, &o), path)
+}
+
+fn save_png(pm: &Pixmap, path: &Path) -> Result<(), String> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let err = |e: &dyn std::fmt::Display| format!("Écriture impossible ({}) : {e}", path.display());
+    let file = File::create(path).map_err(|e| err(&e))?;
+    let (w, h) = (pm.width(), pm.height());
+    PngEncoder::new_with_quality(BufWriter::new(file), CompressionType::Fast, FilterType::Up)
+        .write_image(&pm.clone().take_demultiplied(), w, h, image::ExtendedColorType::Rgba8)
+        .map_err(|e| err(&e))
+}
+
+/// Calcule les images sur tous les cœurs et les livre dans l'ordre à `sink`.
+fn frames<T: Send>(
+    p: &Project,
+    fps: u32,
+    o: &Options,
+    n: u32,
+    prog: &Progress,
+    prepare: impl Fn(u32, Pixmap) -> T + Sync,
+    mut sink: impl FnMut(T) -> Result<(), String>,
+) -> Result<(), String> {
+    let cores = std::thread::available_parallelism().map_or(4, |c| c.get()) as u32;
+    // En 4K, chaque image en cours occupe plusieurs dizaines de Mo.
+    let cap = if o.width as u64 * o.height as u64 > 4_000_000 { 12 } else { 24 };
+    let workers = cores.clamp(1, cap).min(n);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|sc| {
+        let mut lanes = Vec::new();
+        for k in 0..workers {
+            // Un canal par ouvrier : l'ordre est garanti et la mémoire bornée.
+            let (tx, rx) = sync_channel::<T>(1);
+            lanes.push(rx);
+            let (stop, prepare) = (&stop, &prepare);
+            sc.spawn(move || {
+                for i in (k..n).step_by(workers as usize) {
+                    if stop.load(Ordering::Relaxed) || prog.cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let pm = render(p, i as f64 / fps as f64, o);
+                    if tx.send(prepare(i, pm)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        let mut go = || {
+            for i in 0..n {
+                if prog.cancel.load(Ordering::Relaxed) {
+                    return Err(CANCELLED.to_string());
+                }
+                let Ok(f) = lanes[(i % workers) as usize].recv() else {
+                    let msg = if prog.cancel.load(Ordering::Relaxed) {
+                        CANCELLED
+                    } else {
+                        "Le calcul d'une image a échoué."
+                    };
+                    return Err(msg.to_string());
+                };
+                sink(f)?;
+                prog.done.store(i + 1, Ordering::Relaxed);
+            }
+            Ok(())
+        };
+        let r = go();
+        stop.store(true, Ordering::Relaxed);
+        drop(lanes);
+        r
+    })
+}
+
+struct Yuv {
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+/// RVB vers YUV 4:2:0, norme BT.709 en plage limitée : celle qu'attendent les lecteurs vidéo.
+fn to_yuv(pm: &Pixmap) -> Yuv {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let (cw, ch) = (w / 2, h / 2);
+    let mut out = Yuv { y: vec![0; w * h], u: vec![0; cw * ch], v: vec![0; cw * ch] };
+    let src = pm.data();
+    // Coefficients en virgule fixe sur 16 bits.
+    for (row, s) in out.y.chunks_exact_mut(w).zip(src.chunks_exact(w * 4)) {
+        for (d, p) in row.iter_mut().zip(s.chunks_exact(4)) {
+            let y = 11966 * p[0] as u32 + 40254 * p[1] as u32 + 4064 * p[2] as u32;
+            *d = ((y + (16 << 16) + 32768) >> 16) as u8;
+        }
+    }
+    for cy in 0..ch {
+        let r0 = &src[cy * 2 * w * 4..][..w * 4];
+        let r1 = &src[(cy * 2 + 1) * w * 4..][..w * 4];
+        for cx in 0..cw {
+            let i = cx * 8;
+            let sum = |c: usize| {
+                r0[i + c] as i32 + r0[i + 4 + c] as i32 + r1[i + c] as i32 + r1[i + 4 + c] as i32
+            };
+            let (r, g, b) = (sum(0), sum(1), sum(2));
+            let u = -6596 * r - 22189 * g + 28784 * b;
+            let v = 28784 * r - 26145 * g - 2640 * b;
+            let k = (128 << 18) + (1 << 17);
+            out.u[cy * cw + cx] = ((u + k) >> 18).clamp(16, 240) as u8;
+            out.v[cy * cw + cx] = ((v + k) >> 18).clamp(16, 240) as u8;
+        }
+    }
+    out
+}
+
+fn video(
+    p: &Project,
+    s: &Settings,
+    o: &Options,
+    n: u32,
+    path: &Path,
+    prog: &Progress,
+) -> Result<(), String> {
+    let (w, h) = (o.width as usize, o.height as usize);
+    let bad = |e: openh264::Error| format!("Encodage vidéo impossible : {e}");
+    let (lo, hi) = s.level.qp();
+    let bps = (w * h) as f64 * s.fps as f64 * s.level.bpp();
+    let config = EncoderConfig::new()
+        .bitrate(BitRate::from_bps(bps.min(200e6) as u32))
+        .max_frame_rate(FrameRate::from_hz(s.fps as f32))
+        .rate_control_mode(RateControlMode::Quality)
+        .qp(QpRange::new(lo, hi))
+        .skip_frames(false)
+        .profile(Profile::High)
+        .complexity(Complexity::Medium)
+        // Une image de référence toutes les deux secondes : la vidéo reste facile à parcourir.
+        .intra_frame_period(IntraFramePeriod::from_num_frames(s.fps * 2))
+        .num_threads(std::thread::available_parallelism().map_or(4, |c| c.get()).min(8) as u16)
+        .vui(VuiConfig::bt709());
+    let mut enc = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(bad)?;
+    let file = File::create(path).map_err(|e| format!("Écriture impossible : {e}"))?;
+    let mut out = mp4::Writer::new(BufWriter::with_capacity(1 << 20, file), o.width, o.height, s.fps)?;
+    let mut bits = Vec::new();
+    frames(p, s.fps, o, n, prog, |_, pm| to_yuv(&pm), |f| {
+        let src = YUVSlices::new((&f.y, &f.u, &f.v), (w, h), (w, w / 2, w / 2));
+        bits.clear();
+        enc.encode(&src).map_err(bad)?.write_vec(&mut bits);
+        out.frame(&bits)
+    })?;
+    out.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::*;
+
+    #[test]
+    fn output_sizes() {
+        let s = |side, format| Settings { side, format, ..Default::default() };
+        let wide = Project::blank(Aspect::Wide);
+        let tall = Project::blank(Aspect::Tall);
+        let square = Project::blank(Aspect::Square);
+        assert_eq!(s(2160, Format::Mp4).size(&wide), (3840, 2160));
+        assert_eq!(s(2160, Format::Mp4).size(&tall), (2160, 3840));
+        assert_eq!(s(2160, Format::Mp4).size(&square), (2160, 2160));
+        assert_eq!(s(720, Format::Mp4).size(&wide), (1280, 720));
+    }
+
+    #[test]
+    fn yuv_of_reference_colors() {
+        let one = |c: [u8; 3]| {
+            let mut pm = Pixmap::new(2, 2).unwrap();
+            pm.fill(tiny_skia::Color::from_rgba8(c[0], c[1], c[2], 255));
+            let f = to_yuv(&pm);
+            (f.y[0], f.u[0], f.v[0])
+        };
+        assert_eq!(one([255, 255, 255]), (235, 128, 128));
+        assert_eq!(one([0, 0, 0]), (16, 128, 128));
+        assert_eq!(one([255, 0, 0]), (63, 102, 240));
+        assert_eq!(one([0, 0, 255]), (32, 240, 118));
+    }
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("motion-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn short(aspect: Aspect) -> Project {
+        let mut p = Project::blank(aspect);
+        p.scenes[0].duration = 0.5;
+        p
+    }
+
+    #[test]
+    fn writes_a_video_and_leaves_no_partial_file() {
+        let d = dir("mp4");
+        let path = d.join("v.mp4");
+        let s = Settings { side: 144, ..Default::default() };
+        let prog = Progress::default();
+        run(&short(Aspect::Wide), &s, &path, &prog).unwrap();
+        assert_eq!(prog.done.load(Ordering::Relaxed), 15);
+        let b = fs::read(&path).unwrap();
+        assert_eq!(&b[4..8], b"ftyp");
+        assert!(b.windows(4).any(|w| w == b"moov"));
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn cancelling_removes_the_file() {
+        let d = dir("cancel");
+        let prog = Progress::default();
+        prog.cancel.store(true, Ordering::Relaxed);
+        let s = Settings { side: 144, ..Default::default() };
+        let r = run(&short(Aspect::Wide), &s, &d.join("v.mp4"), &prog);
+        assert_eq!(r.unwrap_err(), CANCELLED);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn png_sequence_is_numbered_and_transparent() {
+        let d = dir("png");
+        let s = Settings { format: Format::Png, side: 64, transparent: true, ..Default::default() };
+        run(&short(Aspect::Square), &s, &d, &Progress::default()).unwrap();
+        let first = image::open(d.join("image_00001.png")).unwrap().into_rgba8();
+        assert_eq!(first.dimensions(), (64, 64));
+        assert_eq!(first.get_pixel(5, 5).0[3], 0);
+        assert!(d.join("image_00015.png").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn impossible_destination_is_reported() {
+        let r = run(
+            &short(Aspect::Wide),
+            &Settings { side: 144, ..Default::default() },
+            Path::new("/dossier/inexistant/v.mp4"),
+            &Progress::default(),
+        );
+        assert!(r.unwrap_err().contains("Écriture impossible"));
+    }
+}
