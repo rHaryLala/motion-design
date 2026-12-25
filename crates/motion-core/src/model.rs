@@ -875,9 +875,18 @@ impl Asset {
         Ok(Asset { name: name.into(), bytes, image: pm, mips: Default::default() })
     }
 
+    /// Image calculée, sans fichier derrière elle.
+    pub fn plain(image: tiny_skia::Pixmap) -> Asset {
+        Asset { name: String::new(), bytes: Vec::new(), image, mips: Default::default() }
+    }
+
     /// Niveau le plus réduit qui garde au moins un pixel source par pixel affiché.
     /// `scale` : pixels affichés par pixel d'image.
     pub fn level(&self, scale: f32) -> &tiny_skia::Pixmap {
+        let n = (1.0 / scale.max(1e-4)).log2().floor() as i32;
+        if n <= 0 {
+            return &self.image;
+        }
         let mips = self.mips.get_or_init(|| {
             let mut out: Vec<tiny_skia::Pixmap> = Vec::new();
             while let Some(m) = halve(out.last().unwrap_or(&self.image)) {
@@ -885,8 +894,7 @@ impl Asset {
             }
             out
         });
-        let n = (1.0 / scale.max(1e-4)).log2().floor() as i32;
-        if n <= 0 { &self.image } else { mips.get(n as usize - 1).or(mips.last()).unwrap_or(&self.image) }
+        mips.get(n as usize - 1).or(mips.last()).unwrap_or(&self.image)
     }
 }
 

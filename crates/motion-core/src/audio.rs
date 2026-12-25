@@ -6,9 +6,10 @@ use crate::rhythm::{Beat, Rhythm};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatOptions, TrackType, probe::Hint};
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 /// Cadence de travail, celle de la vidéo : les sons y sont ramenés à l'ouverture.
@@ -41,17 +42,31 @@ impl std::fmt::Debug for Audio {
 impl Audio {
     pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Audio, String> {
         let bytes = Arc::new(bytes);
-        let (raw, rate) = read(&bytes).map_err(|e| format!("Son illisible ({name}) : {e}"))?;
+        let src = std::io::Cursor::new(Shared(bytes.clone()));
+        let (raw, rate, _) = read(Box::new(src)).map_err(|e| format!("Son illisible ({name}) : {e}"))?;
         let pcm = resample(&raw, rate);
         drop(raw);
-        let peak = |c: &[[i16; 2]]| {
-            let m = c.iter().flatten().map(|v| v.unsigned_abs()).max().unwrap_or(0);
-            (m.min(32767) >> 7) as u8
-        };
-        let peaks = pcm.chunks(BUCKET).map(peak).collect();
+        let peaks = peaks(&pcm);
         let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|b| b.to_vec());
         let rhythm = Rhythm::listen(&pcm);
         Ok(Audio { name: name.into(), bytes, pcm, peaks, rhythm })
+    }
+
+    /// Son d'un fichier vidéo, calé sur ses images : il commence et finit avec elles.
+    /// `shift` : décalage à ajouter aux instants du fichier.
+    pub fn of_video(src: Box<dyn MediaSource>, shift: f64, duration: f64) -> Result<Audio, String> {
+        let (raw, rate, start) = read(src)?;
+        let mut pcm = resample(&raw, rate);
+        drop(raw);
+        let late = ((start + shift) * RATE as f64).round() as i64;
+        if late < 0 {
+            pcm.drain(..(-late as usize).min(pcm.len()));
+        }
+        let quiet = vec![[0; 2]; late.clamp(0, (duration * RATE as f64) as i64) as usize];
+        pcm.splice(..0, quiet);
+        pcm.resize((duration * RATE as f64).round() as usize, [0; 2]);
+        let peaks = peaks(&pcm);
+        Ok(Audio { name: String::new(), bytes: Vec::new(), pcm, peaks, rhythm: Rhythm::default() })
     }
 
     pub fn duration(&self) -> f64 {
@@ -70,6 +85,14 @@ impl Audio {
     }
 }
 
+fn peaks(pcm: &[[i16; 2]]) -> Vec<u8> {
+    let peak = |c: &[[i16; 2]]| {
+        let m = c.iter().flatten().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+        (m.min(32767) >> 7) as u8
+    };
+    pcm.chunks(BUCKET).map(peak).collect()
+}
+
 /// Permet à la bibliothèque de lire les octets sans les recopier.
 #[derive(Clone)]
 struct Shared(Arc<Vec<u8>>);
@@ -80,23 +103,24 @@ impl AsRef<[u8]> for Shared {
     }
 }
 
-fn read(bytes: &Arc<Vec<u8>>) -> Result<(Vec<Frame>, u32), String> {
+/// Son décodé, sa cadence et l'instant de son premier échantillon.
+fn read(src: Box<dyn MediaSource>) -> Result<(Vec<Frame>, u32, f64), String> {
     let known = |e: Error| match e {
         Error::Unsupported(_) => "ce format n'est pas pris en charge".to_string(),
         e => e.to_string(),
     };
-    let src = std::io::Cursor::new(Shared(bytes.clone()));
-    let mss = MediaSourceStream::new(Box::new(src), MediaSourceStreamOptions::default());
+    let mss = MediaSourceStream::new(src, MediaSourceStreamOptions::default());
     let mut format = symphonia::default::get_probe()
         .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
         .map_err(known)?;
     let track = format.default_track(TrackType::Audio).ok_or("aucun son dans ce fichier")?;
     let id = track.id;
     let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("format inconnu")?;
-    let mut dec = symphonia::default::get_codecs()
+    let base = track.time_base;
+    let mut dec = codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(known)?;
-    let (mut out, mut rate, mut buf) = (Vec::new(), 0, Vec::new());
+    let (mut out, mut rate, mut buf, mut start) = (Vec::new(), 0, Vec::new(), None);
     // Un fichier coupé net reste utilisable jusqu'à la coupure.
     while let Ok(Some(packet)) = format.next_packet() {
         if packet.track_id != id {
@@ -108,6 +132,7 @@ fn read(bytes: &Arc<Vec<u8>>) -> Result<(Vec<Frame>, u32), String> {
                 if rate == 0 {
                     rate = a.spec().rate();
                 }
+                start = start.or(base.and_then(|b| b.calc_time(packet.pts)).map(|t| t.as_secs_f64()));
                 buf.resize(a.samples_interleaved(), 0.0f32);
                 a.copy_to_slice_interleaved(&mut buf);
                 out.extend(buf.chunks_exact(n.max(1)).map(stereo));
@@ -122,7 +147,18 @@ fn read(bytes: &Arc<Vec<u8>>) -> Result<(Vec<Frame>, u32), String> {
     if out.is_empty() || !(4_000..=768_000).contains(&rate) {
         return Err("aucun son dans ce fichier".into());
     }
-    Ok((out, rate))
+    Ok((out, rate, start.unwrap_or(0.0)))
+}
+
+/// Les décodeurs de la bibliothèque, et l'Opus des enregistrements d'écran et du web.
+fn codecs() -> &'static CodecRegistry {
+    static ALL: std::sync::OnceLock<CodecRegistry> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut r = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut r);
+        r.register_audio_decoder::<symphonia_opus::OpusDecoder>();
+        r
+    })
 }
 
 /// Ramène n'importe quel nombre de voies à deux.

@@ -1,0 +1,331 @@
+//! Vidéos importées : ouverture du fichier et image à un instant donné.
+//! Le fichier reste à sa place sur le disque ; rien n'en est copié dans le projet.
+
+mod color;
+mod decode;
+mod index;
+mod light;
+mod mkv;
+mod mp4;
+
+pub use light::{Want, wanted};
+
+use crate::audio::Audio;
+use crate::model::Asset;
+use decode::{Planes, Reader};
+use index::{Index, SoundOnly, Tint};
+use light::{Handle, Light};
+use std::collections::HashSet;
+use std::fs::File;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+pub const EXTENSIONS: [&str; 5] = ["mp4", "mov", "m4v", "mkv", "webm"];
+/// Lecteurs ouverts en même temps sur un fichier : deux passages de la même vidéo peuvent se croiser.
+const READERS: usize = 3;
+/// Images décodées en trop qu'on accepte plutôt que de repartir ailleurs dans le fichier.
+const SLACK: usize = 12;
+/// Images gardées hors export.
+const KEEP: usize = 3;
+
+pub struct Video {
+    pub name: String,
+    pub path: PathBuf,
+    /// Taille affichée, une fois redressée.
+    pub width: u32,
+    pub height: u32,
+    pub duration: f64,
+    file: Option<Opened>,
+}
+
+struct Opened {
+    index: Arc<Index>,
+    tint: Tint,
+    pool: Mutex<Pool>,
+    poster: Arc<Asset>,
+    light: OnceLock<Handle>,
+    sound: OnceLock<Result<Arc<Audio>, String>>,
+}
+
+impl std::fmt::Debug for Video {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Video({}, {} x {}, {:.2} s)", self.name, self.width, self.height, self.duration)
+    }
+}
+
+/// Image décodée, gardée pour les autres cœurs ou pour la prochaine demande.
+struct Kept {
+    rank: usize,
+    planes: Arc<Planes>,
+    used: u64,
+}
+
+#[derive(Default)]
+struct Pool {
+    readers: Vec<(Reader, u64)>,
+    kept: Vec<Kept>,
+    /// Images déjà converties : (rang, réduction).
+    drawn: Vec<(usize, u32, Arc<Asset>)>,
+    clock: u64,
+    /// Pendant un export, images dont il aura besoin : celles-là sont gardées au passage.
+    pass: Option<(HashSet<usize>, usize)>,
+    fault: Option<String>,
+    jumps: usize,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8)
+}
+
+/// Un fichier abîmé peut faire trébucher un décodeur : cela ne doit pas arrêter le logiciel.
+fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err("une image est illisible".into()))
+}
+
+impl Video {
+    pub fn open(path: &Path) -> Result<Video, String> {
+        let name = path.file_name().map_or_else(|| "vidéo".into(), |n| n.to_string_lossy().into_owned());
+        let fail = |e: String| format!("Vidéo illisible ({name}) : {e}.");
+        let mut file = File::open(path).map_err(|e| fail(e.to_string()))?;
+        let index = Arc::new(guarded(|| index::read(&mut file)).map_err(fail)?);
+        let t = &index.track;
+        let mut reader = Reader::new(path, index.clone(), threads()).map_err(fail)?;
+        let first = index.first;
+        let planes = guarded(|| {
+            reader.seek(first, 0)?;
+            while let Some((n, p)) = reader.next()? {
+                if n >= first {
+                    return Ok(p);
+                }
+            }
+            Err(reader.error().map_or("aucune image ne se laisse décoder".into(), why))
+        });
+        let planes = planes.map_err(fail)?;
+        let tint = t.tint.filter(|t| t.matrix != 2).or_else(|| decode::own_tint(&index)).unwrap_or_default();
+        let shrink = (planes.w.max(planes.h) as f32 / 480.0).log2().floor().max(0.0) as u32;
+        let poster = color::to_rgba(&planes, tint, t.turn, shrink).ok_or_else(|| fail("elle est vide".into()))?;
+        let (w, h) = ((planes.w as f64 * t.pixel).round() as u32, planes.h as u32);
+        let (width, height) = if t.turn % 2 == 1 { (h, w) } else { (w, h) };
+        let kept = vec![Kept { rank: first, planes: Arc::new(planes), used: 0 }];
+        let pool = Pool { readers: vec![(reader, 0)], kept, ..Pool::default() };
+        let opened = Opened {
+            tint,
+            pool: Mutex::new(pool),
+            poster: Arc::new(Asset::plain(poster)),
+            light: OnceLock::new(),
+            sound: OnceLock::new(),
+            index: index.clone(),
+        };
+        let duration = index.duration;
+        Ok(Video { name, path: path.into(), width, height, duration, file: Some(opened) })
+    }
+
+    /// Vidéo dont le fichier n'est plus là : on se souvient de sa taille et de sa durée.
+    pub fn lost(path: PathBuf, width: u32, height: u32, duration: f64) -> Video {
+        let name = path.file_name().map_or_else(|| "vidéo".into(), |n| n.to_string_lossy().into_owned());
+        Video { name, path, width: width.max(1), height: height.max(1), duration, file: None }
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.file.is_none()
+    }
+
+    /// Première image, en petit.
+    pub fn poster(&self) -> Option<&Arc<Asset>> {
+        self.file.as_ref().map(|f| &f.poster)
+    }
+
+    /// Image montrée à l'instant `t` du fichier, prise dans l'original.
+    /// `scale` : pixels affichés par pixel de vidéo.
+    pub fn picture(&self, t: f64, scale: f32) -> Option<Arc<Asset>> {
+        let f = self.file.as_ref()?;
+        let shrink = (1.0 / scale.max(1e-4)).log2().floor().clamp(0.0, 5.0) as u32;
+        self.exact(f, f.index.at(t), shrink)
+    }
+
+    /// Même image, prise dans la copie légère si elle est prête ou en préparation.
+    pub fn sketch(&self, t: f64, scale: f32) -> Option<Arc<Asset>> {
+        let f = self.file.as_ref()?;
+        match f.light.get().filter(|l| !l.failed()) {
+            Some(l) => Some(l.picture(f.index.at(t)).unwrap_or_else(|| f.poster.clone())),
+            None => self.picture(t, scale),
+        }
+    }
+
+    fn exact(&self, f: &Opened, n: usize, shrink: u32) -> Option<Arc<Asset>> {
+        let mut pool = lock(&f.pool);
+        if let Some(i) = pool.drawn.iter().position(|d| (d.0, d.1) == (n, shrink)) {
+            // La plus récente en dernier.
+            let d = pool.drawn.remove(i);
+            pool.drawn.push(d);
+            return pool.drawn.last().map(|d| d.2.clone());
+        }
+        let planes = match guarded(|| pool.fetch(&self.path, &f.index, n)) {
+            Ok(p) => p,
+            Err(e) => {
+                pool.readers.clear();
+                pool.fault = Some(format!("Vidéo illisible ({}) : {e}.", self.name));
+                return None;
+            }
+        };
+        drop(pool);
+        let asset = Arc::new(Asset::plain(color::to_rgba(&planes, f.tint, f.index.track.turn, shrink)?));
+        let mut pool = lock(&f.pool);
+        pool.drawn.push((n, shrink, asset.clone()));
+        if pool.drawn.len() > KEEP {
+            pool.drawn.remove(0);
+        }
+        Some(asset)
+    }
+
+    /// Annonce un export qui montrera ces instants, depuis `workers` cœurs à la fois.
+    /// `layers` : passages de cette vidéo visibles ensemble.
+    pub fn expect(&self, times: impl Iterator<Item = f64>, workers: usize, layers: usize) {
+        if let Some(f) = &self.file {
+            let set = times.map(|t| f.index.at(t)).collect();
+            let mut pool = lock(&f.pool);
+            pool.pass = Some((set, workers * 3 * layers.max(1)));
+            pool.fault = None;
+        }
+    }
+
+    /// Fin de l'export : la mémoire est rendue.
+    pub fn release(&self) {
+        if let Some(f) = &self.file {
+            let mut pool = lock(&f.pool);
+            pool.pass = None;
+            pool.kept.clear();
+            pool.drawn.clear();
+            pool.readers.truncate(1);
+        }
+    }
+
+    /// Erreur rencontrée en lisant l'original.
+    pub fn fault(&self) -> Option<String> {
+        self.file.as_ref().and_then(|f| lock(&f.pool).fault.clone())
+    }
+
+    /// Nombre de fois qu'il a fallu repartir d'une image complète.
+    pub fn jumps(&self) -> usize {
+        self.file.as_ref().map_or(0, |f| {
+            let p = lock(&f.pool);
+            p.jumps + p.readers.iter().map(|r| r.0.jumps).sum::<usize>()
+        })
+    }
+
+    pub fn has_sound(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.index.track.sound && !matches!(f.sound.get(), Some(Err(_))))
+    }
+
+    /// Pourquoi le son ne se lit pas.
+    pub fn sound_error(&self) -> Option<&str> {
+        self.file.as_ref()?.sound.get()?.as_ref().err().map(String::as_str)
+    }
+
+    /// Son de la vidéo, s'il est déjà lu.
+    pub fn sound_ready(&self) -> Option<&Arc<Audio>> {
+        self.file.as_ref()?.sound.get()?.as_ref().ok()
+    }
+
+    /// Son de la vidéo, lu maintenant s'il ne l'est pas encore.
+    pub fn sound(&self) -> Option<&Arc<Audio>> {
+        let f = self.file.as_ref().filter(|f| f.index.track.sound)?;
+        let read = || {
+            let t = &f.index.track;
+            guarded(|| {
+                let src = SoundOnly::open(&self.path, &t.hidden).map_err(|e| e.to_string())?;
+                Audio::of_video(Box::new(src), t.sound_shift, self.duration)
+            })
+            .map(Arc::new)
+        };
+        f.sound.get_or_init(read).as_ref().ok()
+    }
+
+    /// Prépare la copie légère et le son en tâche de fond. `dir` garde les copies d'une fois sur l'autre.
+    pub fn prepare(self: &Arc<Self>, dir: &Path) {
+        let Some(f) = &self.file else { return };
+        if f.light.get().is_some() {
+            return;
+        }
+        let light = Light::start(&self.path, f.index.clone(), f.tint, dir);
+        _ = f.light.set(light);
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            if let Some(v) = me.upgrade() {
+                v.sound();
+            }
+        });
+    }
+
+    /// Part déjà prête de la copie légère. Rien quand il n'y a plus rien à attendre.
+    pub fn progress(&self) -> Option<f32> {
+        self.file.as_ref()?.light.get()?.progress()
+    }
+}
+
+/// Explique une erreur de décodeur sans son vocabulaire.
+fn why(e: &str) -> String {
+    let e = e.to_lowercase();
+    if ["unsupported", "not supported", "4:4:4", "bit depth"].iter().any(|w| e.contains(w)) {
+        "ses images utilisent une variante rare du format. Convertis-la en MP4 (H.264)".into()
+    } else {
+        "ses images sont abîmées".into()
+    }
+}
+
+impl Pool {
+    fn fetch(&mut self, path: &Path, index: &Arc<Index>, n: usize) -> Result<Arc<Planes>, String> {
+        self.clock += 1;
+        let now = self.clock;
+        if let Some(k) = self.kept.iter_mut().find(|k| k.rank == n) {
+            k.used = now;
+            return Ok(k.planes.clone());
+        }
+        // Le lecteur qui arrivera le plus vite à cette image, ou un nouveau départ.
+        let jump = index.order[n] as usize - index.key(n);
+        let best = (0..self.readers.len()).filter_map(|i| Some((self.readers[i].0.ahead(n)?, i))).min();
+        let i = match best {
+            Some((a, i)) if a <= jump + SLACK => i,
+            _ if self.readers.len() < READERS => {
+                self.readers.push((Reader::new(path, index.clone(), threads())?, now));
+                self.readers.len() - 1
+            }
+            _ => (0..self.readers.len()).min_by_key(|i| self.readers[*i].1).unwrap(),
+        };
+        self.readers[i].1 = now;
+        self.readers[i].0.seek(n, SLACK)?;
+        let mut found: Option<Arc<Planes>> = None;
+        while let Some((m, p)) = self.readers[i].0.next()? {
+            let p = Arc::new(p);
+            // Une image abîmée peut manquer : on montre alors sa voisine.
+            if m <= n || found.is_none() {
+                found = Some(p.clone());
+            }
+            if m > n || self.pass.as_ref().is_some_and(|w| w.0.contains(&m)) {
+                self.keep(m, p, now);
+            }
+            if m >= n {
+                break;
+            }
+        }
+        let found = found.ok_or("une image est illisible")?;
+        if !self.kept.iter().any(|k| k.rank == n) {
+            self.keep(n, found.clone(), now);
+        }
+        Ok(found)
+    }
+
+    fn keep(&mut self, rank: usize, planes: Arc<Planes>, used: u64) {
+        self.kept.push(Kept { rank, planes, used });
+        let max = self.pass.as_ref().map_or(KEEP, |p| p.1.max(KEEP));
+        while self.kept.len() > max {
+            let old = (0..self.kept.len()).min_by_key(|i| (self.kept[*i].used, self.kept[*i].rank)).unwrap();
+            self.kept.swap_remove(old);
+        }
+    }
+}
