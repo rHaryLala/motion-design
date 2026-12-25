@@ -2,12 +2,20 @@
 //! Un son appartient à toute la vidéo ; la piste montre ce qu'on en entend dans la scène affichée.
 
 use super::inspector::{num, section, slide64};
-use super::timeline::Axis;
+use super::timeline::{Axis, nearest, stick, thinned};
 use crate::app::App;
 use crate::theme::*;
 use eframe::egui::{self, *};
-use motion_core::Sound;
+use motion_core::{Beat, Sound};
 use motion_core::audio::MIN_SOUND;
+
+/// Tempo en train d'être tapé.
+#[derive(Default)]
+pub struct Tap {
+    sound: u64,
+    /// Instants des coups, dans le fichier.
+    at: Vec<f64>,
+}
 
 const ROW: f32 = 34.0;
 const EMPTY: f32 = 34.0;
@@ -101,6 +109,11 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
     ui.set_min_width(200.0);
     app.doc.sel = Some(id);
     let t = app.scene_time();
+    let beat = app.doc.sound().is_some_and(|s| app.doc.project.beat_of(s).is_some());
+    if ui.add_enabled(beat, Button::new("Caler la vidéo sur le rythme")).clicked() {
+        app.sync(id);
+        ui.close();
+    }
     if ui.button("Couper à la tête de lecture (S)").clicked() {
         app.doc.split(t);
         ui.close();
@@ -149,20 +162,30 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     let base = if s.muted { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
     p.add(wave(s, &audio, end, seen, bar, |x| ax.t(x) + from, base));
+    // Les temps de la musique.
+    for t in thinned(&app.doc.project.beats(s, end), ax.px) {
+        let x = x_of(t);
+        if seen.x_range().contains(x) {
+            p.vline(x, bar.y_range().shrink(1.0), Stroke::new(1.0, Color32::from_white_alpha(130)));
+        }
+    }
     if on {
         p.rect_stroke(bar, 6, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
     }
 
-    // Repères : bords des scènes et des autres sons, tête de lecture, débuts des calques.
+    // Repères : bords des scènes et des autres sons, tête de lecture, débuts des calques, temps de la musique.
     let mut marks = vec![0.0, video, app.time];
     marks.extend((0..app.doc.project.scenes.len()).map(|i| app.doc.project.scene_start(i)));
     marks.extend(app.doc.scene().layers.iter().map(|l| from + l.start));
     marks.extend(app.doc.project.sounds.iter().filter(|o| o.id != id).flat_map(|o| [o.start, app.doc.sound_end(o)]));
+    // Une musique ne s'aimante pas à ses propres temps, qui bougent avec elle.
+    let beats = app.timeline.beats.clone();
+    let own = app.timeline.music == Some(id);
     let free = ui.input(|i| i.modifiers.shift);
     let snap = |t: f64| {
-        let tol = (6.0 / ax.px) as f64;
-        let near = marks.iter().copied().filter(|m| (m - t).abs() < tol);
-        near.min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs())).filter(|_| !free).unwrap_or(t)
+        let beat = beats.near(t, ax.px).filter(|_| !own);
+        let mark = || nearest(marks.iter().copied(), t, (6.0 / ax.px) as f64);
+        beat.or_else(mark).filter(|_| !free)
     };
     let sense = Sense::click_and_drag();
     let origin = |ui: &Ui, resp: &Response, v: f64| -> f64 {
@@ -183,19 +206,19 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     if body.dragged() {
         let v = origin(ui, &body, s.start) + moved(&body);
         let len = end - s.start;
-        let (a, b) = (snap(v), snap(v + len) - len);
-        let near = if (b - v).abs() < (a - v).abs() && b != v { b } else { a };
-        new.start = near.clamp(0.0, (video - MIN_SOUND).max(0.0));
+        new.start = stick(v, len, snap).unwrap_or(v).clamp(0.0, (video - MIN_SOUND).max(0.0));
     }
     // Un bord hors de l'écran n'a pas de poignée.
     let edge = |x: f32| Rect::from_center_size(pos2(x, r.center().y), vec2(10.0, ROW)).intersect(zone);
     let left = ui.interact(edge(bar.left()), k_left, sense);
     if left.dragged() {
-        new.trim_start(snap(origin(ui, &left, s.start) + moved(&left)), total);
+        let v = origin(ui, &left, s.start) + moved(&left);
+        new.trim_start(snap(v).unwrap_or(v), total);
     }
     let right = ui.interact(edge(bar.right()), k_right, sense);
     if right.dragged() {
-        let v = snap(origin(ui, &right, end) + moved(&right));
+        let v = origin(ui, &right, end) + moved(&right);
+        let v = snap(v).unwrap_or(v);
         new.len = (v - s.start).clamp(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND)));
     }
     if [&left, &right].iter().any(|h| h.hovered() || h.dragged()) {
@@ -270,6 +293,41 @@ fn clock(t: f64) -> String {
     if s < 60 { format!("{t:.1} s") } else { format!("{} min {:02} s", s / 60, s % 60) }
 }
 
+/// Tempo lisible : « 120 », ou « 97.3 » quand il n'est pas rond.
+pub fn tempo(b: Beat) -> String {
+    if (b.bpm - b.bpm.round()).abs() < 0.05 { format!("{:.0}", b.bpm) } else { format!("{:.1}", b.bpm) }
+}
+
+/// Un coup sur « Taper le tempo ». Le premier lance la musique, les suivants comptent.
+fn tap(app: &mut App, id: u64) {
+    let Some(s) = app.doc.sound_mut(id).cloned() else { return };
+    let Some(audio) = app.doc.project.audios.get(&s.audio).cloned() else { return };
+    let end = app.doc.sound_end(&s);
+    if !app.reading() {
+        app.play = None;
+        if app.time < s.start || app.time > end - 4.0 {
+            app.seek(s.start);
+        }
+        app.tap = Tap { sound: id, at: Vec::new() };
+        app.toggle_play();
+        return;
+    }
+    if app.time < s.start || app.time > end {
+        return;
+    }
+    let t = s.source(app.time - s.start, audio.duration());
+    // Une longue pause, ou un retour au début, recommence le compte.
+    if app.tap.sound != id || app.tap.at.last().is_some_and(|l| t <= *l || t - l > 2.5) {
+        app.tap = Tap { sound: id, at: Vec::new() };
+    }
+    app.tap.at.push(t);
+    if let Some(b) = Beat::tapped(&app.tap.at)
+        && let Some(s) = app.doc.sound_mut(id)
+    {
+        s.beat = Some(audio.rhythm.near(b));
+    }
+}
+
 /// Réglages du son choisi.
 pub fn panel(app: &mut App, ui: &mut Ui) {
     let Some(mut s) = app.doc.sound().cloned() else { return };
@@ -299,6 +357,45 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         switch(ui, "Répéter jusqu'à la fin de la vidéo", &mut looped);
         ui.label(weak(format!("Fichier de {}", clock(total))));
     });
+    let beat = app.doc.project.beat_of(&s);
+    let (mut sync, mut hit) = (false, false);
+    // Un bruitage n'a pas de rythme à montrer.
+    if beat.is_some() || total > 6.0 {
+        let on = app.tap.sound == s.id && app.reading();
+        let audio = app.doc.project.audios.get(&s.audio).cloned();
+        let taps = on.then_some(app.tap.at.len());
+        section(ui, "Rythme", |ui| {
+            if let (Some(b), Some(a)) = (beat, &audio) {
+                ui.horizontal(|ui| {
+                    ui.label(strong(tempo(b), 20.0));
+                    ui.label(weak("temps par minute"));
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        let twice = Button::new("× 2").min_size(vec2(36.0, 26.0));
+                        if ui.add_enabled(b.bpm <= 150.0, twice).on_hover_text("Compter deux fois plus vite").clicked() {
+                            s.beat = Some(Beat { bpm: b.bpm * 2.0, ..b });
+                        }
+                        let half = Button::new("÷ 2").min_size(vec2(36.0, 26.0));
+                        if ui.add_enabled(b.bpm >= 60.0, half).on_hover_text("Compter deux fois moins vite").clicked() {
+                            s.beat = Some(a.rhythm.halve(b));
+                        }
+                    });
+                });
+                sync = primary(ui, "Caler sur le rythme", 34.0).clicked();
+                ui.label(weak("Les scènes et l'arrivée des calques vont sur le temps le plus proche. Ctrl+Z annule tout."));
+            } else {
+                ui.label(weak("Pas de rythme net dans ce son. S'il y en a un, tape-le toi-même en écoutant."));
+            }
+            let text = match taps {
+                None => "Taper le tempo".to_string(),
+                Some(n @ 0..4) => format!("Clique ici sur chaque temps : {n} / 4"),
+                Some(_) => "C'est bon. Continue pour affiner".to_string(),
+            };
+            let b = ui.add(Button::new(text).selected(on).min_size(vec2(ui.available_width(), 30.0)));
+            // À l'appui, pas au relâchement : c'est l'instant du coup qui compte.
+            hit = b.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+            b.on_hover_text("Lance la musique, puis clique en rythme");
+        });
+    }
     section(ui, "Place dans la vidéo", |ui| {
         slide64(ui, "Début", &mut s.start, 0.0, (video - MIN_SOUND).max(0.0));
         if !s.looped && total > MIN_SOUND {
@@ -322,6 +419,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
     if looped != before.looped {
         app.doc.loop_sound(id, looped);
+    }
+    if hit {
+        tap(app, id);
+    }
+    if sync {
+        app.sync(id);
     }
     if delete {
         app.doc.delete();

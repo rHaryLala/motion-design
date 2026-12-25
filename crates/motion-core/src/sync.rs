@@ -14,6 +14,14 @@ impl Project {
         s.beat.or_else(|| self.audios.get(&s.audio)?.rhythm.beat)
     }
 
+    /// La musique de la vidéo : parmi les sons qui ont un rythme, celui qu'on entend le plus longtemps.
+    pub fn music(&self) -> Option<&Sound> {
+        let end = self.duration();
+        let heard = |s: &Sound| s.end().min(end) - s.start;
+        let with_beat = self.sounds.iter().filter(|s| !s.muted && heard(s) > 0.0 && self.beat_of(s).is_some());
+        with_beat.max_by(|a, b| heard(a).total_cmp(&heard(b)))
+    }
+
     /// Temps qu'on entend dans ce son, en temps de la vidéo, jusqu'à l'instant `to`.
     pub fn beats(&self, s: &Sound, to: f64) -> Vec<f64> {
         let mut out: Vec<f64> = Vec::new();
@@ -239,6 +247,21 @@ mod tests {
         let mut p = video(&[2.0, 2.0], 120.0, 0.2);
         sync(&mut p);
         assert_eq!(durs(&p), [2.2, 2.0]);
+    }
+
+    #[test]
+    fn the_music_is_the_longest_sound_with_a_beat() {
+        let mut p = video(&[10.0], 120.0, 0.0);
+        let mut short = p.sounds[0].clone();
+        (short.id, short.len) = (p.new_id(), 2.0);
+        let mut noise = p.sounds[0].clone();
+        (noise.id, noise.beat) = (p.new_id(), None);
+        let (music, short_id) = (p.sounds[0].id, short.id);
+        p.sounds.insert(0, short);
+        p.sounds.insert(0, noise);
+        assert_eq!(p.music().map(|s| s.id), Some(music));
+        p.sounds[2].muted = true;
+        assert_eq!(p.music().map(|s| s.id), Some(short_id));
     }
 
     #[test]

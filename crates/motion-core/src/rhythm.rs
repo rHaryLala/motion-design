@@ -34,6 +34,33 @@ impl Beat {
         60.0 / self.bpm
     }
 
+    /// Tempo tapé à la main : il faut au moins quatre coups. `first` est alors au milieu des coups.
+    pub fn tapped(at: &[f64]) -> Option<Beat> {
+        if at.len() < 4 {
+            return None;
+        }
+        let mut gaps: Vec<f64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_by(f64::total_cmp);
+        let gap = gaps[gaps.len() / 2];
+        if !(0.15..=2.5).contains(&gap) {
+            return None;
+        }
+        // Droite qui passe au mieux par les coups ; un coup manqué compte quand même.
+        let mut k = 0.0;
+        let pts: Vec<(f64, f64)> = at
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                k += if i > 0 { ((t - at[i - 1]) / gap).round().max(1.0) } else { 0.0 };
+                (k, *t)
+            })
+            .collect();
+        let n = pts.len() as f64;
+        let (mk, mt) = (pts.iter().map(|p| p.0).sum::<f64>() / n, pts.iter().map(|p| p.1).sum::<f64>() / n);
+        let period = pts.iter().map(|p| (p.0 - mk) * (p.1 - mt)).sum::<f64>() / pts.iter().map(|p| (p.0 - mk).powi(2)).sum::<f64>();
+        Some(Beat { bpm: 60.0 / period, first: mt + (mk.round() - mk) * period })
+    }
+
     /// Ramène le premier temps au début du fichier.
     fn tidy(self) -> Beat {
         Beat { first: self.first.rem_euclid(self.period()), ..self }
@@ -57,11 +84,16 @@ impl Rhythm {
         r
     }
 
-    /// Ajuste une grille approximative, tapée à la main, sur les attaques voisines.
+    /// Ajuste une grille approximative, tapée à la main autour de `b.first`, sur les attaques voisines.
     pub fn near(&self, b: Beat) -> Beat {
-        let p = b.period() * FPS;
-        let Some(f) = self.fit(p, 0.05, Some((b.first * FPS).rem_euclid(p) / p)) else { return b.tidy() };
-        f.beat()
+        let fit = |most: usize| self.fit(b.period() * FPS, 0.05, Some(b.first * FPS), most).filter(|f| f.contrast > 1.3);
+        let Some(here) = fit((20.0 * FPS) as usize) else { return b.tidy() };
+        // Quand le tempo change en route, ce qu'on entend là où on a tapé l'emporte.
+        let same = |f: &Fit| {
+            let at = |x: &Fit| b.first * FPS / x.period - x.phase;
+            turn(at(f) - at(&here)).abs() < 0.1 && (f.period / here.period - 1.0).abs() < 0.01
+        };
+        fit(usize::MAX).filter(same).unwrap_or(here).beat()
     }
 
     /// Un temps sur deux, en gardant les plus marqués.
@@ -105,7 +137,7 @@ impl Rhythm {
         tops.sort_by(|a, b| s[*b].total_cmp(&s[*a]));
         let mut best: Option<(f64, Fit)> = None;
         for i in tops.into_iter().take(5) {
-            let Some(f) = self.fit((lo + i) as f64, 0.02, None) else { continue };
+            let Some(f) = self.fit((lo + i) as f64, 0.02, None, usize::MAX) else { continue };
             // Un tempo que toute la musique confirme passe devant un autre qui ne tient que par moments.
             let v = s[i] * (f.agree as f64).sqrt();
             if f.sure() && best.as_ref().is_none_or(|b| v > b.0) {
@@ -116,16 +148,19 @@ impl Rhythm {
     }
 
     /// Meilleure grille autour de la période `p` (en mesures), à `slack` près.
-    /// `phase` : place attendue du temps dans la période ; on n'en cherche alors que les environs.
-    fn fit(&self, p: f64, slack: f64, phase: Option<f64>) -> Option<Fit> {
+    /// `near` : un instant où tombe à peu près un temps ; on ne cherche alors que dans les environs.
+    /// `most` : longueur écoutée, au plus.
+    fn fit(&self, p: f64, slack: f64, near: Option<f64>, most: usize) -> Option<Fit> {
         let n = self.attacks.len();
         // On commence par le passage le plus rythmé, puis on élargit en affinant.
         let mut len = ((20.0 * FPS) as usize).min(n);
         let step = len / 4;
         let sum = |a: usize| self.attacks[a..a + len].iter().sum::<f32>();
-        let mut from = (0..=(n - len) / step.max(1)).map(|i| i * step).max_by(|a, b| sum(*a).total_cmp(&sum(*b)))?;
-        let (mut p, mut range) = (p, p * slack);
-        let mut phase = phase;
+        let mut from = match near {
+            Some(t) => (t as usize).saturating_sub(len / 2).min(n - len),
+            None => (0..=(n - len) / step.max(1)).map(|i| i * step).max_by(|a, b| sum(*a).total_cmp(&sum(*b)))?,
+        };
+        let (mut p, mut range, mut near) = (p, p * slack, near);
         loop {
             let part = &self.attacks[from..from + len];
             // Le dernier temps du passage bouge au plus d'une mesure d'un essai à l'autre.
@@ -139,7 +174,7 @@ impl Rhythm {
                 if mean <= 0.0 {
                     return None;
                 }
-                let far = |i: usize| phase.is_some_and(|x: f64| turn(i as f64 / BINS as f64 - x).abs() > 0.2);
+                let far = |i: usize| near.is_some_and(|t| turn(i as f64 / BINS as f64 - t / q).abs() > 0.2);
                 let Some(i) = (0..BINS).filter(|i| !far(*i)).max_by(|a, b| bins[*a].total_cmp(&bins[*b])) else { continue };
                 let c = bins[i] / mean;
                 if best.is_none_or(|b| c > b.0) {
@@ -151,14 +186,13 @@ impl Rhythm {
             }
             let (contrast, q, x) = best?;
             p = q;
-            if len == n {
-                let force = contrast * part.iter().sum::<f32>() / n as f32;
-                return Some(Fit { period: p, phase: x, contrast, agree: self.agree(p, x), force, count: n as f64 / p });
+            if len == n.min(most) {
+                let force = contrast * part.iter().sum::<f32>() / len as f32;
+                return Some(Fit { period: p, phase: x, contrast, agree: self.agree(p, x), force, count: len as f64 / p });
             }
-            // La phase est comptée depuis le début du fichier : elle glisse quand la période s'affine.
-            phase = None;
+            near = None;
             range = step * 2.0;
-            let wider = (len * 4).min(n);
+            let wider = (len * 4).min(n).min(most);
             from = from.saturating_sub((wider - len) / 2).min(n - wider);
             len = wider;
         }
@@ -484,6 +518,47 @@ mod tests {
         let r = Rhythm::listen(&drums(96.0, 0.35, 40.0));
         let b = r.near(Beat { bpm: 96.0 * 1.03, first: 10.0 * 60.0 / 96.0 + 0.35 + 0.04 });
         assert!((b.bpm - 96.0).abs() < 0.05 && worst(b, 96.0, 0.35, 40.0) < 0.010, "{b:?}");
+    }
+
+    #[test]
+    fn a_tap_late_in_the_file_stays_where_it_was_given() {
+        // Tapé vers 70 s, 3 % trop vite : ramenée au début, l'erreur ferait plusieurs temps.
+        let r = Rhythm::listen(&drums(96.0, 0.35, 90.0));
+        let b = r.near(Beat { bpm: 96.0 * 1.03, first: 112.0 * 60.0 / 96.0 + 0.35 - 0.04 });
+        assert!((b.bpm - 96.0).abs() < 0.05 && worst(b, 96.0, 0.35, 90.0) < 0.010, "{b:?}");
+    }
+
+    #[test]
+    fn a_tap_follows_the_music_around_it_when_the_tempo_changes() {
+        let mut pcm = drums(100.0, 0.0, 60.0);
+        pcm.extend(drums(110.0, 0.0, 60.0));
+        let b = Rhythm::listen(&pcm).near(Beat { bpm: 112.0, first: 60.0 + 40.0 * 60.0 / 110.0 + 0.02 });
+        // À cet endroit de la vidéo, les repères tombent sur les temps qu'on entend.
+        for k in 30..50 {
+            let x = (60.0 + k as f64 * 60.0 / 110.0 - b.first) / b.period();
+            assert!((x - x.round()).abs() * b.period() < 0.015, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_tap_without_attacks_is_kept_as_given() {
+        let b = Rhythm::listen(&vec![[0; 2]; RATE as usize * 20]).near(Beat { bpm: 100.0, first: 6.1 });
+        assert!((b.bpm - 100.0).abs() < 1e-9 && (b.first - 0.1).abs() < 1e-9, "{b:?}");
+    }
+
+    #[test]
+    fn a_tempo_is_read_from_taps() {
+        let at = |bpm: f64, n: usize| -> Vec<f64> { (0..n).map(|i| 5.0 + i as f64 * 60.0 / bpm + [0.02, -0.02, 0.01][i % 3]).collect() };
+        for bpm in [72.0, 120.0, 165.0] {
+            assert!(Beat::tapped(&at(bpm, 3)).is_none());
+            let b = Beat::tapped(&at(bpm, 8)).unwrap();
+            assert!((b.bpm / bpm - 1.0).abs() < 0.02, "{b:?}");
+        }
+        // Un temps manqué ne ralentit pas le tempo.
+        let mut t = at(120.0, 9);
+        t.remove(4);
+        assert!((Beat::tapped(&t).unwrap().bpm / 120.0 - 1.0).abs() < 0.02);
+        assert!(Beat::tapped(&[1.0; 6]).is_none());
     }
 
     #[test]

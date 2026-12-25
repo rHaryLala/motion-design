@@ -4,7 +4,7 @@ use crate::doc::{Doc, Drag};
 use crate::engine::{Engine, preview_fps};
 use crate::sound::Player;
 use crate::theme::*;
-use crate::ui::{export, home, inspector, library, stage, timeline};
+use crate::ui::{export, home, inspector, library, sounds, stage, timeline};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::{Aspect, Asset, Audio, Project, Scene};
@@ -97,6 +97,7 @@ pub struct App {
     pub stage: stage::State,
     pub library: library::State,
     pub timeline: timeline::State,
+    pub tap: sounds::Tap,
     pub export: export::State,
     pub home: home::State,
     pub dialog: Dialog,
@@ -149,6 +150,7 @@ impl App {
             stage: Default::default(),
             library: Default::default(),
             timeline: Default::default(),
+            tap: Default::default(),
             export: Default::default(),
             home: home::State::new(),
             dialog: Dialog::None,
@@ -399,6 +401,11 @@ impl App {
         self.seek_in_scene(t);
     }
 
+    /// Vrai pendant la lecture de la vidéo, faux pendant un court extrait.
+    pub fn reading(&self) -> bool {
+        self.play.as_ref().is_some_and(|p| p.back.is_none())
+    }
+
     pub fn toggle_play(&mut self) {
         if self.play.take().is_none() {
             let d = self.doc.project.duration();
@@ -406,6 +413,22 @@ impl App {
             self.play = Some(Play { since: Instant::now(), from, range: (0.0, d), back: None });
         } else {
             self.seek(self.time);
+        }
+    }
+
+    /// Cale la vidéo sur les temps de la musique `id`.
+    pub fn sync(&mut self, id: u64) {
+        let Some(b) = self.doc.sound_mut(id).cloned().and_then(|s| self.doc.project.beat_of(&s)) else { return };
+        let before = self.doc.project.duration();
+        match self.doc.project.sync(id) {
+            Ok(true) => {
+                self.play = None;
+                self.go_scene(self.doc.scene);
+                let (bpm, after) = (sounds::tempo(b), self.doc.project.duration());
+                self.say(format!("Vidéo calée sur {bpm} temps par minute : {before:.1} s → {after:.1} s"));
+            }
+            Ok(false) => self.say("Tout est déjà sur le rythme"),
+            Err(e) => self.fail(e),
         }
     }
 
@@ -624,6 +647,9 @@ impl App {
                 }
                 FileMsg::Image(Ok(_), ..) => {}
                 FileMsg::Sound(Ok(a), on) if self.open => {
+                    if let Some(b) = a.rhythm.beat {
+                        self.say(format!("Rythme trouvé : {} temps par minute", sounds::tempo(b)));
+                    }
                     self.doc.add_sound(a, on, self.time);
                 }
                 FileMsg::Sound(Ok(_), _) => {}
@@ -790,6 +816,7 @@ impl App {
                         "Glisse les calques et les scènes pour changer leur ordre.",
                         "Double-clique sur un texte pour l'écrire.",
                         "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
+                        "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
                         "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
                     ] {
                         ui.horizontal_top(|ui| {

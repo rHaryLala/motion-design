@@ -588,7 +588,7 @@ impl Doc {
         if let Some(id) = on
             && let Some(s) = self.sound_mut(id)
         {
-            (s.audio, s.name, s.offset) = (audio, name, 0.0);
+            (s.audio, s.name, s.offset, s.beat) = (audio, name, 0.0, None);
             if !s.looped {
                 s.len = total.max(MIN_SOUND);
             }
@@ -971,13 +971,32 @@ mod tests {
     }
 
     #[test]
+    fn aligning_on_the_beat_is_undone_in_one_go() {
+        let mut d = doc();
+        d.insert(Element::Title, None, 1.1);
+        d.add_scene(1);
+        let id = d.add_sound(noise(12.0), None, 0.0);
+        d.sound_mut(id).unwrap().beat = Some(motion_core::Beat { bpm: 100.0, first: 0.1 });
+        d.commit();
+        let before = d.project.clone();
+        assert!(d.project.sync(id).unwrap());
+        d.tidy();
+        d.commit();
+        assert!((d.project.scenes[0].duration - 4.9).abs() < 1e-6 && d.project.scenes[0].layers[0].start != 1.1);
+        d.undo();
+        assert!(d.project == before);
+    }
+
+    #[test]
     fn replacing_a_sound_keeps_its_settings() {
         let mut d = doc();
         let id = d.add_sound(noise(1.0), None, 1.5);
         d.sound_mut(id).unwrap().volume = 0.4;
+        // Le tempo, lui, appartenait à l'ancienne musique.
+        d.sound_mut(id).unwrap().beat = Some(motion_core::Beat { bpm: 100.0, first: 0.0 });
         d.add_sound(noise(2.0), Some(id), 0.0);
         let s = d.sound().unwrap();
-        assert_eq!((s.id, s.start, s.volume, s.len), (id, 1.5, 0.4, 2.0));
+        assert_eq!((s.id, s.start, s.volume, s.len, s.beat), (id, 1.5, 0.4, 2.0, None));
         assert_eq!(d.project.sounds.len(), 1);
     }
 }

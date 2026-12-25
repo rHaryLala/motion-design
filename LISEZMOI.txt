@@ -23,5 +23,13 @@ Les poignées rondes règlent les fondus. Volume et boucle sont dans le panneau 
 Le son est rangé dans le projet : tu peux déplacer le fichier d'origine.
 Pour publier ta vidéo, utilise une musique dont tu as les droits.
 
+LE RYTHME
+Quand tu ajoutes une musique, le logiciel cherche son tempo et marque les temps en blanc sur l'onde.
+Clique sur la musique, puis sur « Caler sur le rythme » : les scènes et l'arrivée des calques
+vont sur le temps le plus proche. Ctrl+Z annule tout d'un coup.
+Une scène, un calque ou un son que tu glisses s'aimante aux temps ; garde Maj appuyé pour le libérer.
+Si le tempo est faux : « × 2 », « ÷ 2 », ou « Taper le tempo » puis clique en rythme.
+Si tu changes la durée d'une scène après coup, clique de nouveau sur « Caler sur le rythme ».
+
 Le bouton « ? » en haut à droite rappelle les gestes et les raccourcis.
 Tout reste sur ton ordinateur : le logiciel n'utilise jamais Internet.

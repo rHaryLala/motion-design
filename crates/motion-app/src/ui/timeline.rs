@@ -7,6 +7,7 @@ use crate::engine::preview_fps;
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::{Dir, Layer, MIN_SCENE, Prop, TransitionKind};
+use std::sync::Arc;
 
 pub struct State {
     zoom: f32,
@@ -15,11 +16,26 @@ pub struct State {
     rename: Option<(u64, String)>,
     /// Dernier calque choisi, pour l'amener à l'écran quand le choix change.
     seen: Option<u64>,
+    /// Musique qui donne le rythme de la vidéo, et ses temps, comptés depuis le début de la vidéo.
+    pub(super) music: Option<u64>,
+    pub(super) beats: Arc<Beats>,
+}
+
+/// Temps d'une musique, dans l'ordre.
+#[derive(Default)]
+pub(super) struct Beats(Vec<f64>);
+
+impl Beats {
+    /// Temps assez proche de `t` pour l'attirer. Quand ils sont serrés, l'attirance faiblit.
+    pub(super) fn near(&self, t: f64, px: f32) -> Option<f64> {
+        let gap = self.0.get(..2).map_or(f64::MAX, |b| b[1] - b[0]);
+        nearest(self.0.iter().copied(), t, (10.0 / px as f64).min(gap / 4.0))
+    }
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, from: 0.0, rename: None, seen: None }
+        State { zoom: 1.0, from: 0.0, rename: None, seen: None, music: None, beats: Default::default() }
     }
 }
 
@@ -245,6 +261,12 @@ fn layers(app: &mut App, ui: &mut Ui) {
     app.timeline.from = app.timeline.from.clamp(0.0, (dur - visible).max(0.0));
     let ax = Axis { x0: track.left() + 4.0, from: app.timeline.from, px: base * app.timeline.zoom };
 
+    let p = &app.doc.project;
+    let music = p.music();
+    // Au-delà de la fin de la vidéo aussi : une scène qu'on allonge doit trouver des temps.
+    let beats = music.map_or(Vec::new(), |s| p.beats(s, p.duration() * 2.0 + 10.0));
+    (app.timeline.music, app.timeline.beats) = (music.map(|s| s.id), Arc::new(Beats(beats)));
+
     ruler(app, ui, all, track, ax);
     let split = all.bottom() - sounds::height(app, all.height() - 26.0);
     let body = Rect::from_min_max(pos2(all.left(), all.top() + 26.0), pos2(all.right(), split));
@@ -324,13 +346,19 @@ fn ruler(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
     let h = h.on_hover_cursor(CursorIcon::ResizeHorizontal).on_hover_text("Durée de la scène");
     if h.dragged() {
         // Le déplacement s'ajoute à la durée : l'échelle change en même temps que la scène.
-        let d = dur + (h.drag_delta().x / ax.px) as f64;
-        app.doc.scene_mut().set_duration(d.max(MIN_SCENE));
+        let held = ui.data(|d| d.get_temp(h.id)).filter(|_| !h.drag_started()).unwrap_or(dur);
+        let held = (held + (h.drag_delta().x / ax.px) as f64).max(MIN_SCENE);
+        ui.data_mut(|d| d.insert_temp(h.id, held));
+        let free = ui.input(|i| i.modifiers.shift);
+        let beat = app.timeline.beats.near(s + held, ax.px).map(|b| b - s);
+        let d = beat.filter(|b| !free && *b >= MIN_SCENE).unwrap_or(held);
+        app.doc.scene_mut().set_duration(d);
         ui.painter().text(end_label(bar), Align2::RIGHT_CENTER, format!("{d:.2} s"), FontId::new(12.0, bold()), LIME);
     } else if h.drag_stopped() {
-        let s = app.doc.scene_mut();
-        let d = (s.duration * 20.0).round() / 20.0;
-        s.set_duration(d);
+        // Une scène calée sur un temps y reste ; sinon, une durée ronde.
+        if nearest(app.timeline.beats.0.iter().copied(), s + dur, 1e-6).is_none() {
+            app.doc.scene_mut().set_duration((dur * 20.0).round() / 20.0);
+        }
         let t = app.scene_time();
         app.seek_in_scene(t);
     } else if (scrub.dragged() || scrub.clicked())
@@ -338,6 +366,27 @@ fn ruler(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
     {
         app.seek_in_scene(ax.t(m.x));
     }
+}
+
+/// Repère le plus proche de `t`, à moins de `tol`.
+pub(super) fn nearest(marks: impl Iterator<Item = f64>, t: f64, tol: f64) -> Option<f64> {
+    marks.filter(|m| (m - t).abs() < tol).min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+}
+
+/// Nouveau début d'une barre qu'on glisse : son début ou sa fin, selon ce qui s'aimante au plus près.
+pub(super) fn stick(start: f64, len: f64, snap: impl Fn(f64) -> Option<f64>) -> Option<f64> {
+    let ends = [snap(start), snap(start + len).map(|e| e - len)];
+    nearest(ends.into_iter().flatten(), start, f64::MAX)
+}
+
+/// Temps à dessiner : tous s'il y a la place, sinon un sur deux, sur quatre…
+pub(super) fn thinned(beats: &[f64], px: f32) -> impl Iterator<Item = f64> {
+    let gap = beats.get(..2).map_or(f32::MAX, |b| (b[1] - b[0]) as f32 * px);
+    let mut step = 1;
+    while gap * (step as f32) < 9.0 && step < 1024 {
+        step *= 2;
+    }
+    beats.iter().copied().step_by(step)
 }
 
 fn end_label(bar: Rect) -> Pos2 {
@@ -567,18 +616,20 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
         return;
     }
 
-    // Aimantation sur les repères utiles, sinon sur une grille de 0,05 s.
+    // Aimantation sur les repères utiles et les temps de la musique, sinon sur une grille de 0,05 s.
     let mut marks = vec![0.0, app.doc.scene().duration, app.scene_time()];
     marks.extend(app.doc.scene().layers.iter().filter(|o| o.id != id).flat_map(|o| [o.start, o.end]));
-    let snap = move |t: f64| {
-        let tol = (6.0 / ax.px) as f64;
-        marks
-            .iter()
-            .copied()
-            .filter(|m| (m - t).abs() < tol)
-            .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
-            .unwrap_or((t * 20.0).round() / 20.0)
+    let from = app.doc.project.scene_start(app.doc.scene);
+    let beats = app.timeline.beats.clone();
+    let free = ui.input(|i| i.modifiers.shift);
+    let pull = |t: f64| {
+        let beat = beats.near(from + t, ax.px).map(|b| b - from);
+        let mark = || nearest(marks.iter().copied(), t, (6.0 / ax.px) as f64);
+        beat.or_else(mark).filter(|_| !free)
     };
+    let step = if free { 100.0 } else { 20.0 };
+    let grid = |t: f64| (t * step).round() / step;
+    let snap = |t: f64| pull(t).unwrap_or(grid(t));
     let dur = app.doc.scene().duration;
     let body = ui.interact(bar.intersect(zone), ui.scope_id().with(("barre", id)), Sense::click_and_drag());
     let edge = |x: f32| Rect::from_center_size(pos2(x, r.center().y), vec2(10.0, ROW)).intersect(zone);
@@ -599,9 +650,7 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     if body.dragged() {
         let v = origin(ui, &body, l.start) + moved(&body);
         let len = l.len();
-        // On aimante le début ou la fin, selon ce qui tombe le plus près d'un repère.
-        let (a, b) = (snap(v), snap(v + len) - len);
-        let s = if (b - v).abs() < (a - v).abs() { b } else { a }.clamp(0.0, (dur - len).max(0.0));
+        let s = stick(v, len, pull).unwrap_or(grid(v)).clamp(0.0, (dur - len).max(0.0));
         change = Some(Box::new(move |l| {
             l.start = s;
             l.end = s + len;
@@ -706,5 +755,36 @@ mod tests {
         let a = Axis { x0: 216.0, from: 1.25, px: 87.0 };
         assert!((a.t(a.x(3.7)) - 3.7).abs() < 1e-5);
         assert_eq!(a.x(1.25), 216.0);
+    }
+
+    #[test]
+    fn a_beat_attracts_what_passes_nearby() {
+        let b = Beats((0..9).map(|i| i as f64 * 0.5).collect());
+        assert_eq!(b.near(1.485, 500.0), Some(1.5));
+        assert_eq!(b.near(1.47, 500.0), None);
+        // Vus de loin, les temps se touchent presque : il reste de la place entre eux.
+        assert_eq!(b.near(1.4, 5.0), Some(1.5));
+        assert_eq!(b.near(1.25, 5.0), None);
+        assert_eq!(Beats::default().near(1.0, 5.0), None);
+    }
+
+    #[test]
+    fn a_dragged_bar_sticks_by_its_start_or_its_end() {
+        let pull = |marks: &'static [f64]| move |t: f64| nearest(marks.iter().copied(), t, 0.02);
+        // Une fin libre ne doit pas l'emporter sur un début aimanté, même à un arrondi près.
+        for len in [0.1, 0.7, 1.2, 3.3] {
+            assert_eq!(stick(1.484, len, pull(&[1.5])), Some(1.5));
+        }
+        assert!((stick(1.0, 0.49, pull(&[1.5])).unwrap() - 1.01).abs() < 1e-9);
+        assert_eq!(stick(0.7, 0.3, pull(&[1.5])), None);
+    }
+
+    #[test]
+    fn dense_beats_are_drawn_one_out_of_two_or_four() {
+        let b: Vec<f64> = (0..9).map(|i| i as f64 * 0.5).collect();
+        assert_eq!(thinned(&b, 40.0).count(), 9);
+        assert_eq!(thinned(&b, 10.0).collect::<Vec<_>>(), [0.0, 1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(thinned(&b, 5.0).collect::<Vec<_>>(), [0.0, 2.0, 4.0]);
+        assert_eq!(thinned(&[], 5.0).count() + thinned(&[1.0], 5.0).count(), 1);
     }
 }
