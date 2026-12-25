@@ -5,9 +5,9 @@ mod aac;
 mod mp4;
 
 use crate::audio::{Mix, RATE, to_i16, wav};
-use crate::model::{ImageProps, Kind, Project};
+use crate::model::{Asset, Project};
 use crate::render::{Options, Quality, render};
-use crate::video::Shot;
+use crate::video::{For, Shot, Video};
 use openh264::OpenH264API;
 use openh264::encoder::{
     BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, QpRange,
@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::sync_channel;
 use tiny_skia::Pixmap;
@@ -104,6 +105,8 @@ impl Settings {
 pub struct Progress {
     pub done: AtomicU32,
     pub total: AtomicU32,
+    /// Détourage qui précède l'export, en millièmes. Zéro : rien à attendre.
+    pub cutting: AtomicU32,
     pub cancel: AtomicBool,
 }
 
@@ -117,6 +120,8 @@ pub fn run(p: &Project, s: &Settings, path: &Path, prog: &Progress) -> Result<()
     let n = p.frame_count(s.fps);
     prog.total.store(n, Ordering::Relaxed);
     prog.done.store(0, Ordering::Relaxed);
+    let times = |fps: u32| (0..n).map(move |i| i as f64 / fps as f64);
+    cut_all(p, times(s.fps), prog)?;
     let o = Options {
         width: w,
         height: h,
@@ -175,6 +180,7 @@ pub fn snapshot(p: &Project, t: f64, s: &Settings, path: &Path) -> Result<(), St
         quality: Quality::Full,
     };
     let _pass = Pass::new(p, 1, 0, 1);
+    cut_all(p, std::iter::once(t), &Progress::default())?;
     let pm = render(p, t, &o);
     fault(p).map_or(Ok(()), Err)?;
     save_png(&pm, path)
@@ -189,6 +195,42 @@ fn find_all(p: &Project) -> Result<(), String> {
     }
 }
 
+/// Termine tous les détourages : aucune image ne doit partir avec son fond.
+fn cut_all(p: &Project, times: impl Iterator<Item = f64>, prog: &Progress) -> Result<(), String> {
+    let photos = p.subjects();
+    let mut people = p.people(times);
+    people.retain(|_, r| !r.is_empty());
+    let films: Vec<_> = people.keys().map(|id| &p.videos[id]).collect();
+    photos.iter().for_each(|a| a.seek_mask());
+    films.iter().zip(people.into_values()).for_each(|(v, r)| v.find_people(For::Export, r, None, None));
+    let end = wait(&photos, &films, prog);
+    // Abandonné ou fini, l'export n'a plus rien à demander.
+    films.iter().for_each(|v| v.find_people(For::Export, Default::default(), None, None));
+    prog.cutting.store(0, Ordering::Relaxed);
+    end
+}
+
+fn wait(photos: &[&Arc<Asset>], films: &[&Arc<Video>], prog: &Progress) -> Result<(), String> {
+    let parts = (photos.len() + films.len()).max(1) as f32;
+    loop {
+        let fault = photos.iter().find_map(|a| a.mask_error());
+        if let Some(e) = fault.or_else(|| films.iter().find_map(|v| v.people_error())) {
+            return Err(e.into());
+        }
+        let found = photos.iter().filter(|a| a.mask_done()).count();
+        let left: Vec<_> = films.iter().map(|v| v.people_progress(For::Export)).collect();
+        if found == photos.len() && left.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        if prog.cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        let k = (found as f32 + left.iter().map(|l| l.unwrap_or(1.0)).sum::<f32>()) / parts;
+        prog.cutting.store(((k * 1000.0) as u32).clamp(1, 1000), Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+}
+
 fn fault(p: &Project) -> Option<String> {
     p.videos.values().find_map(|v| v.fault())
 }
@@ -200,23 +242,15 @@ struct Pass<'a>(&'a Project);
 impl Pass<'_> {
     fn new(p: &Project, fps: u32, n: u32, workers: u32) -> Pass<'_> {
         let mut uses: BTreeMap<u64, (Vec<Shot>, usize)> = p.videos.keys().map(|id| (*id, (Vec::new(), 0))).collect();
-        for i in 0..n {
-            let Some((k, lt)) = p.locate(i as f64 / fps as f64) else { break };
-            let s = &p.scenes[k];
-            // Pendant la transition, on voit aussi la première image de la scène suivante.
-            let next = p.scenes.get(k + 1).filter(|_| lt >= s.duration - s.transition.dur as f64 - 1e-6);
-            let mut now: BTreeMap<u64, usize> = BTreeMap::new();
-            for (s, lt) in [(s, lt)].into_iter().chain(next.map(|s| (s, 0.0))) {
-                for l in s.layers.iter().filter(|l| l.active_at(lt)) {
-                    let Kind::Image(ImageProps { asset, video: Some(take), .. }) = &l.kind else { continue };
-                    let (Some(v), Some(u)) = (p.videos.get(asset), uses.get_mut(asset)) else { continue };
-                    u.0.push(take.shot(lt - l.start, v.duration));
-                    let c = now.entry(*asset).or_default();
-                    *c += 1;
-                    u.1 = u.1.max(*c);
-                }
-            }
-        }
+        // Passages d'une même vidéo visibles ensemble, image par image.
+        let mut now: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+        p.each_shot((0..n).map(|i| i as f64 / fps as f64), |i, l, _, shot| {
+            let Some(u) = uses.get_mut(&l.asset) else { return };
+            u.0.push(shot);
+            let c = now.entry(l.asset).or_insert((i, 0));
+            *c = if c.0 == i { (i, c.1 + 1) } else { (i, 1) };
+            u.1 = u.1.max(c.1);
+        });
         for (id, (times, layers)) in uses {
             p.videos[&id].expect(times.into_iter(), workers as usize, layers);
         }

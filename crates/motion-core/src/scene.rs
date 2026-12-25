@@ -1,5 +1,6 @@
 //! Traduit un calque à un instant donné en une liste d'éléments à dessiner.
 
+use crate::cut::Cut;
 use crate::geom::{Box2, M3, Proj, polygon, trim};
 use crate::globe;
 use crate::model::*;
@@ -183,12 +184,19 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         }
         Kind::Image(i) => {
             let fx = fx_at(&c, &[0; 4], area, area);
+            // Pixels affichés par pixel d'une source de cette taille.
+            let scale = |w: u32, h: u32| {
+                let s = l.scale.at(t);
+                let (x, y) = (area.w() * s.x * fx.sx / w as f32, area.h() * s.y * fx.sy / h as f32);
+                view.k * view.zoom * x.abs().max(y.abs())
+            };
             let asset = match &i.video {
-                None => p.assets.get(&i.asset).cloned(),
+                None => p.assets.get(&i.asset).map(|a| match view.pictures {
+                    Pictures::Skip => a.clone(),
+                    _ => a.shown(&i.cut, scale(a.image.width(), a.image.height())),
+                }),
                 Some(take) => p.videos.get(&i.asset).map(|v| {
-                    let s = l.scale.at(t);
-                    let (x, y) = (area.w() * s.x * fx.sx / v.width as f32, area.h() * s.y * fx.sy / v.height as f32);
-                    moment(v, take.shot(t, v.duration), view.k * view.zoom * x.abs().max(y.abs()), view.pictures)
+                    moment(v, take.shot(t, v.duration), scale(v.width, v.height), view.pictures, &i.cut)
                 }),
             };
             if let Some(asset) = asset {
@@ -203,7 +211,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
 }
 
 /// Image d'une vidéo, ou un motif gris quand son fichier manque.
-fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures) -> Arc<Asset> {
+fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures, cut: &Cut) -> Arc<Asset> {
     static GRAY: LazyLock<Arc<Asset>> = LazyLock::new(|| {
         let mut pm = tiny_skia::Pixmap::new(320, 180).unwrap();
         for (i, c) in pm.data_mut().chunks_exact_mut(4).enumerate() {
@@ -213,8 +221,8 @@ fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures) -> Arc<Asset> {
         Arc::new(Asset::plain(pm))
     });
     let found = match pictures {
-        Pictures::Exact => v.picture(shot, scale),
-        Pictures::Light => v.sketch(shot, scale),
+        Pictures::Exact => v.picture_cut(shot, scale, cut),
+        Pictures::Light => v.sketch_cut(shot, scale, cut),
         Pictures::Skip => None,
     };
     found.unwrap_or_else(|| GRAY.clone())

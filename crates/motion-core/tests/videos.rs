@@ -190,7 +190,7 @@ fn the_light_copy_shows_the_same_pictures_and_serves_again() {
         v.prepare(&dir);
         // Rien à refaire une fois la copie prête.
         v.sketch(1.9, 1.0).unwrap();
-        let missing = motion_core::video::wanted();
+        let missing = motion_core::want::wanted();
         wait(&v);
         assert!(missing.iter().all(|w| w.ready()));
         for i in 0..19 {
@@ -198,7 +198,7 @@ fn the_light_copy_shows_the_same_pictures_and_serves_again() {
             let (light, exact) = (v.sketch(t, 1.0).unwrap(), v.picture(t, 1.0).unwrap());
             assert_eq!(number(&light), number(&exact), "{name} à {t}");
         }
-        assert!(motion_core::video::wanted().is_empty());
+        assert!(motion_core::want::wanted().is_empty());
         let again = Arc::new(open(name));
         // La préparation range le fichier juste après avoir annoncé la dernière image.
         std::thread::sleep(Duration::from_millis(200));
@@ -304,7 +304,7 @@ fn a_slow_motion_short_of_pictures_melts_them_together() {
 
 fn clip(id: u64, video: u64, start: f64, end: f64, take: Take) -> Layer {
     let size = vec2(160.0, 96.0).into();
-    let kind = Kind::Image(ImageProps { asset: video, size, radius: 0.0, look: Default::default(), video: Some(take) });
+    let kind = Kind::Image(ImageProps { asset: video, size, radius: 0.0, look: Default::default(), video: Some(take), cut: Default::default() });
     let mut l = Layer::new(id, "vidéo", kind, start, end);
     l.pos = vec2(80.0, 48.0).into();
     (l.enter, l.exit) = (None, None);
@@ -582,7 +582,7 @@ fn the_project_remembers_where_the_video_is() {
 #[test]
 fn projects_of_the_previous_version_still_open() {
     let p = Project::blank(motion_core::Aspect::Tall);
-    let s = p.to_json().unwrap().replace("\"version\":5", "\"version\":2").replace("\"videos\":{},", "");
+    let s = p.to_json().unwrap().replace("\"version\":6", "\"version\":2").replace("\"videos\":{},", "");
     assert!(s.contains("\"version\":2") && !s.contains("videos"));
     assert_eq!(Project::from_json(&s).unwrap(), p);
 
@@ -590,7 +590,7 @@ fn projects_of_the_previous_version_still_open() {
     let mut p = project(&file("images-b.mp4"), 2.0);
     p.scenes[0].layers.push(clip(2, 50, 0.0, 2.0, Take::default()));
     let s = p.to_json().unwrap();
-    let old = s.replace("\"version\":5", "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
+    let old = s.replace("\"version\":6", "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
     assert!(old.len() < s.len() - 20 && !old.contains("speed\":1.0") && !old.contains("smooth"), "{s}");
     assert_eq!(Project::from_json(&old).unwrap(), p);
     for (v, want) in [("0.0", 0.1), ("-3.0", 0.1), ("1e300", 10.0)] {

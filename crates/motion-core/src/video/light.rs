@@ -6,8 +6,8 @@ use super::decode::{Planes, Reader};
 use super::index::{Bytes, Index, Tint};
 use super::{guarded, lock, threads};
 use crate::model::Asset;
+use crate::want::{Want, wish};
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
-use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -61,25 +61,6 @@ impl Drop for Handle {
     }
 }
 
-/// Image que la copie n'avait pas encore : l'aperçu dessiné sans elle sera à refaire.
-#[derive(Clone)]
-pub struct Want(Arc<Light>, usize);
-
-impl Want {
-    pub fn ready(&self) -> bool {
-        self.0.has(self.1)
-    }
-}
-
-thread_local! {
-    static WANTED: RefCell<Vec<Want>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Images remplacées faute de mieux depuis le dernier appel, dans ce fil d'exécution.
-pub fn wanted() -> Vec<Want> {
-    WANTED.with(|w| std::mem::take(&mut *w.borrow_mut()))
-}
-
 impl Light {
     /// Reprend la copie d'une fois précédente, ou lance sa préparation.
     pub fn start(path: &Path, index: Arc<Index>, tint: Tint, dir: &Path) -> Handle {
@@ -114,7 +95,7 @@ impl Light {
         self.failed.load(Relaxed)
     }
 
-    fn has(&self, n: usize) -> bool {
+    pub fn has(&self, n: usize) -> bool {
         n < self.upto.load(Relaxed) || self.failed()
     }
 
@@ -130,22 +111,22 @@ impl Light {
         if i > 0 && i == spots.len() && !self.has(self.total - 1) {
             // La suivante arrive : l'aperçu sera refait avec elle.
             let next = self.upto.load(Relaxed).max(n + 1).min(self.total - 1);
-            WANTED.with(|w| w.borrow_mut().push(Want(self.clone(), next)));
+            wish(Want::Light(self.clone(), next));
         }
         Some((spots.get(i.checked_sub(1)?)?.rank as usize, spots.get(i)?.rank as usize))
     }
 
-    /// Image de rang `n`, ou la plus proche déjà prête.
-    pub fn picture(self: &Arc<Self>, n: usize) -> Option<Arc<Asset>> {
+    /// Image de rang `n`, ou la plus proche déjà prête, avec son rang à elle.
+    pub fn picture(self: &Arc<Self>, n: usize) -> Option<(usize, Arc<Asset>)> {
         if !self.has(n) {
-            WANTED.with(|w| w.borrow_mut().push(Want(self.clone(), n)));
+            wish(Want::Light(self.clone(), n));
         }
         let spot = {
             let spots = self.spots.read().unwrap_or_else(|e| e.into_inner());
             *spots.get(spots.partition_point(|s| s.rank as usize <= n).max(1) - 1)?
         };
         if let Some(a) = lock(&self.recent).iter().find(|r| r.0 == spot.rank) {
-            return Some(a.1.clone());
+            return Some((spot.rank as usize, a.1.clone()));
         }
         let mut b = vec![0; spot.len as usize];
         {
@@ -165,7 +146,7 @@ impl Light {
         if recent.len() > 6 {
             recent.remove(0);
         }
-        Some(a)
+        Some((spot.rank as usize, a))
     }
 
     /// Rouvre une copie terminée.
@@ -290,7 +271,7 @@ fn squeeze(p: &Planes, tint: Tint, turn: u8, side: usize) -> Option<Vec<u8>> {
 }
 
 /// Un fichier modifié ou remplacé donne une autre clé.
-fn key(path: &Path) -> u64 {
+pub fn key(path: &Path) -> u64 {
     let meta = fs::metadata(path).ok();
     let time = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
     let text = format!("{}|{}|{}", path.display(), meta.map_or(0, |m| m.len()), time.map_or(0, |t| t.as_nanos()));
@@ -306,7 +287,7 @@ fn tidy(dir: &Path, room: u64) {
         let (path, time) = (e.path(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH));
         match path.extension().and_then(|e| e.to_str()) {
             Some("part") if time.elapsed().is_ok_and(|t| t > Duration::from_secs(86_400)) => _ = fs::remove_file(path),
-            Some("apercu") => all.push((time, m.len(), path)),
+            Some("apercu" | "decoupe") => all.push((time, m.len(), path)),
             _ => {}
         }
     }

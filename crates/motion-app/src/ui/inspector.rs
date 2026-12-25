@@ -912,6 +912,7 @@ fn photo(app: &mut App, a: &std::sync::Arc<motion_core::Asset>, width: f32) -> O
             radius: 0.0,
             look: Default::default(),
             video: None,
+            cut: Default::default(),
         });
         let mut l = Layer::new(2, "photo", kind, 0.0, 1.0);
         l.pos = v2(w / 2.0, h / 2.0).into();

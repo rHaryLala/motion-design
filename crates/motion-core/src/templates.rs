@@ -305,6 +305,7 @@ impl Build<'_> {
             radius: 0.0,
             look: print_look(),
             video: None,
+            cut: Default::default(),
         };
         self.add("Photo", Kind::Image(props), x, y)
     }

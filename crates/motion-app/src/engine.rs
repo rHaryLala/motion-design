@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, ColorImage};
 use motion_core::Project;
-use motion_core::video::{Want, wanted};
+use motion_core::want::{Want, wanted};
 use motion_core::render::{Options, Quality, render};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -431,7 +431,7 @@ mod tests {
         let asset = p.keep_video(v.clone());
         let size = vec2(1920.0, 1152.0).into();
         let look = Default::default();
-        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look, video: Some(Take::default()) });
+        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look, video: Some(Take::default()), cut: Default::default() });
         let mut l = Layer::new(p.new_id(), "video", kind, 0.0, 2.0);
         l.pos = vec2(960.0, 540.0).into();
         p.scenes[0].layers.push(l);

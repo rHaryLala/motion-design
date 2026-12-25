@@ -1,0 +1,39 @@
+//! Ce que l'aperçu attend encore : une image dessinée sans cela sera à refaire quand ce sera prêt.
+
+use crate::model::Asset;
+use crate::video::{Light, Matte};
+use std::cell::RefCell;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub enum Want {
+    /// Image d'une copie légère.
+    Light(Arc<Light>, usize),
+    /// Découpe d'une photo.
+    Mask(Arc<Asset>),
+    /// Découpe d'une image de vidéo.
+    Matte(Arc<Matte>, usize),
+}
+
+impl Want {
+    pub fn ready(&self) -> bool {
+        match self {
+            Want::Light(l, n) => l.has(*n),
+            Want::Mask(a) => a.mask_done(),
+            Want::Matte(m, n) => m.settled(*n),
+        }
+    }
+}
+
+thread_local! {
+    static WANTED: RefCell<Vec<Want>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn wish(w: Want) {
+    WANTED.with(|l| l.borrow_mut().push(w));
+}
+
+/// Ce qui a été remplacé faute de mieux depuis le dernier appel, dans ce fil d'exécution.
+pub fn wanted() -> Vec<Want> {
+    WANTED.with(|w| std::mem::take(&mut *w.borrow_mut()))
+}

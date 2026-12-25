@@ -2,17 +2,21 @@
 
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
+use crate::cut::{Brain, Cut, CutMode, Mask, Net};
 use crate::presets::{LoopMotion, Motion};
 use crate::ramp::{Pace, Ramp};
 use crate::video::{Shot, Video};
+use crate::want::{Want, wish};
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
 
-/// 2 : ajout des sons.
-pub const FORMAT_VERSION: u32 = 5;
+/// 6 : fond supprimé.
+pub const FORMAT_VERSION: u32 = 6;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -363,6 +367,9 @@ pub struct ImageProps {
     /// Présent si `asset` désigne une vidéo du projet au lieu d'une image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<Take>,
+    /// Ce qui en est retiré.
+    #[serde(default, skip_serializing_if = "Cut::is_default")]
+    pub cut: Cut,
 }
 
 /// Vitesses possibles d'une vidéo.
@@ -995,8 +1002,18 @@ pub struct Asset {
     pub bytes: Vec<u8>,
     pub image: tiny_skia::Pixmap,
     /// Versions réduites de moitié en moitié, pour rester net une fois rétréci.
-    mips: std::sync::OnceLock<Vec<tiny_skia::Pixmap>>,
+    mips: OnceLock<Vec<tiny_skia::Pixmap>>,
+    /// Sujet reconnu, ou pourquoi il ne l'a pas été.
+    mask: OnceLock<Result<Mask, String>>,
+    seeking: AtomicBool,
+    /// Dernières découpes, par réglage et largeur.
+    cuts: Mutex<Vec<(Cut, u32, Arc<Asset>)>>,
 }
+
+/// Une découpe de photo occupe plus d'un gigaoctet pendant son calcul : jamais deux à la fois.
+static CUTTING: Mutex<()> = Mutex::new(());
+/// Découpes gardées par photo.
+const CUTS: usize = 3;
 
 const MAX_IMAGE: u32 = 4400;
 
@@ -1034,12 +1051,89 @@ impl Asset {
             }
             d[3] = s[3];
         }
-        Ok(Asset { name: name.into(), bytes, image: pm, mips: Default::default() })
+        Ok(Asset { name: name.into(), bytes, ..Asset::plain(pm) })
     }
 
     /// Image calculée, sans fichier derrière elle.
     pub fn plain(image: tiny_skia::Pixmap) -> Asset {
-        Asset { name: String::new(), bytes: Vec::new(), image, mips: Default::default() }
+        Asset {
+            name: String::new(),
+            bytes: Vec::new(),
+            image,
+            mips: OnceLock::new(),
+            mask: OnceLock::new(),
+            seeking: AtomicBool::new(false),
+            cuts: Mutex::default(),
+        }
+    }
+
+    /// Sujet de la photo, s'il est déjà reconnu.
+    pub fn mask_ready(&self) -> Option<&Mask> {
+        self.mask.get()?.as_ref().ok()
+    }
+
+    /// Vrai s'il n'y a plus rien à attendre.
+    pub fn mask_done(&self) -> bool {
+        self.mask.get().is_some()
+    }
+
+    /// Pourquoi le sujet n'a pas pu être reconnu.
+    pub fn mask_error(&self) -> Option<&str> {
+        self.mask.get()?.as_ref().err().map(String::as_str)
+    }
+
+    /// Cherche le sujet maintenant s'il ne l'est pas encore : cela prend plusieurs secondes.
+    pub fn find_mask(&self) -> Option<&Mask> {
+        let seek = || {
+            let _one = CUTTING.lock().unwrap_or_else(|e| e.into_inner());
+            // Le réseau ne regarde que mille points de côté : une photo déjà réduite va plus vite.
+            let small = self.level(1200.0 / self.image.width().min(self.image.height()) as f32);
+            let work = || Brain::load(Net::Photo)?.mask(small, None);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Err("Le détourage a échoué".into()))
+        };
+        self.mask.get_or_init(seek).as_ref().ok()
+    }
+
+    /// Cherche le sujet en tâche de fond, une seule fois.
+    pub fn seek_mask(self: &Arc<Self>) {
+        if !self.mask_done() && !self.seeking.swap(true, Relaxed) {
+            let me = self.clone();
+            std::thread::spawn(move || _ = me.find_mask());
+        }
+    }
+
+    /// Photo telle qu'elle se montre. Tant que son sujet n'est pas reconnu, elle reste entière.
+    pub fn shown(self: &Arc<Self>, cut: &Cut, scale: f32) -> Arc<Asset> {
+        if cut.is_none() {
+            return self.clone();
+        }
+        self.cut(cut, scale).unwrap_or_else(|| {
+            if !self.mask_done() {
+                wish(Want::Mask(self.clone()));
+            }
+            self.clone()
+        })
+    }
+
+    /// Photo découpée, à la taille où elle s'affiche. `None` tant que le sujet n'est pas reconnu.
+    pub fn cut(&self, cut: &Cut, scale: f32) -> Option<Arc<Asset>> {
+        let mask = match cut.mode {
+            CutMode::Auto => Some(self.mask_ready()?),
+            _ => None,
+        };
+        let img = self.level(scale);
+        let cuts = || self.cuts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cuts().iter().find(|c| c.1 == img.width() && c.0 == *cut) {
+            return Some(c.2.clone());
+        }
+        let out = Arc::new(Asset::plain(crate::cut::apply(img, mask, cut)));
+        let mut cuts = cuts();
+        cuts.push((cut.clone(), img.width(), out.clone()));
+        if cuts.len() > CUTS {
+            cuts.remove(0);
+        }
+        Some(out)
     }
 
     /// Niveau le plus réduit qui garde au moins un pixel source par pixel affiché.
@@ -1085,24 +1179,42 @@ fn halve(p: &tiny_skia::Pixmap) -> Option<tiny_skia::Pixmap> {
 struct AssetFile {
     name: String,
     data: String,
+    /// Sujet déjà reconnu, en PNG gris.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mask: Option<String>,
 }
 
 impl AssetFile {
     fn new(name: &str, bytes: &[u8]) -> AssetFile {
-        AssetFile { name: name.into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) }
+        AssetFile { name: name.into(), data: BASE64.encode(bytes), mask: None }
     }
+}
+
+fn mask_to_text(m: &Mask) -> Option<String> {
+    let mut b = Vec::new();
+    let png = image::codecs::png::PngEncoder::new(&mut b);
+    let (w, h) = (m.w as u32, m.h as u32);
+    image::ImageEncoder::write_image(png, &m.data, w, h, image::ExtendedColorType::L8).ok()?;
+    Some(BASE64.encode(b))
+}
+
+fn mask_from_text(s: &str) -> Option<Mask> {
+    let b = BASE64.decode(s).ok()?;
+    let img = image::load_from_memory_with_format(&b, image::ImageFormat::Png).ok()?.into_luma8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    (w > 1 && h > 1).then(|| Mask { w, h, data: img.into_raw() })
 }
 
 /// Décode tous les fichiers à la fois : plusieurs photos ou musiques s'ouvrent aussi vite qu'une.
 fn load_files<'de, D: Deserializer<'de>, T: Send + Sync>(
     d: D,
-    decode: impl Fn(&str, Vec<u8>) -> Result<T, String> + Sync,
+    decode: impl Fn(&str, Vec<u8>, Option<String>) -> Result<T, String> + Sync,
 ) -> Result<BTreeMap<u64, Arc<T>>, D::Error> {
     use serde::de::Error;
     let raw = BTreeMap::<u64, AssetFile>::deserialize(d)?;
     let one = &|a: AssetFile| {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(&a.data).map_err(|e| e.to_string())?;
-        decode(&a.name, bytes).map(Arc::new)
+        let bytes = BASE64.decode(&a.data).map_err(|e| e.to_string())?;
+        decode(&a.name, bytes, a.mask).map(Arc::new)
     };
     std::thread::scope(|sc| {
         let jobs: Vec<_> = raw.into_iter().map(|(id, a)| (id, sc.spawn(move || one(a)))).collect();
@@ -1138,11 +1250,21 @@ fn load_videos<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, Arc<Vide
 }
 
 fn save_assets<S: Serializer>(m: &BTreeMap<u64, Arc<Asset>>, s: S) -> Result<S::Ok, S::Error> {
-    s.collect_map(m.iter().map(|(id, a)| (id, AssetFile::new(&a.name, &a.bytes))))
+    s.collect_map(m.iter().map(|(id, a)| {
+        let mask = a.mask_ready().and_then(mask_to_text);
+        (id, AssetFile { mask, ..AssetFile::new(&a.name, &a.bytes) })
+    }))
 }
 
 fn load_assets<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, Arc<Asset>>, D::Error> {
-    load_files(d, Asset::decode)
+    load_files(d, |name, bytes, mask| {
+        let a = Asset::decode(name, bytes)?;
+        // Une découpe abîmée se recalcule.
+        if let Some(m) = mask.as_deref().and_then(mask_from_text) {
+            _ = a.mask.set(Ok(m));
+        }
+        Ok(a)
+    })
 }
 
 fn save_audios<S: Serializer>(m: &BTreeMap<u64, Arc<Audio>>, s: S) -> Result<S::Ok, S::Error> {
@@ -1150,7 +1272,7 @@ fn save_audios<S: Serializer>(m: &BTreeMap<u64, Arc<Audio>>, s: S) -> Result<S::
 }
 
 fn load_audios<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, Arc<Audio>>, D::Error> {
-    load_files(d, Audio::decode)
+    load_files(d, |name, bytes, _| Audio::decode(name, bytes))
 }
 
 // ---------------------------------------------------------------- scènes
@@ -1439,6 +1561,52 @@ impl Project {
         let id = p.new_id();
         p.scenes.push(Scene::new(id, "Scène 1", 5.0, Fill::solid(Color::hex(0xF1E3C6))));
         p
+    }
+
+    /// Passe en revue les vidéos visibles à ces instants : rang de l'instant, calque, vidéo, image montrée.
+    pub fn each_shot(
+        &self,
+        times: impl Iterator<Item = f64>,
+        mut f: impl FnMut(usize, &ImageProps, &Arc<Video>, Shot),
+    ) {
+        for (i, t) in times.enumerate() {
+            let Some((k, lt)) = self.locate(t) else { return };
+            let s = &self.scenes[k];
+            // Pendant la transition, on voit aussi la première image de la scène suivante.
+            let next = self.scenes.get(k + 1).filter(|_| lt >= s.duration - s.transition.dur as f64 - 1e-6);
+            for (s, lt) in [(s, lt)].into_iter().chain(next.map(|s| (s, 0.0))) {
+                for l in s.layers.iter().filter(|l| l.active_at(lt)) {
+                    if let Kind::Image(p) = &l.kind
+                        && let (Some(take), Some(v)) = (&p.video, self.videos.get(&p.asset))
+                    {
+                        f(i, p, v, take.shot(lt - l.start, v.duration));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Images de chaque vidéo où il faut détourer des personnes pour montrer ces instants.
+    pub fn people(&self, times: impl Iterator<Item = f64>) -> BTreeMap<u64, BTreeSet<u32>> {
+        let mut out: BTreeMap<u64, BTreeSet<u32>> = self.videos.keys().map(|id| (*id, BTreeSet::new())).collect();
+        self.each_shot(times, |_, p, v, shot| {
+            if p.cut.mode == CutMode::Auto {
+                out.entry(p.asset).or_default().extend(v.ranks(shot));
+            }
+        });
+        out
+    }
+
+    /// Photos dont il faut reconnaître le sujet.
+    pub fn subjects(&self) -> Vec<&Arc<Asset>> {
+        let layers = self.scenes.iter().flat_map(|s| &s.layers).filter(|l| l.visible);
+        let ids: BTreeSet<u64> = layers
+            .filter_map(|l| match &l.kind {
+                Kind::Image(i) if i.video.is_none() && i.cut.mode == CutMode::Auto => Some(i.asset),
+                _ => None,
+            })
+            .collect();
+        ids.iter().filter_map(|id| self.assets.get(id)).collect()
     }
 
     /// Vrai si les deux projets donnent les mêmes images. Le son n'y change rien.
@@ -1730,6 +1898,59 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_travels_with_the_project() {
+        let png = tiny_skia::Pixmap::new(30, 20).unwrap().encode_png().unwrap();
+        let a = Asset::decode("logo.png", png).unwrap();
+        let mask = Mask { w: 4, h: 3, data: (0..12).map(|i| i * 20).collect() };
+        a.mask.set(Ok(mask.clone())).unwrap();
+        let mut p = project(vec![]);
+        let asset = p.new_id();
+        p.assets.insert(asset, Arc::new(a));
+        let touches = vec![crate::Touch { keep: false, size: 0.1, points: vec![vec2(0.5, 0.25), vec2(1.0, 1.0)] }];
+        let cut = Cut { mode: CutMode::Auto, edge: -0.3, touches, ..Cut::default() };
+        let size = vec2(30.0, 20.0).into();
+        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut });
+        p.scenes[0].layers.push(Layer::new(9, "photo", kind, 0.0, 1.0));
+        let s = p.to_json().unwrap();
+        let q = Project::from_json(&s).unwrap();
+        assert_eq!(p, q);
+        // Le sujet n'est pas à chercher de nouveau.
+        assert_eq!(q.assets[&asset].mask_ready(), Some(&mask));
+        assert_eq!(q.subjects().len(), 1);
+        // Un masque illisible se recalcule, la photo reste.
+        let text = mask_to_text(&mask).unwrap();
+        let q = Project::from_json(&s.replace(&text, "AAAA")).unwrap();
+        assert!(!q.assets[&asset].mask_done());
+        // Une photo sans découpe n'écrit rien de plus qu'avant.
+        let Kind::Image(i) = &mut p.scenes[0].layers.last_mut().unwrap().kind else { panic!() };
+        i.cut = Cut::default();
+        assert!(!p.to_json().unwrap().contains("\"cut\""));
+    }
+
+    #[test]
+    fn a_cut_photo_is_made_at_the_size_it_shows() {
+        let mut pm = tiny_skia::Pixmap::new(800, 400).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        let a = Arc::new(Asset::plain(pm));
+        let cut = Cut { mode: CutMode::Auto, ..Cut::default() };
+        _ = crate::want::wanted();
+        // Pas encore reconnue : entière, et attendue.
+        assert!(Arc::ptr_eq(&a.shown(&cut, 1.0), &a));
+        assert_eq!(crate::want::wanted().len(), 1);
+        let data = (0..64).map(|i| if i % 8 < 4 { 255 } else { 0 }).collect();
+        a.mask.set(Ok(Mask { w: 8, h: 8, data })).unwrap();
+        for (scale, w) in [(1.0, 800), (0.6, 800), (0.5, 400), (0.1, 100)] {
+            let c = a.shown(&cut, scale);
+            assert_eq!(c.image.width(), w);
+            let at = |x: u32| c.image.pixel(x, w / 4).unwrap().alpha();
+            assert_eq!((at(w / 8), at(w * 7 / 8)), (255, 0));
+            // La même demande ne refait rien.
+            assert!(Arc::ptr_eq(&a.shown(&cut, scale), &c));
+        }
+        assert!(Arc::ptr_eq(&a.shown(&Cut::default(), 1.0), &a) && crate::want::wanted().is_empty());
+    }
+
+    #[test]
     fn newer_or_broken_files_are_refused_with_a_message() {
         let mut p = project(vec![]);
         p.version = 99;
@@ -1762,7 +1983,7 @@ mod tests {
     fn inserted_scenes_bring_their_images_without_id_clash() {
         let img = |asset| {
             let size = vec2(10.0, 10.0).into();
-            Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None })
+            Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut: Default::default() })
         };
         let png = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
         let mut p = project(vec![Layer::new(1, "a", img(2), 0.0, 5.0)]);

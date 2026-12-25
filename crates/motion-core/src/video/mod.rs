@@ -5,10 +5,12 @@ mod color;
 mod decode;
 mod index;
 mod light;
+mod matte;
 mod mkv;
 mod mp4;
 
-pub use light::{Want, wanted};
+pub use light::Light;
+pub use matte::{For, Matte};
 
 use crate::audio::Audio;
 use crate::model::Asset;
@@ -16,8 +18,11 @@ use crate::pace::Paced;
 use crate::ramp::Pace;
 use decode::{Planes, Reader};
 use index::{Index, SoundOnly, Tint};
-use light::{Handle, Light};
-use std::collections::HashSet;
+use crate::cut::{self, Cut, CutMode};
+use crate::want::{Want, wish};
+use light::Handle;
+use matte::Sight;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -48,6 +53,9 @@ struct Opened {
     pool: Mutex<Pool>,
     poster: Arc<Asset>,
     light: OnceLock<Handle>,
+    /// Personnes détourées, si le projet le demande.
+    matte: OnceLock<matte::Handle>,
+    sight: Sight,
     sound: OnceLock<Result<Arc<Audio>, String>>,
     /// Le son aux vitesses utilisées dans le projet.
     paces: Mutex<Vec<Arc<Paced>>>,
@@ -146,6 +154,8 @@ impl Video {
             pool: Mutex::new(pool),
             poster: Arc::new(Asset::plain(poster)),
             light: OnceLock::new(),
+            matte: OnceLock::new(),
+            sight: Sight::Net,
             sound: OnceLock::new(),
             paces: Mutex::default(),
             pacing: AtomicBool::new(false),
@@ -153,6 +163,13 @@ impl Video {
         };
         let duration = index.duration;
         Ok(Video { name, path: path.into(), width, height, duration, file: Some(opened) })
+    }
+
+    /// Même vidéo, avec une autre façon de reconnaître le sujet.
+    #[cfg(test)]
+    fn seen_by(mut self, look: fn(&tiny_skia::Pixmap) -> cut::Mask) -> Video {
+        self.file.as_mut().unwrap().sight = Sight::Fake(look);
+        self
     }
 
     /// Vidéo dont le fichier n'est plus là : on se souvient de sa taille et de sa durée.
@@ -199,25 +216,66 @@ impl Video {
     /// Image montrée à cet instant du fichier, prise dans l'original.
     /// `scale` : pixels affichés par pixel de vidéo.
     pub fn picture(&self, shot: impl Into<Shot>, scale: f32) -> Option<Arc<Asset>> {
+        self.picture_cut(shot, scale, &Cut::default())
+    }
+
+    /// Même image, sans son fond.
+    pub fn picture_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut) -> Option<Arc<Asset>> {
         let f = self.file.as_ref()?;
         let shrink = (1.0 / scale.max(1e-4)).log2().floor().clamp(0.0, 5.0) as u32;
+        let one = |n: usize| Some(f.trim(self.exact(f, n, shrink)?, n, 1.0, cut));
         match f.ranks(shot.into()) {
-            (a, None) => self.exact(f, a, shrink),
-            (a, Some((b, k))) => melt(self.exact(f, a, shrink)?, self.exact(f, b, shrink)?, k),
+            (a, None) => one(a),
+            (a, Some((b, k))) => melt(one(a)?, one(b)?, k),
         }
     }
 
     /// Même image, prise dans la copie légère si elle est prête ou en préparation.
     pub fn sketch(&self, shot: impl Into<Shot>, scale: f32) -> Option<Arc<Asset>> {
+        self.sketch_cut(shot, scale, &Cut::default())
+    }
+
+    pub fn sketch_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut) -> Option<Arc<Asset>> {
         let (f, shot) = (self.file.as_ref()?, shot.into());
-        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.picture(shot, scale) };
-        let one = |n: usize| l.picture(n);
+        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.picture_cut(shot, scale, cut) };
+        let one = |n: usize| {
+            let (n, a) = l.picture(n)?;
+            let small = scale * self.width as f32 / a.image.width() as f32;
+            Some(f.trim(a, n, small, cut))
+        };
         let two = shot.soft.and_then(|speed| {
             let (a, b) = l.around(f.index.begun(shot.t))?;
             let k = f.index.share(a, b, shot.t, speed, f.index.usual.max(1.0 / light::FPS));
             (k > FAINT).then(|| if k < 1.0 - FAINT { melt(one(a)?, one(b)?, k) } else { one(b) })
         });
         two.unwrap_or_else(|| one(f.index.at(shot.t))).or_else(|| Some(f.poster.clone()))
+    }
+
+    /// Rangs des images qui servent à montrer cet instant.
+    pub fn ranks(&self, shot: Shot) -> impl Iterator<Item = u32> + use<> {
+        let r = self.file.as_ref().map(|f| f.ranks(shot));
+        r.into_iter().flat_map(|(a, b)| [Some(a), b.map(|b| b.0)]).flatten().map(|n| n as u32)
+    }
+
+    /// Détoure en tâche de fond les personnes de ces images. `start` : celle par où commencer.
+    /// `dir` garde le résultat d'une fois sur l'autre.
+    pub fn find_people(&self, who: For, ranks: BTreeSet<u32>, start: Option<u32>, dir: Option<&Path>) {
+        let Some(f) = &self.file else { return };
+        if ranks.is_empty() && f.matte.get().is_none() {
+            return;
+        }
+        let new = || Matte::new(&self.path, f.index.clone(), f.tint, f.sight, dir);
+        f.matte.get_or_init(new).need(who, ranks, start);
+    }
+
+    /// Part déjà détourée. Rien quand il n'y a plus rien à attendre.
+    pub fn people_progress(&self, who: For) -> Option<f32> {
+        self.file.as_ref()?.matte.get()?.progress(who)
+    }
+
+    /// Pourquoi les personnes n'ont pas pu être détourées.
+    pub fn people_error(&self) -> Option<&str> {
+        self.file.as_ref()?.matte.get()?.error()
     }
 
     fn exact(&self, f: &Opened, n: usize, shrink: u32) -> Option<Arc<Asset>> {
@@ -378,6 +436,27 @@ fn why(e: &str) -> String {
 const FAINT: f32 = 0.04;
 
 impl Opened {
+    /// Retire le fond de l'image de rang `n`. Tant que son masque n'est pas prêt, elle reste entière.
+    fn trim(&self, a: Arc<Asset>, n: usize, scale: f32, cut: &Cut) -> Arc<Asset> {
+        let mask = match cut.mode {
+            CutMode::Keep => return a,
+            CutMode::Key => None,
+            CutMode::Auto => {
+                let Some(matte) = self.matte.get() else { return a };
+                let Some(m) = matte.mask(n) else {
+                    if matte.error().is_none() {
+                        wish(Want::Matte(Arc::clone(matte), n));
+                    }
+                    return a;
+                };
+                Some(m)
+            }
+        };
+        // Le pinceau suit une photo, pas un sujet qui bouge.
+        let cut = Cut { touches: Vec::new(), ..cut.clone() };
+        Arc::new(Asset::plain(cut::apply(a.level(scale), mask.as_deref(), &cut)))
+    }
+
     /// Rang de l'image à montrer, et de la suivante avec sa part quand elles se fondent.
     fn ranks(&self, shot: Shot) -> (usize, Option<(usize, f32)>) {
         let (index, alone) = (&self.index, self.index.at(shot.t));

@@ -3,6 +3,7 @@
 
 pub mod anim;
 pub mod audio;
+pub mod cut;
 pub mod export;
 pub mod geom;
 pub mod globe;
@@ -17,9 +18,11 @@ pub mod sync;
 pub mod templates;
 pub mod text;
 pub mod video;
+pub mod want;
 
 pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
+pub use cut::{Cut, CutMode, Touch};
 pub use model::*;
 pub use ramp::{Pace, Ramp, RampKind};
 pub use rhythm::Beat;
