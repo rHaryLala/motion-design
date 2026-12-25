@@ -421,4 +421,46 @@ mod tests {
         s.finish(old, 0, false, img(), Vec::new());
         assert!(Arc::ptr_eq(&s.best().unwrap(), &new));
     }
+
+    #[test]
+    fn provisional_pictures_are_redone_once_the_video_is_ready() {
+        use motion_core::{ImageProps, Kind, Layer, Take, Video, vec2};
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../motion-core/tests/videos/images-b.mp4");
+        let v = Arc::new(Video::open(file.as_ref()).unwrap());
+        let mut p = Project::blank(Aspect::Wide);
+        let asset = p.keep_video(v.clone());
+        let size = vec2(1920.0, 1152.0).into();
+        let look = Default::default();
+        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look, video: Some(Take::default()) });
+        let mut l = Layer::new(p.new_id(), "video", kind, 0.0, 2.0);
+        l.pos = vec2(960.0, 540.0).into();
+        p.scenes[0].layers.push(l);
+
+        let e = Engine::new(&egui::Context::default());
+        let (t, width) = (1.5, 160);
+        let frame = (t * preview_fps(&p) as f64).round() as u32;
+        let dir = std::env::temp_dir().join(format!("motion-apercus-{}", std::process::id()));
+        v.prepare(&dir);
+        let since = std::time::Instant::now();
+        let last = loop {
+            if since.elapsed().as_secs() >= 5 {
+                let s = lock(&e.shared);
+                panic!(
+                    "l'image provisoire n'a pas été refaite : {:?}, {} provisoires, {} en cours, {:?}",
+                    v.progress(), s.rough.len(), s.busy.len(), s.cache.keys()
+                );
+            }
+            e.update(&p, t, false, true, width, 0.0..2.0);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let s = lock(&e.shared);
+            if v.progress().is_none() && s.rough.is_empty() && s.busy.is_empty()
+                && let Some(i) = s.cache.get(&frame)
+            {
+                break i.clone();
+            }
+        };
+        let want = draw(&p, t, last.width() as u32, Quality::Draft).0;
+        assert_eq!(*last, want);
+        _ = std::fs::remove_dir_all(dir);
+    }
 }

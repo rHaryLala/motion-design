@@ -133,6 +133,14 @@ pub enum Media {
 }
 
 impl Media {
+    /// Nom du calque qui montre ce fichier.
+    fn name(&self) -> String {
+        match self {
+            Media::Image(a) => a.name.clone(),
+            Media::Video(v) => v.path.file_stem().map_or(v.name.clone(), |n| n.to_string_lossy().into_owned()),
+        }
+    }
+
     fn size(&self) -> (f32, f32) {
         match self {
             Media::Image(a) => (a.image.width() as f32, a.image.height() as f32),
@@ -433,6 +441,7 @@ impl Doc {
         if let Some(id) = on
             && let Some(Kind::Image(_)) = self.scene().layer(id).map(|l| &l.kind)
         {
+            let (new, old) = (m.name(), self.media_of(self.scene().layer(id).unwrap()).map(|m| m.name()));
             let (asset, video) = match m {
                 Media::Image(a) => {
                     let id = self.project.new_id();
@@ -442,6 +451,10 @@ impl Doc {
                 Media::Video(v) => (self.project.keep_video(v), true),
             };
             let l = self.scene_mut().layer_mut(id).unwrap();
+            // Le calque porte le nom de son fichier tant qu'on ne l'a pas renommé.
+            if old.is_some_and(|n| n == l.name) {
+                l.name = new;
+            }
             let Kind::Image(p) = &mut l.kind else { unreachable!() };
             p.asset = asset;
             // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son.
@@ -454,12 +467,12 @@ impl Doc {
             self.sel = Some(id);
             return id;
         }
+        let name = m.name();
         let a = match m {
             Media::Image(a) => a,
-            Media::Video(v) => return self.add_video(v),
+            Media::Video(v) => return self.add_video(v, &name),
         };
         let (w, h) = (self.project.width as f32, self.project.height as f32);
-        let name = a.name.clone();
         let size = (w * 0.8 / iw).min(h * 0.8 / ih) * iw.max(ih);
         let kind = self.photo(a, size, PhotoLook::default());
         let id = self.project.new_id();
@@ -473,14 +486,13 @@ impl Doc {
 
     /// Pose une vidéo. Au format du projet, elle remplit l'image derrière les titres ;
     /// sinon elle tient en entier, devant.
-    fn add_video(&mut self, v: Arc<Video>) -> u64 {
+    fn add_video(&mut self, v: Arc<Video>, name: &str) -> u64 {
         let (w, h) = (self.project.width as f32, self.project.height as f32);
         let (iw, ih) = (v.width as f32, v.height as f32);
         let (kx, ky) = (w / iw, h / ih);
         let full = (0.8..=1.25).contains(&(kx / ky));
         let k = if full { kx.max(ky) } else { kx.min(ky) };
         let length = v.duration;
-        let name = v.path.file_stem().map_or(v.name.clone(), |n| n.to_string_lossy().into_owned());
         let asset = self.project.keep_video(v);
         let size = vec2(iw * k, ih * k).into();
         let look = PhotoLook::default();
@@ -489,7 +501,7 @@ impl Doc {
         if self.scene().layers.is_empty() {
             self.scene_mut().set_duration(length);
         }
-        let mut l = Layer::new(id, &name, kind, 0.0, self.scene().duration);
+        let mut l = Layer::new(id, name, kind, 0.0, self.scene().duration);
         l.pos = vec2(w / 2.0, h / 2.0).into();
         let layers = &self.scene().layers;
         let backs = layers.iter().take_while(|l| covers(&self.project, l, l.rest_time() - l.start)).count();
@@ -497,6 +509,15 @@ impl Doc {
         self.scene_mut().layers.insert(at, l);
         self.sel = Some(id);
         id
+    }
+
+    /// Fichier montré par un calque.
+    fn media_of(&self, l: &Layer) -> Option<Media> {
+        match &l.kind {
+            Kind::Image(i) if i.video.is_some() => self.project.videos.get(&i.asset).cloned().map(Media::Video),
+            Kind::Image(i) => self.project.assets.get(&i.asset).cloned().map(Media::Image),
+            _ => None,
+        }
     }
 
     /// Vidéo montrée par le calque choisi.
@@ -604,11 +625,7 @@ impl Doc {
         }
         let l = self.layer().cloned()?;
         let name = l.name.clone();
-        let media = match &l.kind {
-            Kind::Image(i) if i.video.is_some() => self.project.videos.get(&i.asset).cloned().map(Media::Video),
-            Kind::Image(i) => self.project.assets.get(&i.asset).cloned().map(Media::Image),
-            _ => None,
-        };
+        let media = self.media_of(&l);
         self.clipboard = Some(Clip::Layer(l, media));
         Some(name)
     }
@@ -1020,6 +1037,12 @@ mod tests {
         // Une vidéo d'un autre format se pose devant.
         let tall = d.import(Media::Video(video("telephone.mp4")), None, None, 0.0);
         assert_eq!(names(&d), [tall, title, id, back]);
+        // Le nom suit le fichier, sauf si on l'a changé.
+        d.import(Media::Video(video("iphone.mov")), Some(tall), None, 0.0);
+        assert_eq!(d.layer().unwrap().name, "iphone");
+        d.layer_mut().unwrap().name = "Mon plan".into();
+        d.import(Media::Video(video("images-b.mp4")), Some(tall), None, 0.0);
+        assert_eq!(d.layer().unwrap().name, "Mon plan");
     }
 
     #[test]

@@ -915,6 +915,7 @@ impl App {
                         "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
                         "Glisse les calques et les scènes pour changer leur ordre.",
                         "Double-clique sur un texte pour l'écrire.",
+                        "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
                         "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
                         "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
                         "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",

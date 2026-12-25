@@ -12,15 +12,26 @@ POUR COMMENCER
 3. Glisse des effets et des animations depuis la gauche sur un calque,
    dans l'image ou dans la timeline.
 4. Range les calques et les scènes en les glissant.
-5. Ajoute ta musique : clique sous les calques, ou glisse le fichier depuis l'Explorateur.
-6. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
+5. Ajoute tes vidéos : clique sur « Vidéo », ou glisse le fichier sur l'image.
+6. Ajoute ta musique : clique sous les calques, ou glisse le fichier depuis l'Explorateur.
+7. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
+
+LES VIDÉOS
+Formats lus : MP4, MOV et MKV en H.264 ou H.265 (téléphones, enregistrements d'écran), jusqu'à 20 minutes.
+Les vidéos téléchargées de YouTube sont souvent en VP9 ou AV1 : le logiciel le dit et ne les lit pas.
+Lâche une vidéo sur la photo d'un modèle pour la remplacer. Elle garde ses animations et ses effets.
+Tire les bords de sa barre dans la timeline pour la couper. À droite, glisse le cadre vert
+sur la bande d'images pour choisir le passage, règle son volume, ou mets-la en boucle.
+Une copie légère se prépare pour l'aperçu ; l'export utilise toujours ta vidéo d'origine.
+Garde le fichier d'origine : le projet retient où il est, sans le copier.
+Si tu le déplaces, le logiciel te demande de le retrouver.
 
 LE SON
 Formats lus : MP3, WAV, M4A, OGG, FLAC, AIFF, jusqu'à 20 minutes par fichier.
 La musique joue sur toute la vidéo et s'éteint en douceur à la fin.
 Un son court se place à la tête de lecture ; glisse-le pour le caler sur l'image.
 Les poignées rondes règlent les fondus. Volume et boucle sont dans le panneau de droite.
-Le son est rangé dans le projet : tu peux déplacer le fichier d'origine.
+La musique est rangée dans le projet : tu peux déplacer le fichier d'origine.
 Pour publier ta vidéo, utilise une musique dont tu as les droits.
 
 LE RYTHME

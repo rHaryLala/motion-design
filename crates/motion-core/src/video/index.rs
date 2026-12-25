@@ -163,7 +163,7 @@ impl Index {
 
 /// Nom courant d'un format qu'on ne sait pas lire.
 pub fn refused(name: &str) -> String {
-    format!("ses images sont en {name}. Convertis-la en MP4 (H.264), ce que font la plupart des logiciels")
+    format!("ses images sont en {name}. Convertis-la d'abord en MP4 (H.264)")
 }
 
 /// Lecture d'entiers dans un tableau d'octets, sans jamais en sortir.

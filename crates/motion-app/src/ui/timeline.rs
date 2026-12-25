@@ -578,6 +578,13 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
         let zero = bar.left() - lead as f32 * ax.px;
         film::strip(app, &p, v, seen, zero, 1.0 / ax.px as f64, |t| k.source(t - lead, total));
         p.rect_filled(seen, 4, if l.visible { Color32::from_black_alpha(70) } else { Color32::from_black_alpha(190) });
+        // Passé la fin du fichier, l'image est arrêtée.
+        let end = ax.x(l.start + k.left(total));
+        if !k.looped && end < seen.right() - 2.0 {
+            let still = seen.with_min_x(end.max(seen.left()));
+            p.rect_filled(still, 4, Color32::from_black_alpha(110));
+            p.vline(still.left(), seen.y_range(), Stroke::new(1.0, Color32::from_white_alpha(170)));
+        }
         if let Some(x) = v.progress() {
             let w = seen.width() * x.clamp(0.0, 1.0);
             p.rect_filled(Rect::from_min_size(seen.left_bottom() - vec2(0.0, 2.5), vec2(w, 2.5)), 1, LIME);
