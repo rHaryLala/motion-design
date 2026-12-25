@@ -19,6 +19,7 @@ pub enum Effect {
     Gradient,
     Blur,
     MotionBlur,
+    Cut,
     Print,
     Mono,
     Slow,
@@ -27,7 +28,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 17] = [
+    pub const ALL: [(Effect, &'static str); 18] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -37,6 +38,7 @@ impl Effect {
         (Effect::Gradient, "Dégradé"),
         (Effect::MotionBlur, "Flou de vitesse"),
         (Effect::Blur, "Flou"),
+        (Effect::Cut, "Supprimer le fond"),
         (Effect::Print, "Photo imprimée"),
         (Effect::Mono, "Noir et blanc"),
         (Effect::Slow, "Ralenti"),
@@ -65,7 +67,7 @@ impl Effect {
     pub fn suits(self, k: &Kind) -> bool {
         let photo = matches!(k, Kind::Image(_));
         match self {
-            Effect::Print | Effect::Mono => photo,
+            Effect::Cut | Effect::Print | Effect::Mono => photo,
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)),
             Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
@@ -336,12 +338,14 @@ impl Doc {
             Drag::Loop(p) => l.repeat = Some(LoopMotion::new(p)),
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
+                    Effect::Cut => "Cet effet s'applique à une photo ou à une vidéo",
                     Effect::Print | Effect::Mono => "Cet effet s'applique à une photo",
                     e if e.paces() => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
                 });
             }
             Drag::Effect(Effect::Ramp(kind)) => self.add_ramp(id, kind, now),
+            Drag::Effect(Effect::Cut) => self.set_cut(id, CutMode::Auto, now),
             Drag::Effect(e) => match e.speed() {
                 Some(x) => self.set_speed(id, x),
                 None => effect(l, e, accent),
@@ -349,6 +353,75 @@ impl Doc {
             _ => return Some("Impossible de déposer ça sur un calque"),
         }
         None
+    }
+
+    /// Choisit ce qu'on retire d'une photo ou d'une vidéo. La couleur d'un fond uni est trouvée toute seule.
+    pub fn set_cut(&mut self, id: u64, mode: CutMode, now: f64) {
+        let Some(l) = self.scene().layer(id) else { return };
+        let Kind::Image(i) = &l.kind else { return };
+        let fresh = mode == CutMode::Key && i.cut.key == Cut::default().key;
+        let key = fresh.then(|| self.source(l, now)).flatten().map(|a| cut::backdrop(&a.image));
+        let Some(Kind::Image(i)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) else { return };
+        i.cut.mode = mode;
+        i.cut.key = key.unwrap_or(i.cut.key);
+    }
+
+    /// Le même projet, où ce calque garde son fond.
+    pub fn with_background(&self, id: u64) -> Project {
+        let mut p = self.project.clone();
+        if let Some(Kind::Image(i)) = p.scenes[self.scene].layer_mut(id).map(|l| &mut l.kind) {
+            i.cut.mode = CutMode::Keep;
+        }
+        p
+    }
+
+    /// Ce que montre un calque à cet instant de la scène, avant toute découpe.
+    fn source(&self, l: &Layer, now: f64) -> Option<Arc<Asset>> {
+        let Kind::Image(i) = &l.kind else { return None };
+        match &i.video {
+            None => self.project.assets.get(&i.asset).cloned(),
+            Some(take) => {
+                let v = self.project.videos.get(&i.asset)?;
+                let x = (now - l.start).clamp(0.0, l.len());
+                v.sketch(take.shot(x, v.duration), 1.0).or_else(|| v.poster().cloned())
+            }
+        }
+    }
+
+    /// Couleur d'origine d'un calque. `u`, `v` : place dans son image, de 0 à 1.
+    pub fn source_color(&self, l: &Layer, now: f64, u: f32, v: f32) -> Option<Color> {
+        let a = self.source(l, now)?;
+        let (w, h) = (a.image.width() as i32, a.image.height() as i32);
+        let (x, y) = ((u * w as f32) as i32, (v * h as f32) as i32);
+        // Une petite moyenne : un seul point porterait le grain de l'image.
+        let r = (w.max(h) / 300).clamp(1, 4);
+        let (mut sum, mut n) = ([0u32; 3], 0);
+        for q in y - r..=y + r {
+            for p in x - r..=x + r {
+                let at = (p.clamp(0, w - 1) as u32, q.clamp(0, h - 1) as u32);
+                let c = a.image.pixel(at.0, at.1)?.demultiply();
+                if c.alpha() > 128 {
+                    [c.red(), c.green(), c.blue()].iter().zip(&mut sum).for_each(|(c, s)| *s += *c as u32);
+                    n += 1;
+                }
+            }
+        }
+        let mean = |i: usize| ((sum[i] + n / 2) / n) as u8;
+        (n > 0).then(|| Color { r: mean(0), g: mean(1), b: mean(2), a: 255 })
+    }
+
+    /// Photo d'un calque, s'il en montre une.
+    pub fn picture(&self, id: u64) -> Option<(&Arc<Asset>, &Cut)> {
+        match &self.scene().layer(id)?.kind {
+            Kind::Image(i) if i.video.is_none() => Some((self.project.assets.get(&i.asset)?, &i.cut)),
+            _ => None,
+        }
+    }
+
+    pub fn set_touches(&mut self, id: u64, touches: Vec<Touch>) {
+        if let Some(Kind::Image(i)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
+            i.cut.touches = touches;
+        }
     }
 
     /// Pose un élément sur la scène. `at` : position, ou le centre ; `t` : instant de départ.
@@ -489,6 +562,8 @@ impl Doc {
             let len = l.len();
             let Kind::Image(p) = &mut l.kind else { unreachable!() };
             p.asset = asset;
+            // Les coups de pinceau suivaient l'ancienne image, et son fond avait sa couleur à lui.
+            (p.cut.touches, p.cut.key) = (Vec::new(), Cut::default().key);
             // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son et de vitesse.
             p.video = video.then(|| {
                 let old = p.video.unwrap_or_default();
@@ -501,6 +576,9 @@ impl Doc {
                 let k = (s.x / iw).min(s.y / ih).max(s.x.max(s.y) / iw.max(ih) * 0.8);
                 *s = vec2(iw * k, ih * k);
             });
+            let mode = p.cut.mode;
+            let start = l.start;
+            self.set_cut(id, mode, start);
             self.sel = Some(id);
             return id;
         }
@@ -879,8 +957,8 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
     let photo = matches!(l.kind, Kind::Image(_));
     let dark = Color::BLACK;
     match e {
-        // Toute la scène peut être concernée : voir `set_speed`.
-        Effect::Slow | Effect::Fast | Effect::Ramp(_) => {}
+        // Ceux-là demandent plus que le calque : voir `set_speed` et `set_cut`.
+        Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut => {}
         Effect::Shadow => {
             l.shadow = Some(Shadow { color: dark.alpha(130), offset: vec2(12.0, 18.0), blur: 26.0 });
         }
@@ -1055,6 +1133,71 @@ mod tests {
         assert_eq!(d.apply(id, Drag::Effect(Effect::Glow), 0.0), None);
         d.sel = Some(id);
         assert!(luma(d.layer().unwrap().glow.as_ref().unwrap().color) > 60.0);
+    }
+
+    fn cut_of(d: &Doc) -> &Cut {
+        let Kind::Image(i) = &d.layer().unwrap().kind else { panic!() };
+        &i.cut
+    }
+
+    #[test]
+    fn removing_a_background_is_one_undo_step_and_keeps_the_brush() {
+        let mut d = doc();
+        let title = d.insert(Element::Title, None, 0.0);
+        assert!(d.apply(title, Drag::Effect(Effect::Cut), 0.0).unwrap().contains("photo"));
+        let id = d.insert(Element::Object(0), None, 0.0);
+        d.commit();
+        assert_eq!(d.apply(id, Drag::Effect(Effect::Cut), 0.0), None);
+        assert!(d.commit());
+        assert_eq!(cut_of(&d).mode, CutMode::Auto);
+        d.undo();
+        assert_eq!(cut_of(&d).mode, CutMode::Keep);
+        d.redo();
+        let touch = Touch { keep: true, size: 0.1, points: vec![vec2(0.5, 0.5)] };
+        d.set_touches(id, vec![touch.clone()]);
+        d.set_cut(id, CutMode::Keep, 0.0);
+        d.set_cut(id, CutMode::Auto, 0.0);
+        assert_eq!(cut_of(&d).touches, [touch]);
+        // Une autre photo n'a pas les mêmes contours : le détourage reste, les coups de pinceau non.
+        d.import(Media::Image(templates::object(2)), Some(id), None, 0.0);
+        assert_eq!((cut_of(&d).mode, cut_of(&d).touches.len()), (CutMode::Auto, 0));
+    }
+
+    /// Une image rouge avec un carré bleu au milieu.
+    fn plain(back: [u8; 3]) -> Media {
+        let mut p = motion_core::tiny_skia::Pixmap::new(200, 100).unwrap();
+        for (i, d) in p.data_mut().chunks_exact_mut(4).enumerate() {
+            let inside = (80..120).contains(&(i % 200)) && (30..70).contains(&(i / 200));
+            let c = if inside { [20, 40, 220] } else { back };
+            d.copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+        Media::Image(Arc::new(Asset::plain(p)))
+    }
+
+    #[test]
+    fn the_plain_colour_is_found_once_then_kept() {
+        let mut d = doc();
+        let id = d.import(plain([200, 30, 30]), None, None, 0.0);
+        d.set_cut(id, CutMode::Key, 0.0);
+        assert_eq!(cut_of(&d).key, Color::hex(0xC81E1E));
+        // Une couleur choisie à la main survit à un aller-retour.
+        let l = d.layer().unwrap().clone();
+        let blue = d.source_color(&l, 0.0, 0.5, 0.5).unwrap();
+        assert_eq!(blue, Color::hex(0x1428DC));
+        if let Kind::Image(i) = &mut d.layer_mut().unwrap().kind {
+            i.cut.key = blue;
+        }
+        d.set_cut(id, CutMode::Keep, 0.0);
+        d.set_cut(id, CutMode::Key, 0.0);
+        assert_eq!(cut_of(&d).key, blue);
+        // Le fond d'une autre photo est à chercher de nouveau.
+        d.import(plain([30, 160, 60]), Some(id), None, 0.0);
+        assert_eq!((cut_of(&d).mode, cut_of(&d).key), (CutMode::Key, Color::hex(0x1EA03C)));
+        // Une vidéo donne la couleur de l'image affichée.
+        let id = d.import(Media::Video(video("images-b.mp4")), None, None, 0.0);
+        let l = d.scene().layer(id).unwrap().clone();
+        let c = d.source_color(&l, 0.5, 0.05, 0.05).unwrap();
+        assert!(c.r > 170 && c.g < 90, "{c:?}");
     }
 
     #[test]

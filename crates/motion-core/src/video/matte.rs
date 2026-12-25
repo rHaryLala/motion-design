@@ -112,6 +112,11 @@ impl Matte {
         }
     }
 
+    /// Image à faire en premier, même si le calcul est déjà lancé.
+    pub fn first(&self, n: u32) {
+        self.start.store(n, Relaxed);
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.error.get().map(String::as_str)
     }
@@ -230,7 +235,13 @@ impl Matte {
             });
             let mut sent: HashSet<u32> = HashSet::new();
             let (mut from, mut lane) = (self.start.load(Relaxed), 0);
+            let mut asked = from;
             'all: while !self.stop.load(Relaxed) {
+                // On regarde ailleurs : la suite se fait là.
+                let start = self.start.load(Relaxed);
+                if start != asked {
+                    (from, asked) = (start, start);
+                }
                 let Some(n) = self.missing(from, &sent) else {
                     if from == 0 {
                         break;
@@ -283,7 +294,10 @@ impl Matte {
         let shrink = (p.w.max(p.h) as f32 / 736.0).log2().floor().max(0.0) as u32;
         let img = color::to_rgba(p, self.tint, self.index.track.turn, shrink).ok_or("image vide")?;
         match (self.sight, brain) {
-            (Sight::Net, Some(b)) => b.mask(&img, Some(pool)),
+            (Sight::Net, Some(b)) => b.mask(&img, Some(pool)).map(|mut m| {
+                drop_islands(&mut m);
+                m
+            }),
             #[cfg(test)]
             (Sight::Fake(f), _) => Ok(f(&img)),
             _ => Err("outil absent".into()),
@@ -338,6 +352,42 @@ impl Matte {
             *out = None;
         }
         self.done.write().unwrap_or_else(|e| e.into_inner()).insert(n, b.into());
+    }
+}
+
+/// Retire les petites taches sans lien avec le sujet : un reflet, un objet pris pour quelqu'un.
+fn drop_islands(m: &mut Mask) {
+    const SEEN: u8 = 40;
+    let (w, n) = (m.w, m.data.len());
+    let mut group = vec![0u32; n];
+    let mut sizes = vec![0usize];
+    let mut todo = Vec::new();
+    for i in 0..n {
+        if m.data[i] < SEEN || group[i] != 0 {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        sizes.push(0);
+        group[i] = id;
+        todo.push(i);
+        while let Some(i) = todo.pop() {
+            sizes[id as usize] += 1;
+            let x = i % w;
+            let near = [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (i >= w, i.wrapping_sub(w)), (i + w < n, i + w)];
+            for (_, j) in near.into_iter().filter(|(ok, _)| *ok) {
+                if m.data[j] >= SEEN && group[j] == 0 {
+                    group[j] = id;
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    // Une deuxième personne, même au loin, est bien plus grande que ça.
+    let least = sizes.iter().max().unwrap() / 60;
+    for (v, g) in m.data.iter_mut().zip(&group) {
+        if sizes[*g as usize] <= least && *g != 0 {
+            *v = 0;
+        }
     }
 }
 
@@ -481,6 +531,27 @@ mod tests {
         fs::write(&f, b"autre chose").unwrap();
         assert_eq!(go(&open("images-b.mp4", look), 0..30), 30);
         _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn small_islands_go_away_but_not_a_second_person() {
+        let mut m = Mask { w: 100, h: 60, data: vec![0; 6000] };
+        let mut block = |x0: usize, y0: usize, w: usize, h: usize| {
+            (0..w * h).for_each(|i| m.data[(y0 + i / w) * 100 + x0 + i % w] = 200);
+        };
+        block(10, 10, 40, 50);
+        block(70, 30, 10, 20);
+        block(60, 2, 4, 4);
+        // Un cheveu relié au sujet reste.
+        block(50, 20, 6, 1);
+        let before = m.data.clone();
+        drop_islands(&mut m);
+        let at = |x: usize, y: usize| m.data[y * 100 + x];
+        assert_eq!((at(61, 3), at(75, 40), at(55, 20), at(20, 20)), (0, 200, 200, 200));
+        assert_eq!(before.iter().zip(&m.data).filter(|(a, b)| a != b).count(), 16);
+        let mut none = Mask { w: 4, h: 4, data: vec![0; 16] };
+        drop_islands(&mut none);
+        assert_eq!(none.data, [0; 16]);
     }
 
     #[test]

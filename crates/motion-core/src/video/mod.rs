@@ -268,6 +268,13 @@ impl Video {
         f.matte.get_or_init(new).need(who, ranks, start);
     }
 
+    /// Image à détourer en premier : celle qu'on regarde.
+    pub fn people_first(&self, n: u32) {
+        if let Some(m) = self.file.as_ref().and_then(|f| f.matte.get()) {
+            m.first(n);
+        }
+    }
+
     /// Part déjà détourée. Rien quand il n'y a plus rien à attendre.
     pub fn people_progress(&self, who: For) -> Option<f32> {
         self.file.as_ref()?.matte.get()?.progress(who)
@@ -406,6 +413,8 @@ impl Video {
         if f.light.get().is_some() {
             return;
         }
+        // Prêt à servir dès la première demande, avec ce qu'une fois précédente a laissé.
+        f.matte.get_or_init(|| Matte::new(&self.path, f.index.clone(), f.tint, f.sight, Some(dir)));
         let light = Light::start(&self.path, f.index.clone(), f.tint, dir);
         _ = f.light.set(light);
         let me = Arc::downgrade(self);

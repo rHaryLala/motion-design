@@ -7,7 +7,8 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::geom::{Box2, Proj};
 use motion_core::scene::{content_area, layer_proj};
-use motion_core::{FillMode, Kind, Layer, Project, Scene, vec2 as v2};
+use motion_core::video::For;
+use motion_core::{CutMode, FillMode, Kind, Layer, Project, Scene, vec2 as v2};
 use std::sync::Arc;
 
 type P = (f32, f32);
@@ -21,11 +22,13 @@ pub struct State {
     view: Option<Cam>,
     /// Largeur de l'image affichée, en pixels d'écran.
     pub pixels: u32,
+    /// Calque dont on choisit la couleur de fond en cliquant dessus.
+    pub pick: Option<u64>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540 }
+        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540, pick: None }
     }
 }
 
@@ -204,6 +207,11 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
     let cam = Cam { canvas, k, drift, w, h };
     app.stage.view = Some(cam);
 
+    waiting(app, cam, &p);
+    if picking(app, ui, &resp, cam, &p) {
+        app.stage.grab = None;
+        return;
+    }
     if drops(app, ui, area, cam, &p) || app.play.is_some() {
         app.stage.grab = None;
         if resp.clicked() && app.play.is_some() {
@@ -212,6 +220,62 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
         return;
     }
     gestures(app, ui, &resp, cam, &p);
+}
+
+/// Dit sur l'image quels fonds sont en train de partir.
+fn waiting(app: &App, cam: Cam, p: &Painter) {
+    let (d, lt) = (&app.doc.project, app.scene_time());
+    for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt)) {
+        let Kind::Image(i) = &l.kind else { continue };
+        if i.cut.mode != CutMode::Auto {
+            continue;
+        }
+        let left = match &i.video {
+            None => d.assets.get(&i.asset).filter(|a| !a.mask_done()).map(|_| "Détourage…".into()),
+            Some(_) => {
+                let f = d.videos.get(&i.asset).and_then(|v| v.people_progress(For::Preview));
+                f.map(|f| format!("Détourage… {:.0} %", f * 100.0))
+            }
+        };
+        if let Some(s) = left {
+            let b = quad(d, l, lt - l.start).bounds();
+            let at = cam.to_screen(((b.x0 + b.x1) / 2.0, b.y1)) - vec2(0.0, 20.0);
+            tag(p, at.clamp(cam.canvas.min + vec2(70.0, 20.0), cam.canvas.max - vec2(70.0, 20.0)), &s);
+        }
+    }
+}
+
+/// Pipette : la couleur sous la souris devient celle du fond à retirer. Vrai tant qu'on choisit.
+fn picking(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bool {
+    let Some(id) = app.stage.pick else { return false };
+    let lt = app.scene_time();
+    let key = |l: &&Layer| matches!(&l.kind, Kind::Image(i) if i.cut.mode == CutMode::Key);
+    let Some(l) = app.doc.scene().layer(id).filter(key).filter(|l| app.doc.sel == Some(id) && l.active_at(lt)) else {
+        app.stage.pick = None;
+        return false;
+    };
+    let q = quad(&app.doc.project, l, lt - l.start);
+    p.add(Shape::closed_line(q.pts.map(|x| cam.to_screen(x)).to_vec(), Stroke::new(1.5, LIME)));
+    let Some(m) = ui.ctx().pointer_latest_pos().filter(|m| resp.rect.contains(*m)) else { return true };
+    let at = cam.from_screen(m);
+    let color = q.proj.inverse().filter(|_| q.contains(at, 0.0)).and_then(|inv| {
+        let (x, y) = Proj::unmap(&inv, at.0, at.1);
+        let (u, v) = ((x - q.area.x0) / q.area.w(), (y - q.area.y0) / q.area.h());
+        app.doc.source_color(l, lt, u, v)
+    });
+    if let Some(c) = color {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        let r = Rect::from_min_size(m + vec2(16.0, -46.0), Vec2::splat(34.0));
+        p.rect(r, 8, c32(c), Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+    }
+    if resp.clicked() || resp.drag_started() {
+        // Un clic à côté referme la pipette sans rien changer.
+        app.stage.pick = None;
+        if let (Some(c), Some(Kind::Image(i))) = (color, app.doc.layer_mut().map(|l| &mut l.kind)) {
+            i.cut.key = c;
+        }
+    }
+    true
 }
 
 /// Dépôt depuis la bibliothèque. Renvoie vrai tant qu'un objet survole l'image.

@@ -24,6 +24,7 @@ pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
 pub use cut::{Cut, CutMode, Touch};
 pub use model::*;
+pub use tiny_skia;
 pub use ramp::{Pace, Ramp, RampKind};
 pub use rhythm::Beat;
 pub use video::{Shot, Video};

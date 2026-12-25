@@ -4,11 +4,11 @@ use crate::doc::{Doc, Drag, Effect, Media};
 use crate::engine::{Engine, preview_fps};
 use crate::sound::Player;
 use crate::theme::*;
-use crate::ui::{export, home, inspector, library, sounds, stage, timeline};
+use crate::ui::{export, home, inspector, library, retouch, sounds, stage, timeline};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
-use motion_core::video;
-use motion_core::{Aspect, Asset, Audio, Kind, Project, Scene, Video};
+use motion_core::video::{self, For};
+use motion_core::{Aspect, Asset, Audio, CutMode, Kind, Layer, Project, Scene, Video};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -60,6 +60,7 @@ pub enum Dialog {
     Export,
     Unsaved(Next),
     Shortcuts,
+    Retouch,
     /// Des vidéos du projet ne sont plus là où elles étaient.
     Lost,
 }
@@ -120,6 +121,9 @@ pub struct App {
     pub export: export::State,
     pub home: home::State,
     pub dialog: Dialog,
+    pub retouch: Option<retouch::State>,
+    /// Projet dont les détourages de vidéo ont été demandés.
+    cut_for: Option<Project>,
     /// Demande de placer le curseur dans le champ de texte du calque choisi.
     pub focus_text: bool,
     pub ppp: f32,
@@ -178,6 +182,8 @@ impl App {
             export: Default::default(),
             home: home::State::new(),
             dialog: Dialog::None,
+            retouch: None,
+            cut_for: None,
             focus_text: false,
             ppp: 1.0,
             scene_seen: HashMap::new(),
@@ -222,6 +228,7 @@ impl App {
         self.timeline = Default::default();
         self.export.path = None;
         self.dialog = Dialog::None;
+        (self.retouch, self.cut_for) = (None, None);
         self.autosave = (Instant::now(), self.doc.project.clone());
         self.go_scene(0);
         self.prepare_videos();
@@ -234,6 +241,43 @@ impl App {
     fn prepare_videos(&self) {
         let dir = light_dir();
         self.doc.project.videos.values().for_each(|v| v.prepare(&dir));
+    }
+
+    /// Lance les détourages qui manquent. Vrai tant qu'il en reste.
+    fn prepare_cuts(&mut self) -> bool {
+        let p = &self.doc.project;
+        let photos = p.subjects();
+        photos.iter().for_each(|a| a.seek_mask());
+        let auto = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.cut.mode == CutMode::Auto);
+        let films = p.scenes.iter().flat_map(|s| &s.layers).any(auto);
+        // Pendant un geste, les images à faire changent à chaque instant.
+        let down = self.ctx.input(|i| i.pointer.any_down());
+        if !down && (films || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
+            let fps = preview_fps(p);
+            let times = (0..p.frame_count(fps)).map(|i| i as f64 / fps as f64);
+            for (id, ranks) in p.people(times) {
+                p.videos[&id].find_people(For::Preview, ranks, None, Some(&light_dir()));
+            }
+            self.cut_for = films.then(|| p.clone());
+        }
+        let busy = films && p.videos.values().any(|v| v.people_progress(For::Preview).is_some());
+        if busy && self.play.is_none() {
+            // Ce qu'on regarde passe en premier.
+            for (id, ranks) in p.people(std::iter::once(self.time)) {
+                ranks.first().into_iter().for_each(|n| p.videos[&id].people_first(*n));
+            }
+        }
+        busy || photos.iter().any(|a| !a.mask_done())
+    }
+
+    /// Ouvre la retouche au pinceau d'une photo.
+    pub fn open_retouch(&mut self, id: u64) {
+        self.play = None;
+        self.doc.commit();
+        self.retouch = retouch::State::new(self, id);
+        if self.retouch.is_some() {
+            self.dialog = Dialog::Retouch;
+        }
     }
 
     /// Prépare le son des vidéos ralenties ou accélérées, une fois la souris relâchée : pendant qu'on tire
@@ -710,7 +754,7 @@ impl App {
             self.doc.delete();
         }
         // Un menu ouvert se ferme d'abord.
-        if !Popup::is_any_open(ctx) && hit(plain, Key::Escape) {
+        if !Popup::is_any_open(ctx) && hit(plain, Key::Escape) && self.stage.pick.take().is_none() {
             self.doc.sel = None;
         }
         if hit(plain, Key::S) {
@@ -941,6 +985,7 @@ impl App {
                 }
             }
             Dialog::Lost => self.lost(ctx),
+            Dialog::Retouch => retouch::show(self, ctx),
             Dialog::Shortcuts => {
                 let r = Modal::new(Id::unique("aide")).frame(modal()).show(ctx, |ui| {
                     ui.set_width(430.0);
@@ -952,6 +997,7 @@ impl App {
                         "Double-clique sur un texte pour l'écrire.",
                         "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
                         "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action ; S la coupe en morceaux.",
+                        "« Supprimer le fond » détoure une photo ou une personne filmée. Sur une photo, un pinceau corrige la découpe.",
                         "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
                         "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
                         "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
@@ -1168,7 +1214,8 @@ impl eframe::App for App {
             if typing {
                 ctx.request_repaint_after(Duration::from_millis(750));
             }
-            if !down && !typing {
+            // Toute une retouche au pinceau compte pour une étape : elle a ses propres boutons d'annulation.
+            if !down && !typing && self.dialog != Dialog::Retouch {
                 self.doc.commit();
                 self.refresh_scene_thumbs();
             }
@@ -1180,7 +1227,13 @@ impl eframe::App for App {
             if self.doc.project.videos.values().any(|v| v.progress().is_some()) {
                 ctx.request_repaint_after(Duration::from_millis(150));
             }
-            self.engine.update(&self.doc.project, self.time, playing, calm, self.stage.pixels.max(16), range);
+            if self.prepare_cuts() {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+            // Pendant qu'on choisit la couleur d'un fond, il doit être visible.
+            let whole = self.stage.pick.map(|id| self.doc.with_background(id));
+            let shown = whole.as_ref().unwrap_or(&self.doc.project);
+            self.engine.update(shown, self.time, playing, calm, self.stage.pixels.max(16), range);
             if playing {
                 ctx.request_repaint();
             }

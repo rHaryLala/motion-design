@@ -67,13 +67,21 @@ const FAINT: f32 = 0.004;
 
 /// Découpe une image. Sans masque, le mode automatique la rend telle quelle.
 pub fn apply(img: &Pixmap, mask: Option<&Mask>, cut: &Cut) -> Pixmap {
-    let (w, h) = (img.width() as usize, img.height() as usize);
+    let mut out = bare(img, mask, cut);
+    if !cut.is_none() && !cut.touches.is_empty() && !(cut.mode == CutMode::Auto && mask.is_none()) {
+        let mut paint = Paint::new(img.width() as usize, img.height() as usize);
+        cut.touches.iter().for_each(|t| paint.touch(t));
+        paint.over(&mut out, img);
+    }
+    out
+}
+
+/// Même découpe, avant les coups de pinceau.
+pub fn bare(img: &Pixmap, mask: Option<&Mask>, cut: &Cut) -> Pixmap {
     let mut out = img.clone();
-    let mut paint = Paint::new(w, h);
-    cut.touches.iter().for_each(|t| paint.touch(t));
     match (cut.mode, mask) {
-        (CutMode::Auto, Some(m)) => auto(&mut out, m, cut.edge, &paint),
-        (CutMode::Key, _) => key(&mut out, cut, &paint),
+        (CutMode::Auto, Some(m)) => auto(&mut out, m, cut.edge),
+        (CutMode::Key, _) => key(&mut out, cut),
         _ => {}
     }
     out
@@ -108,25 +116,22 @@ pub fn backdrop(img: &Pixmap) -> Color {
 
 // ---------------------------------------------------------------- pinceau
 
-/// Coups de pinceau posés sur l'image, à sa taille.
-struct Paint {
+/// Coups de pinceau posés sur une image, à sa taille.
+#[derive(Clone)]
+pub struct Paint {
     w: usize,
     h: usize,
-    /// (gardé, effacé) en chaque point : l'opacité finale est a + (1 - a) x gardé, puis x (1 - effacé).
+    /// Part rendue à l'original et part effacée, en chaque point.
     marks: Vec<(f32, f32)>,
 }
 
 impl Paint {
-    fn new(w: usize, h: usize) -> Paint {
-        Paint { w, h, marks: Vec::new() }
+    pub fn new(w: usize, h: usize) -> Paint {
+        Paint { w, h, marks: vec![(0.0, 0.0); w * h] }
     }
 
-    fn touch(&mut self, t: &Touch) {
-        if self.marks.is_empty() {
-            self.marks = vec![(0.0, 0.0); self.w * self.h];
-        }
-        let (w, h) = (self.w, self.h);
-        stroke(t, w, h, |i, c| {
+    pub fn touch(&mut self, t: &Touch) {
+        stroke(t, self.w, self.h, |i, c| {
             // Le dernier coup recouvre les précédents.
             let (keep, erase) = &mut self.marks[i];
             let (up, down) = if t.keep { (keep, erase) } else { (erase, keep) };
@@ -135,21 +140,20 @@ impl Paint {
         });
     }
 
-    /// Opacité et part de la couleur d'origine une fois le pinceau passé.
-    fn at(&self, i: usize, a: f32) -> (f32, f32) {
-        match self.marks.get(i) {
-            None | Some((0.0, 0.0)) => (a, 0.0),
-            Some((keep, erase)) => ((a + (1.0 - a) * keep) * (1.0 - erase), *keep),
+    /// Retouche la découpe `out` de l'image `img`.
+    pub fn over(&self, out: &mut Pixmap, img: &Pixmap) {
+        let pixels = out.data_mut().chunks_exact_mut(4).zip(img.data().chunks_exact(4));
+        for ((d, s), (keep, erase)) in pixels.zip(&self.marks).filter(|(_, m)| **m != (0.0, 0.0)) {
+            for n in 0..4 {
+                let (a, b) = (d[n] as f32, s[n] as f32);
+                d[n] = ((a + (b - a) * keep) * (1.0 - erase) + 0.5) as u8;
+            }
         }
-    }
-
-    fn marked(&self, i: usize) -> bool {
-        self.marks.get(i).is_some_and(|m| *m != (0.0, 0.0))
     }
 }
 
 /// Points couverts par un trait, avec leur couverture de 0 à 1. Chaque point n'est donné qu'une fois.
-pub fn stroke(t: &Touch, w: usize, h: usize, mut f: impl FnMut(usize, f32)) {
+fn stroke(t: &Touch, w: usize, h: usize, mut f: impl FnMut(usize, f32)) {
     let r = (t.size * w.max(h) as f32 / 2.0).max(0.5);
     let pts: Vec<(f32, f32)> = t.points.iter().map(|p| (p.x * w as f32, p.y * h as f32)).collect();
     let Some(first) = pts.first() else { return };
@@ -368,7 +372,7 @@ fn straight(d: &[u8]) -> [f32; 3] {
 
 // ---------------------------------------------------------------- sujet reconnu
 
-fn auto(img: &mut Pixmap, m: &Mask, edge: f32, paint: &Paint) {
+fn auto(img: &mut Pixmap, m: &Mask, edge: f32) {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let mut p = Grid::of(m);
     // Un masque plus fin que l'image n'apporte que du calcul.
@@ -395,15 +399,14 @@ fn auto(img: &mut Pixmap, m: &Mask, edge: f32, paint: &Paint) {
     for (y, row) in img.data_mut().chunks_exact_mut(w * 4).enumerate() {
         let (gy, hy) = (place(y, h, gh), place(y, h, hues.front.h));
         for (x, d) in row.chunks_exact_mut(4).enumerate() {
-            let (i, (gx, hx)) = (y * w + x, cols[x]);
-            let touched = paint.marked(i);
+            let (gx, hx) = cols[x];
             match area[gy.0 * gw + gx.0] {
-                Area::Full if !touched => continue,
-                Area::Empty if !touched => {
+                Area::Full => continue,
+                Area::Empty => {
                     d.fill(0);
                     continue;
                 }
-                _ => {}
+                Area::Edge => {}
             }
             let c = straight(d);
             let mut a = p.at(gx, gy)[0];
@@ -418,10 +421,6 @@ fn auto(img: &mut Pixmap, m: &Mask, edge: f32, paint: &Paint) {
             if a < 1.0 {
                 let (f, b) = (hues.front.at(hx, hy), hues.back.at(hx, hy));
                 out = std::array::from_fn(|n| (f[n] + a * (c[n] - a * f[n] - (1.0 - a) * b[n])).clamp(0.0, 1.0));
-            }
-            let (a, own) = paint.at(i, a);
-            if own > 0.0 {
-                out = std::array::from_fn(|n| out[n] + (c[n] - out[n]) * own);
             }
             if a < FAINT { d.fill(0) } else { put(d, out, a) }
         }
@@ -532,7 +531,7 @@ impl Keyer {
     }
 }
 
-fn key(img: &mut Pixmap, cut: &Cut, paint: &Paint) {
+fn key(img: &mut Pixmap, cut: &Cut) {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let k = Keyer::new(cut);
     let size = (w.max(h) as f32 / 1024.0).max(1.0);
@@ -549,13 +548,9 @@ fn key(img: &mut Pixmap, cut: &Cut, paint: &Paint) {
             }
             let c = straight(d);
             let mut a = k.alpha(&c);
-            let mut out = k.clean(c, a);
+            let out = k.clean(c, a);
             if let Some(s) = &shift {
                 a = s.apply(a, cols[x], gy);
-            }
-            let (a, own) = paint.at(y * w + x, a);
-            if own > 0.0 {
-                out = std::array::from_fn(|n| out[n] + (c[n] - out[n]) * own);
             }
             if a < FAINT { d.fill(0) } else { put(d, out, a) }
         }

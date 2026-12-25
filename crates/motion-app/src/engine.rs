@@ -38,6 +38,8 @@ struct Shown {
     frame: u32,
     full: bool,
     img: Arc<ColorImage>,
+    /// Ce qu'il attendait encore pour être juste.
+    want: Vec<Want>,
 }
 
 #[derive(Default)]
@@ -129,13 +131,13 @@ impl State {
         if rev == self.rev && !full {
             self.rough.remove(&frame);
             if !want.is_empty() {
-                self.rough.insert(frame, want);
+                self.rough.insert(frame, want.clone());
             }
             self.store(frame, img.clone());
         }
         let newer = self.last.as_ref().is_none_or(|l| rev > l.rev || (rev == l.rev && frame == self.frame));
         if newer && (!self.playing || full) {
-            self.last = Some(Shown { rev, frame, full, img });
+            self.last = Some(Shown { rev, frame, full, img, want });
         }
     }
 
@@ -150,6 +152,10 @@ impl State {
             }
             !done && cache.contains_key(f)
         });
+        // Elle reste affichée, le temps d'en refaire une meilleure.
+        if let Some(l) = self.last.as_mut().filter(|l| !l.want.is_empty() && ready(&l.want)) {
+            (l.full, l.want) = (false, Vec::new());
+        }
         for (j, _) in self.later.extract_if(.., |(_, w)| ready(w)) {
             self.thumbs.push_back(j);
         }
@@ -420,6 +426,21 @@ mod tests {
         s.finish(s.rev, 0, false, new.clone(), Vec::new());
         s.finish(old, 0, false, img(), Vec::new());
         assert!(Arc::ptr_eq(&s.best().unwrap(), &new));
+    }
+
+    #[test]
+    fn the_fine_picture_is_redone_once_the_cut_is_ready() {
+        use motion_core::{Asset, tiny_skia::Pixmap};
+        let a = Arc::new(Asset::plain(Pixmap::new(8, 8).unwrap()));
+        let img = Arc::new(ColorImage::filled([4, 4], egui::Color32::RED));
+        let mut s = state();
+        s.store(0, img.clone());
+        s.finish(s.rev, 0, true, img, vec![Want::Mask(a.clone())]);
+        s.refine();
+        assert!(s.pick() != Some(Task::Frame { rev: s.rev, frame: 0, full: true }));
+        a.find_mask();
+        s.refine();
+        assert_eq!(s.pick(), Some(Task::Frame { rev: s.rev, frame: 0, full: true }));
     }
 
     #[test]

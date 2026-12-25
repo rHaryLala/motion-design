@@ -7,8 +7,9 @@ use crate::theme::*;
 use eframe::egui::{self, *};
 use motion_core::presets::{LoopPreset, Preset, Unit};
 use motion_core::text::fonts;
+use motion_core::video::For;
 use motion_core::{
-    Align as TextAlign, Anim, Blend, Color, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, Kind,
+    Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, ImageProps, Kind,
     Layer, PhotoTone, Prop, Ramp, ShapeKind, TextProps, TransitionKind, vec2 as v2,
 };
 use std::ops::RangeInclusive;
@@ -28,6 +29,9 @@ enum Act {
     FitScene,
     Speed(f64),
     Ramp(Option<Ramp>),
+    Cut(CutMode),
+    Pick,
+    Brush,
     Delete,
     Duplicate,
     See(f64, f64),
@@ -354,6 +358,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
                         k.dot = k.dot.max(2.0);
                     }
                 });
+                section(ui, "Fond", |ui| background(app, ui, i, &sw, &mut act));
             }
             Kind::Globe(g) => {
                 section(ui, "Globe", |ui| {
@@ -417,8 +422,75 @@ fn layer(app: &mut App, ui: &mut Ui) {
                 app.show_film(r.at);
             }
         }
+        Some(Act::Cut(mode)) => {
+            let t = app.scene_time();
+            app.doc.set_cut(before.id, mode, t);
+        }
+        Some(Act::Pick) => app.stage.pick = if app.stage.pick.is_some() { None } else { Some(before.id) },
+        Some(Act::Brush) => app.open_retouch(before.id),
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
+    }
+}
+
+/// Ce qu'on retire d'une photo ou d'une vidéo.
+fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mut Option<Act>) {
+    let mut mode = i.cut.mode;
+    let modes = [(CutMode::Keep, "Garder"), (CutMode::Auto, "Supprimer"), (CutMode::Key, "Couleur unie")];
+    if segmented(ui, &mut mode, &modes) {
+        *act = Some(Act::Cut(mode));
+    }
+    let photo = app.doc.project.assets.get(&i.asset).filter(|_| i.video.is_none());
+    let film = app.doc.project.videos.get(&i.asset).filter(|_| i.video.is_some());
+    match i.cut.mode {
+        CutMode::Keep => return,
+        CutMode::Auto => {
+            let fault = photo.and_then(|a| a.mask_error()).or_else(|| film.and_then(|v| v.people_error()));
+            if let Some(e) = fault {
+                ui.add(Label::new(RichText::new(e).color(REC)).wrap());
+                return;
+            }
+            if photo.is_some_and(|a| !a.mask_done()) {
+                ui.horizontal(|ui| {
+                    ui.add(Spinner::new().size(16.0).color(LIME));
+                    ui.label("Détourage en cours…");
+                });
+                return;
+            }
+            if let Some(f) = film.and_then(|v| v.people_progress(For::Preview)) {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                ui.painter().rect_filled(r, 3, ui.visuals().extreme_bg_color);
+                ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * f, r.height())), 3, LIME);
+                ui.label(format!("Détourage… {:.0} %", f * 100.0));
+            }
+            if film.is_some() {
+                let s = "Dans une vidéo, seules les personnes sont reconnues. Pour un objet, filme-le devant un fond uni.";
+                ui.add(Label::new(weak(s).size(12.0)).wrap());
+            }
+        }
+        CutMode::Key => {
+            color_row(ui, "Couleur", &mut i.cut.key, sw);
+            let on = app.stage.pick.is_some();
+            let name = if on { "Clique sur le fond, dans l'image" } else { "Choisir la couleur dans l'image" };
+            let b = Button::new(name).selected(on).min_size(vec2(ui.available_width(), 28.0));
+            if ui.add(b).clicked() {
+                *act = Some(Act::Pick);
+            }
+            num(ui, "Tolérance", &mut i.cut.tol, 0.0..=100.0, 100.0, " %");
+            i.cut.tol = i.cut.tol.clamp(0.0, 1.0);
+        }
+    }
+    num(ui, "Bord", &mut i.cut.edge, -100.0..=100.0, 100.0, " %");
+    i.cut.edge = i.cut.edge.clamp(-1.0, 1.0);
+    ui.horizontal(|ui| {
+        ui.add_space(LABEL + 6.0);
+        ui.label(weak("← plus serré   plus large →").size(11.0));
+    });
+    if photo.is_some() {
+        let b = Button::new("Retoucher au pinceau…").min_size(vec2(ui.available_width(), 30.0));
+        if ui.add(b).on_hover_text("Peins ce qu'il faut garder ou effacer").clicked() {
+            *act = Some(Act::Brush);
+        }
     }
 }
 
@@ -705,6 +777,7 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::MotionBlur => l.motion_blur,
         Effect::Gradient => matches!(l.fill.mode, FillMode::Linear | FillMode::Radial),
         Effect::Print | Effect::Mono => false,
+        Effect::Cut => matches!(&l.kind, Kind::Image(i) if !i.cut.is_none()),
         // La vitesse a sa place dans la section « Vidéo ».
         Effect::Slow | Effect::Fast | Effect::Ramp(_) => true,
     };

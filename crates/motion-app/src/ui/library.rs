@@ -154,11 +154,11 @@ fn motion(app: &mut App, ui: &mut Ui) {
 fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
     let group_of = |e: Effect| match e {
-        Effect::Print | Effect::Mono => 1,
+        Effect::Cut | Effect::Print | Effect::Mono => 1,
         e if e.paces() => 2,
         _ => 0,
     };
-    for (i, title) in ["Pour tous les calques", "Pour les photos", "Pour les vidéos"].into_iter().enumerate() {
+    for (i, title) in ["Pour tous les calques", "Pour les photos et les vidéos", "Pour les vidéos"].into_iter().enumerate() {
         let list: Vec<Drag> = Effect::ALL.iter().filter(|e| group_of(e.0) == i).map(|e| Drag::Effect(e.0)).collect();
         group(app, ui, title, &list);
     }
@@ -303,6 +303,37 @@ fn pace(p: Project, e: Effect) -> Project {
     d.project
 }
 
+/// Un objet devant son décor à gauche, et devant le damier du vide à droite.
+fn cut_out(p: Project) -> Project {
+    let mut d = Doc::new(p, None);
+    let (w, h) = (TILE.0 * 3.0, TILE.1 * 3.0);
+    let mut block = |x0: f32, y0: f32, x1: f32, y1: f32, f: Fill| {
+        d.insert(Element::Shape(ShapeKind::Rect), Some(motion_core::vec2((x0 + x1) / 2.0, (y0 + y1) / 2.0)), 0.0);
+        let l = d.layer_mut().unwrap();
+        if let Kind::Shape(s) = &mut l.kind {
+            s.size = motion_core::vec2(x1 - x0, y1 - y0).into();
+        }
+        l.pos = motion_core::vec2((x0 + x1) / 2.0, (y0 + y1) / 2.0).into();
+        l.fill = f;
+        (l.enter, l.exit) = (None, None);
+    };
+    block(0.0, 0.0, w / 2.0, h, Fill::linear(Color::hex(0x4E7FB8), Color::hex(0xD9A774), 90.0));
+    let side = h / 6.0;
+    for y in 0..6 {
+        for x in (y % 2..(w / 2.0 / side) as i32 + 1).step_by(2) {
+            let (x, y) = (w / 2.0 + x as f32 * side, y as f32 * side);
+            block(x, y, (x + side).min(w), y + side, Fill::solid(Color::hex(0x3C3C46)));
+        }
+    }
+    d.insert(Element::Object(5), None, 0.0);
+    let l = d.layer_mut().unwrap();
+    if let Kind::Image(i) = &mut l.kind {
+        i.size.map(|s| *s = motion_core::vec2(s.x * 1.5, s.y * 1.5));
+        i.look = PhotoLook::default();
+    }
+    d.project
+}
+
 /// Petit projet qui montre un élément, une animation ou un effet.
 fn demo(item: Drag) -> Project {
     let (w, h) = (TILE.0 as u32 * 3, TILE.1 as u32 * 3);
@@ -314,6 +345,9 @@ fn demo(item: Drag) -> Project {
         && e.paces()
     {
         return pace(p, e);
+    }
+    if item == Drag::Effect(Effect::Cut) {
+        return cut_out(p);
     }
     let mut d = Doc::new(p, None);
     let photo = matches!(item, Drag::Effect(Effect::Print | Effect::Mono | Effect::Cutout));

@@ -203,14 +203,18 @@ fn start(app: &mut App, path: PathBuf, ctx: &Context) {
 fn running(app: &mut App, ui: &mut Ui) {
     let j = app.export.job.as_ref().unwrap();
     let (done, total) = (j.progress.done.load(Relaxed), j.progress.total.load(Relaxed).max(1));
-    let f = done as f32 / total as f32;
-    ui.label(strong("Export en cours", 20.0));
+    let cutting = j.progress.cutting.load(Relaxed) as f32 / 1000.0;
+    let f = if cutting > 0.0 { cutting } else { done as f32 / total as f32 };
+    ui.label(strong(if cutting > 0.0 { "Détourage en cours" } else { "Export en cours" }, 20.0));
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
     ui.painter().rect_filled(r, 6, ui.visuals().extreme_bg_color);
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * f, r.height())), 6, LIME);
     let s = j.since.elapsed().as_secs_f32();
     let eta = if done > 5 { left(s / f - s) } else { "préparation…".into() };
-    ui.label(format!("Image {done} sur {total}, {eta}"));
+    ui.label(match cutting {
+        c if c > 0.0 => format!("{:.0} %, l'export commence ensuite tout seul", c * 100.0),
+        _ => format!("Image {done} sur {total}, {eta}"),
+    });
     if ui.button("Annuler l'export").clicked() {
         j.progress.cancel.store(true, Relaxed);
     }
