@@ -297,6 +297,95 @@ fn trimming_splitting_and_looping_keep_every_picture_in_place() {
 }
 
 #[test]
+fn a_clip_keeps_its_passage_at_any_speed() {
+    let raw = Take { smooth: false, ..Take::default() };
+    let mut p = project(&file("images-b.mp4"), 8.0);
+    p.scenes[0].layers.push(clip(2, 50, 1.0, 2.5, Take { from: 0.5, ..raw }));
+    let bar = |p: &Project, i: usize| {
+        let l = &p.scenes[0].layers[i];
+        (l.start, l.end, l.take().unwrap().speed)
+    };
+    let near = |a: (f64, f64, f64), b: (f64, f64, f64)| {
+        let d = (a.0 - b.0).abs().max((a.1 - b.1).abs()).max((a.2 - b.2).abs());
+        assert!(d < 1e-6, "{a:?} au lieu de {b:?}");
+    };
+    // 1,5 s de vidéo à demi-vitesse durent 3 s, et chaque image reste deux fois plus longtemps.
+    p.scenes[0].set_speed(2, 0.5, 2.0);
+    near(bar(&p, 0), (1.0, 4.0, 0.5));
+    let slow: Vec<u32> = (0..36).map(|i| seen(&p, 1.0 + i as f64 / 12.0)).collect();
+    assert_eq!((slow[0], slow[12], slow[24], slow[35]), (15, 30, 45, 58));
+    // Tirer le début puis couper ne déplace aucune image.
+    let same = |p: &Project, from: usize| {
+        (from..36).for_each(|i| assert_eq!(seen(p, 1.0 + i as f64 / 12.0), slow[i], "image {i}"));
+    };
+    p.scenes[0].layers[0].trim_start(1.5);
+    same(&p, 6);
+    p.scenes[0].layers[0].trim_start(-3.0);
+    near(bar(&p, 0), (0.0, 4.0, 0.5));
+    same(&p, 0);
+    p.scenes[0].layers[0].trim_start(1.0);
+    let b = p.scenes[0].layers[0].split(2.0, 3).unwrap();
+    p.scenes[0].layers.push(b);
+    same(&p, 0);
+
+    // Chaque morceau a sa vitesse, et le suivant reste collé.
+    p.scenes[0].set_speed(2, 0.25, 2.0);
+    near(bar(&p, 0), (1.0, 3.0, 0.25));
+    near(bar(&p, 1), (3.0, 5.0, 0.5));
+    assert_eq!((seen(&p, 2.9), seen(&p, 3.0)), (29, 30));
+    // Un morceau verrouillé ne bouge pas.
+    p.scenes[0].layers[1].locked = true;
+    p.scenes[0].set_speed(2, 0.5, 2.0);
+    near(bar(&p, 0), (1.0, 2.0, 0.5));
+    near(bar(&p, 1), (3.0, 5.0, 0.5));
+
+    // Poussé trop loin puis ramené, le passage est intact : la barre s'arrête à un dixième de seconde.
+    p.scenes[0].layers.truncate(1);
+    p.scenes[0].set_speed(2, 10.0, 2.0);
+    near(bar(&p, 0), (1.0, 1.1, 5.0));
+    p.scenes[0].set_speed(2, 1.0, 2.0);
+    near(bar(&p, 0), (1.0, 1.5, 1.0));
+
+    // Une boucle garde sa place, elle tourne plus vite.
+    let looped = Take { from: 1.0, looped: true, ..raw };
+    p.scenes[0].layers = vec![clip(2, 50, 0.0, 6.0, looped)];
+    p.scenes[0].set_speed(2, 2.0, 2.0);
+    near(bar(&p, 0), (0.0, 6.0, 2.0));
+    let at = |p: &Project| (0..60).map(|i| seen(p, i as f64 / 10.0)).collect::<Vec<_>>();
+    let all = at(&p);
+    assert_eq!((all[0], all[2], all[4], all[5], all[7]), (30, 42, 54, 30, 42));
+    let b = p.scenes[0].layers[0].split(2.3, 3).unwrap();
+    p.scenes[0].layers.push(b);
+    assert_eq!(at(&p), all);
+}
+
+#[test]
+fn the_still_end_and_the_scene_follow_the_speed() {
+    let raw = Take { smooth: false, ..Take::default() };
+    let mut p = project(&file("images-b.mp4"), 3.0);
+    // 2 s de vidéo dans une barre de 3 s : la seconde d'image fixe reste une seconde.
+    p.scenes[0].layers.push(clip(2, 50, 0.0, 3.0, raw));
+    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((2, 2.0)));
+    p.scenes[0].set_speed(2, 0.5, 2.0);
+    assert_eq!((p.scenes[0].layers[0].end, p.scenes[0].duration), (5.0, 3.0));
+    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((2, 4.0)));
+    assert_eq!((seen(&p, 2.0), seen(&p, 2.9)), (30, 43));
+    p.scenes[0].set_speed(2, 1.0, 2.0);
+    assert_eq!(p.scenes[0].layers[0].end, 3.0);
+
+    // Coupée par la fin de la scène, la vidéo peut se voir en entier ; un passage choisi reste choisi.
+    p.scenes[0].layers = vec![clip(2, 50, 0.0, 1.0, raw)];
+    p.scenes[0].duration = 1.0;
+    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((2, 2.0)));
+    p.scenes[0].set_speed(2, 0.5, 2.0);
+    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((2, 2.0)));
+    // En plusieurs morceaux, c'est le dernier qui compte.
+    p.scenes[0].layers[0].end = 1.0;
+    p.scenes[0].layers.push(clip(3, 50, 1.0, 1.4, Take { from: 0.5, ..raw }));
+    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((3, 1.4)));
+}
+
+#[test]
 fn the_project_remembers_where_the_video_is() {
     let dir = temp("projet");
     let media = dir.join("a/rushes");
@@ -336,9 +425,21 @@ fn the_project_remembers_where_the_video_is() {
 #[test]
 fn projects_of_the_previous_version_still_open() {
     let p = Project::blank(motion_core::Aspect::Tall);
-    let s = p.to_json().unwrap().replace("\"version\":3", "\"version\":2").replace("\"videos\":{},", "");
+    let s = p.to_json().unwrap().replace("\"version\":4", "\"version\":2").replace("\"videos\":{},", "");
     assert!(s.contains("\"version\":2") && !s.contains("videos"));
     assert_eq!(Project::from_json(&s).unwrap(), p);
+
+    // Avant les vitesses, une vidéo tournait à la sienne. Une vitesse absurde ne passe pas.
+    let mut p = project(&file("images-b.mp4"), 2.0);
+    p.scenes[0].layers.push(clip(2, 50, 0.0, 2.0, Take::default()));
+    let s = p.to_json().unwrap();
+    let old = s.replace("\"version\":4", "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
+    assert!(old.len() < s.len() - 20 && !old.contains("speed\":1.0") && !old.contains("smooth"), "{s}");
+    assert_eq!(Project::from_json(&old).unwrap(), p);
+    for (v, want) in [("0.0", 0.1), ("-3.0", 0.1), ("1e300", 10.0)] {
+        let q = Project::from_json(&s.replace("\"speed\":1.0", &format!("\"speed\":{v}"))).unwrap();
+        assert_eq!(q.scenes[0].layers[0].take().unwrap().speed, want, "{v}");
+    }
 }
 
 /// Exporte, puis relit le numéro porté par chaque image.
