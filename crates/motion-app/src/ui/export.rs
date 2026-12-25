@@ -21,7 +21,7 @@ struct Job {
 #[derive(Default)]
 pub struct State {
     pub path: Option<PathBuf>,
-    settings: Settings,
+    pub settings: Settings,
     /// Une seule image, celle qui est affichée.
     still: bool,
     job: Option<Job>,
@@ -88,7 +88,7 @@ fn left(s: f32) -> String {
 }
 
 pub fn show(app: &mut App, ctx: &Context) {
-    let r = Modal::new(Id::unique("export")).show(ctx, |ui| {
+    let r = Modal::new(Id::unique("export")).frame(modal()).show(ctx, |ui| {
         ui.set_width(440.0);
         ui.spacing_mut().item_spacing.y = 9.0;
         if app.export.job.is_some() {

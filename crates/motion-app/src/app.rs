@@ -23,6 +23,8 @@ pub struct Play {
 
 /// Réponse d'une boîte de dialogue du système ou d'un chargement en tâche de fond.
 enum FileMsg {
+    /// La boîte de dialogue est refermée, avec ou sans choix.
+    Closed,
     Open(PathBuf),
     Save(PathBuf),
     Image(Result<Arc<Asset>, String>, Option<u64>, Option<motion_core::Vec2>),
@@ -100,6 +102,10 @@ pub struct App {
     scene_seen: HashMap<u64, Scene>,
     toast: Option<Toast>,
     files: (Sender<FileMsg>, Receiver<FileMsg>),
+    /// Boîte de dialogue rattachée à notre fenêtre : elle reste devant.
+    picker: rfd::FileDialog,
+    asking: bool,
+    ctx: Context,
     after_save: Option<Next>,
     typed: Option<Instant>,
     autosave: (Instant, Project),
@@ -114,6 +120,13 @@ pub fn data_dir() -> Option<PathBuf> {
 
 pub fn recovery_file() -> Option<PathBuf> {
     Some(data_dir()?.join("recuperation.motion"))
+}
+
+/// Tout est enregistré ou abandonné : il n'y a plus rien à récupérer.
+fn forget_recovery() {
+    if let Some(f) = recovery_file() {
+        _ = std::fs::remove_file(f);
+    }
 }
 
 impl App {
@@ -139,6 +152,9 @@ impl App {
             scene_seen: HashMap::new(),
             toast: None,
             files: channel(),
+            picker: rfd::FileDialog::new().set_parent(cc),
+            asking: false,
+            ctx: cc.egui_ctx.clone(),
             after_save: None,
             typed: None,
             autosave: (Instant::now(), Project::empty("", 1, 1)),
@@ -201,29 +217,40 @@ impl App {
         self.home.recovery = false;
     }
 
-    /// Exécute `f` hors de l'interface : une boîte de dialogue ne doit pas la figer.
-    fn in_background(&self, f: impl FnOnce(Sender<FileMsg>) + Send + 'static) {
-        let tx = self.files.0.clone();
-        // macOS n'accepte ses fenêtres que sur le fil principal.
-        if cfg!(target_os = "macos") {
-            f(tx);
-        } else {
-            std::thread::spawn(move || f(tx));
+    /// Ouvre une boîte de dialogue hors de l'interface, qui ne doit pas se figer. Une seule à la fois.
+    fn ask(&mut self, f: impl FnOnce(rfd::FileDialog, &Sender<FileMsg>) + Send + 'static) {
+        if std::mem::replace(&mut self.asking, true) {
+            return;
         }
+        let picker = self.picker.clone();
+        self.in_background(move |tx| {
+            f(picker, tx);
+            _ = tx.send(FileMsg::Closed);
+        });
     }
 
-    pub fn ask_open(&self) {
-        self.in_background(|tx| {
-            let d = rfd::FileDialog::new().set_title("Ouvrir un projet").add_filter("Projet Motion Design", &["motion"]);
+    fn in_background(&self, f: impl FnOnce(&Sender<FileMsg>) + Send + 'static) {
+        let (tx, ctx) = (self.files.0.clone(), self.ctx.clone());
+        let run = move || {
+            f(&tx);
+            ctx.request_repaint();
+        };
+        // macOS n'accepte ses fenêtres que sur le fil principal.
+        if cfg!(target_os = "macos") { run() } else { _ = std::thread::spawn(run) }
+    }
+
+    pub fn ask_open(&mut self) {
+        self.ask(|d, tx| {
+            let d = d.set_title("Ouvrir un projet").add_filter("Projet Motion Design", &["motion"]);
             if let Some(p) = d.pick_file() {
                 _ = tx.send(FileMsg::Open(p));
             }
         });
     }
 
-    pub fn ask_image(&self, on: Option<u64>) {
-        self.in_background(move |tx| {
-            let d = rfd::FileDialog::new()
+    pub fn ask_image(&mut self, on: Option<u64>) {
+        self.ask(move |d, tx| {
+            let d = d
                 .set_title("Choisir une image")
                 .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
             if let Some(p) = d.pick_file() {
@@ -232,9 +259,9 @@ impl App {
         });
     }
 
-    pub fn ask_export_path(&self, current: PathBuf, png: bool) {
-        self.in_background(move |tx| {
-            let mut d = rfd::FileDialog::new().set_title("Où enregistrer ?");
+    pub fn ask_export_path(&mut self, current: PathBuf, png: bool) {
+        self.ask(move |d, tx| {
+            let mut d = d.set_title("Où enregistrer ?");
             if let Some(dir) = current.parent() {
                 d = d.set_directory(dir);
             }
@@ -255,8 +282,8 @@ impl App {
             return;
         }
         let name = format!("{}.motion", file_name(&self.doc.project.name));
-        self.in_background(move |tx| {
-            let d = rfd::FileDialog::new()
+        self.ask(move |d, tx| {
+            let d = d
                 .set_title("Enregistrer le projet")
                 .add_filter("Projet Motion Design", &["motion"])
                 .set_file_name(name);
@@ -273,6 +300,7 @@ impl App {
                 self.home.remember(&path);
                 self.doc.mark_saved(path);
                 self.say("Projet enregistré");
+                forget_recovery();
                 if let Some(n) = self.after_save.take() {
                     self.proceed(n);
                 }
@@ -295,9 +323,7 @@ impl App {
 
     fn proceed(&mut self, next: Next) {
         self.dialog = Dialog::None;
-        if let Some(f) = recovery_file() {
-            _ = std::fs::remove_file(f);
-        }
+        forget_recovery();
         match next {
             Next::Home => {
                 self.open = false;
@@ -511,7 +537,8 @@ impl App {
         if hit(plain, Key::Delete) || hit(plain, Key::Backspace) {
             self.doc.delete();
         }
-        if hit(plain, Key::Escape) {
+        // Un menu ouvert se ferme d'abord.
+        if !Popup::is_any_open(ctx) && hit(plain, Key::Escape) {
             self.doc.sel = None;
         }
         if hit(plain, Key::S) {
@@ -550,6 +577,9 @@ impl App {
         if self.open {
             self.play = None;
             self.doc.commit();
+            // Une scène sans fond est faite pour être posée sur autre chose.
+            self.export.settings.transparent =
+                self.doc.project.scenes.iter().any(|s| s.background.mode == motion_core::FillMode::None);
             self.dialog = Dialog::Export;
         }
     }
@@ -559,6 +589,11 @@ impl App {
     fn receive(&mut self, ctx: &Context) {
         while let Ok(m) = self.files.1.try_recv() {
             match m {
+                FileMsg::Closed => {
+                    self.asking = false;
+                    // Dialogue annulé : on oublie l'action qui attendait l'enregistrement.
+                    self.after_save = None;
+                }
                 FileMsg::Open(p) => self.leave(Next::Open(p)),
                 FileMsg::Save(p) => self.save_to(p),
                 FileMsg::ExportTo(p) => self.export.path = Some(p),
@@ -577,11 +612,7 @@ impl App {
             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("motion")) {
                 self.leave(Next::Open(p));
             } else if self.open {
-                let ctx = ctx.clone();
-                self.in_background(move |tx| {
-                    _ = tx.send(FileMsg::Image(read_image(&p), None, at));
-                    ctx.request_repaint();
-                });
+                self.in_background(move |tx| _ = tx.send(FileMsg::Image(read_image(&p), None, at)));
             }
         }
     }
@@ -610,7 +641,7 @@ impl App {
         });
         Panel::bottom("timeline")
             .resizable(true)
-            .default_size(272.0)
+            .default_size(288.0)
             .size_range(170.0..=560.0)
             .frame(side)
             .show(ui, |ui| timeline::show(self, ui));
@@ -692,7 +723,7 @@ impl App {
             Dialog::Unsaved(next) => {
                 let next = next.clone();
                 let mut act = 0;
-                Modal::new(Id::unique("enregistrer")).show(ctx, |ui| {
+                Modal::new(Id::unique("enregistrer")).frame(modal()).show(ctx, |ui| {
                     ui.set_width(380.0);
                     ui.label(strong("Enregistrer les modifications ?", 17.0));
                     ui.label(weak("Sinon, ce que tu as fait depuis le dernier enregistrement sera perdu."));
@@ -721,7 +752,7 @@ impl App {
                 }
             }
             Dialog::Shortcuts => {
-                let r = Modal::new(Id::unique("aide")).show(ctx, |ui| {
+                let r = Modal::new(Id::unique("aide")).frame(modal()).show(ctx, |ui| {
                     ui.set_width(430.0);
                     ui.label(strong("Comment ça marche", 18.0));
                     for s in [
@@ -873,10 +904,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        // Fermeture normale : il n'y a plus rien à récupérer.
-        if let Some(f) = recovery_file() {
-            _ = std::fs::remove_file(f);
-        }
+        forget_recovery();
     }
 
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {

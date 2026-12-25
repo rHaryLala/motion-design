@@ -165,7 +165,7 @@ fn transition(app: &mut App, ui: &mut Ui, i: usize) {
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Transition : {name}")));
     let resp = resp.on_hover_text(format!("Transition : {name}"));
     Popup::menu(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_width(250.0);
+        ui.set_width(310.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         ui.label(strong("Transition", 14.0));
         if transition_controls(app, ui, i) {
@@ -178,14 +178,7 @@ fn transition(app: &mut App, ui: &mut Ui, i: usize) {
 pub fn transition_controls(app: &mut App, ui: &mut Ui, i: usize) -> bool {
     let t = &mut app.doc.project.scenes[i].transition;
     let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        for (k, name) in TransitionKind::ALL {
-            if ui.selectable_label(t.kind == k, name).clicked() {
-                t.kind = k;
-                changed = true;
-            }
-        }
-    });
+    changed |= segmented(ui, &mut t.kind, &TransitionKind::ALL);
     if matches!(t.kind, TransitionKind::Whip | TransitionKind::Panel) {
         changed |= segmented(ui, &mut t.dir, &Dir::ALL);
     }
@@ -255,10 +248,10 @@ fn layers(app: &mut App, ui: &mut Ui) {
     ruler(app, ui, all, track, ax);
     let body = Rect::from_min_max(pos2(all.left(), all.top() + 26.0), all.max);
     let mut ui2 = ui.new_child(UiBuilder::new().max_rect(body));
-    let out = ScrollArea::vertical().id_salt("calques").auto_shrink([false, false]).show(&mut ui2, |ui| {
+    let scene = app.doc.scene().id;
+    ScrollArea::vertical().id_salt(("calques", scene, app.doc.project.name.as_str().to_owned())).auto_shrink([false, false]).show(&mut ui2, |ui| {
         rows(app, ui, track, ax);
     });
-    _ = out;
 
     // Tête de lecture.
     let x = ax.x(app.scene_time());
@@ -371,7 +364,7 @@ fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
     if fresh {
         app.timeline.seen = app.doc.sel;
     }
-    ui.add_space(30.0);
+    ui.add_space(12.0);
 
     // Dépôts dans la zone des calques.
     let ok = |d: &Drag| !matches!(d, Drag::Scene(_));
@@ -521,7 +514,7 @@ fn select(app: &mut App, id: u64) {
 #[allow(clippy::too_many_arguments)]
 fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, on: bool, col: Color32) {
     let id = l.id;
-    let zone = Rect::from_min_max(pos2(track.left(), r.top()), pos2(track.right() + 8.0, r.bottom()));
+    let zone = Rect::from_min_max(pos2(track.left() - 3.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
     let p = ui.painter_at(zone.intersect(ui.clip_rect()));
     let bar = Rect::from_min_max(pos2(ax.x(l.start), r.top() + 3.0), pos2(ax.x(l.end), r.bottom() - 3.0));
     let fill = if l.visible { col.gamma_multiply(if on { 1.0 } else { 0.72 }) } else { CARD };

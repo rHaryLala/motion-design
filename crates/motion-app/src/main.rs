@@ -9,17 +9,30 @@ mod ui;
 
 use eframe::egui::ViewportBuilder;
 
-fn main() -> eframe::Result {
+fn main() {
     // Un projet ouvert par double-clic arrive en argument.
     let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icone.png")).expect("icône");
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Motion Design")
             .with_app_id("motion-design")
+            .with_icon(icon)
             .with_inner_size([1440.0, 860.0])
             .with_min_inner_size([1080.0, 640.0]),
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("Motion Design", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, file)))))
+    let run = eframe::run_native("Motion Design", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, file)))));
+    if let Err(e) = run {
+        // Sans console, une erreur au démarrage passerait inaperçue.
+        eprintln!("{e}");
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Motion Design")
+            .set_description(format!(
+                "La fenêtre n'a pas pu s'ouvrir. Mets à jour le pilote de ta carte graphique, puis relance.\n\nDétail : {e}"
+            ))
+            .show();
+    }
 }

@@ -1,0 +1,18 @@
+﻿MOTION DESIGN
+
+Installation : aucune. Extrais MotionDesign.exe du fichier zip où tu veux, puis double-clique dessus.
+
+Au premier lancement, Windows peut afficher « Windows a protégé votre ordinateur »,
+car le programme n'est pas signé par un éditeur enregistré.
+Clique sur « Informations complémentaires », puis « Exécuter quand même ».
+
+POUR COMMENCER
+1. Choisis un format, puis un modèle.
+2. Change les textes et les photos dans le panneau de droite.
+3. Glisse des effets et des animations depuis la gauche sur un calque,
+   dans l'image ou dans la timeline.
+4. Range les calques et les scènes en les glissant.
+5. Clique sur Exporter : la vidéo va dans ton dossier Vidéos.
+
+Le bouton « ? » en haut à droite rappelle les gestes et les raccourcis.
+Tout reste sur ton ordinateur : le logiciel n'utilise jamais Internet.

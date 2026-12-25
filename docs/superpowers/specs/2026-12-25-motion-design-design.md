@@ -72,6 +72,18 @@ et Rust, sans se prononcer sur la technique.
   bandeau défilant, faisceaux et particules, flou de mouvement.
 - **Sécurité :** annulation, sauvegarde automatique avec récupération après une fermeture imprévue.
 
+### Glisser-déposer
+
+Demande explicite de l'utilisateur, et geste principal de l'interface :
+
+- une animation ou un effet se dépose sur un calque, dans l'image ou sur sa ligne de la timeline ; le résultat se joue aussitôt ;
+- un élément se dépose sur l'image, ou dans la timeline à l'instant visé ;
+- un modèle se dépose entre deux scènes ;
+- calques et scènes se rangent en les glissant ;
+- une image se dépose depuis l'Explorateur.
+
+La cible s'éclaire pendant le geste. Chaque dépôt s'annule d'un Ctrl+Z.
+
 ## Contraintes techniques
 
 - Deux crates : `motion-core` (modèle, rendu, export, templates, sans interface) et `motion-app`.

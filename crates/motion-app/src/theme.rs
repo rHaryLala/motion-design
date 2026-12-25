@@ -347,6 +347,11 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     changed
 }
 
+/// Cadre des fenêtres posées au-dessus du reste.
+pub fn modal() -> Frame {
+    Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14).inner_margin(Margin::same(22))
+}
+
 /// Interrupteur avec son libellé à gauche.
 pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());

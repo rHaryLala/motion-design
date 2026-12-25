@@ -568,7 +568,13 @@ fn transport(app: &mut App, ui: &mut Ui) {
             if ui.button(format!("{z:.0} %")).on_hover_text("Ajuster à la fenêtre").clicked() {
                 (app.stage.zoom, app.stage.pan) = (1.0, Vec2::ZERO);
             }
-            let (text, col) = if app.rec { ("Mouvement enregistré", REC) } else { ("Enregistrer un mouvement", WEAK) };
+            // Petite fenêtre : le libellé se raccourcit pour laisser lire le temps.
+            let wide = ui.available_width() > 215.0;
+            let (text, col) = match (app.rec, wide) {
+                (true, true) => ("Mouvement enregistré", REC),
+                (false, true) => ("Enregistrer un mouvement", WEAK),
+                (rec, false) => ("Mouvement", if rec { REC } else { WEAK }),
+            };
             let b = ui.add(Button::new(RichText::new(format!("     {text}")).color(if app.rec { Color32::WHITE } else { TEXT })));
             ui.painter().circle_filled(b.rect.left_center() + vec2(16.0, 0.0), 5.0, col);
             let tip = "Actif : déplace la tête de lecture, puis le calque. Chaque changement crée une image clé.";

@@ -820,7 +820,8 @@ fn scene(app: &mut App, ui: &mut Ui) {
         num(ui, "Grain papier", &mut app.doc.project.grain, 0.0..=100.0, 100.0, " %");
         app.doc.project.grain = app.doc.project.grain.clamp(0.0, 1.0);
         let (w, h) = (app.doc.project.width, app.doc.project.height);
-        ui.label(weak(format!("{w} × {h}, {:.1} s, {n} scènes", app.doc.project.duration())));
+        let many = if n > 1 { "s" } else { "" };
+        ui.label(weak(format!("{w} × {h}, {:.1} s, {n} scène{many}", app.doc.project.duration())));
     });
 }
 
