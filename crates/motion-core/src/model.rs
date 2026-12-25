@@ -15,8 +15,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// 6 : fond supprimé.
-pub const FORMAT_VERSION: u32 = 7;
+/// 6 : fond supprimé. 8 : bruitages attachés.
+pub const FORMAT_VERSION: u32 = 8;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -1675,10 +1675,13 @@ impl Project {
     /// Copie une scène avec de nouveaux identifiants, prête à être insérée.
     pub fn clone_scene(&mut self, i: usize) -> Scene {
         let mut s = self.scenes[i].clone();
+        let old: Vec<u64> = s.layers.iter().map(|l| l.id).chain([s.id]).collect();
         s.id = self.new_id();
         for l in &mut s.layers {
             l.id = self.new_id();
         }
+        let new = s.layers.iter().map(|l| l.id).chain([s.id]);
+        self.copy_cues(&old.into_iter().zip(new).collect::<Vec<_>>());
         s
     }
 
@@ -1865,6 +1868,7 @@ impl Project {
         let max = ids.chain(self.assets.keys().chain(self.videos.keys()).copied()).max();
         self.version = FORMAT_VERSION;
         self.next_id = self.next_id.max(max.unwrap_or(0) + 1);
+        self.place_cues();
     }
 
     /// Écrit d'abord à côté puis renomme : une coupure ne détruit jamais l'ancien fichier.

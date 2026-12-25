@@ -20,7 +20,7 @@ impl Project {
     pub fn music(&self) -> Option<&Sound> {
         let end = self.duration();
         let heard = |s: &Sound| s.end().min(end) - s.start;
-        let with_beat = self.sounds.iter().filter(|s| !s.muted && heard(s) > 0.0 && self.beat_of(s).is_some());
+        let with_beat = self.sounds.iter().filter(|s| s.cue.is_none() && !s.muted && heard(s) > 0.0 && self.beat_of(s).is_some());
         with_beat.max_by(|a, b| heard(a).total_cmp(&heard(b)))
     }
 
@@ -79,6 +79,7 @@ impl Project {
             moved |= *scene != before;
             start += scene.duration;
         }
+        self.place_cues();
         Ok(moved)
     }
 }

@@ -22,6 +22,18 @@ caler à la main, prend plus de temps que l'animation. Ici, on glisse un son sur
   Glisser sa barre dans la timeline change son décalage.
 - Tous les bruitages tiennent sur une ligne ; ceux qui se chevauchent passent sur une deuxième, puis une troisième.
 
+## Mes sons
+
+Demandé après l'écoute : « Garder mais je pense prendre des sons et l'importer par moi-même ».
+
+- Sous les 16 bruitages, une partie « Mes sons » : bouton « Importer », ou fichiers et dossiers glissés depuis l'Explorateur
+  sur l'onglet. Ils y restent d'un projet à l'autre : le logiciel en garde une copie dans son propre dossier.
+- Ils s'écoutent, se glissent et s'attachent exactement comme les autres. Leur moment fort est trouvé tout seul : l'attaque
+  la plus forte, ou le sommet pour un son qui monte. Un son de plus de dix secondes commence simplement à l'arrivée.
+- Tirer les bords de la barre garde une partie du fichier ; si le moment fort n'y est plus, le plus fort du reste le remplace.
+- Un fichier son glissé de l'Explorateur directement sur un calque s'y attache.
+- Clic droit : retirer de « Mes sons ». Les projets qui s'en servent gardent le leur.
+
 ## Non prévu
 
 Bouton « Sonoriser » (proposé, remis à plus tard), sons enregistrés, réglage de hauteur ou de durée, écho, modèles déjà

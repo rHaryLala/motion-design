@@ -113,6 +113,9 @@ pub enum Drag {
     Template(usize),
     Layer(u64),
     Scene(u64),
+    /// Un bruitage du logiciel, ou un de « Mes sons ».
+    Sfx(Sfx),
+    Mine(u64),
 }
 
 impl Drag {
@@ -126,7 +129,13 @@ impl Drag {
             Drag::Template(i) => templates::ALL[*i].name.into(),
             Drag::Layer(_) => "Calque".into(),
             Drag::Scene(_) => "Scène".into(),
+            Drag::Sfx(s) => s.label().into(),
+            Drag::Mine(_) => "Mon son".into(),
         }
+    }
+
+    pub fn is_sound(&self) -> bool {
+        matches!(self, Drag::Sfx(_) | Drag::Mine(_))
     }
 
     /// Vrai si l'objet glissé s'applique à un calque existant.
@@ -185,7 +194,7 @@ pub fn covers(p: &Project, l: &Layer, t: f64) -> bool {
 /// Ce qui a été copié, avec les fichiers dont il a besoin.
 #[derive(Clone)]
 enum Clip {
-    Layer(Layer, Option<Media>),
+    Layer(Layer, Option<Media>, Vec<(Sound, Arc<Audio>)>),
     Sound(Sound, Arc<Audio>),
 }
 
@@ -230,6 +239,7 @@ impl Doc {
             self.project.scenes.push(Scene::new(id, "Scène 1", 3.0, Fill::solid(Color::hex(0xF1E3C6))));
         }
         self.scene = self.scene.min(self.project.scenes.len() - 1);
+        self.project.place_cues();
         if self.layer().is_none() && self.sound().is_none() {
             self.sel = None;
         }
@@ -239,6 +249,7 @@ impl Doc {
 
     /// Enregistre l'état courant comme une étape annulable. À appeler une fois le geste fini.
     pub fn commit(&mut self) -> bool {
+        self.project.place_cues();
         if self.project == self.committed {
             return false;
         }
@@ -734,8 +745,9 @@ impl Doc {
 
     pub fn duplicate(&mut self) {
         if let Some(mut s) = self.sound().cloned() {
-            // La copie prend la suite, s'il reste de la place dans la vidéo.
+            // La copie prend la suite, s'il reste de la place dans la vidéo. Elle n'est attachée à rien.
             let end = self.sound_end(&s);
+            s.cue.iter_mut().for_each(|c| c.on = None);
             if end < self.project.duration() - MIN_SOUND {
                 s.start = end;
             }
@@ -746,7 +758,9 @@ impl Doc {
         }
         let Some(mut l) = self.layer().cloned() else { return };
         let i = self.scene().index_of(l.id).unwrap();
+        let old = l.id;
         l.id = self.project.new_id();
+        self.project.copy_cues(&[(old, l.id)]);
         l.locked = false;
         l.pos.map(|p| *p = vec2(p.x + 40.0, p.y + 40.0));
         self.sel = Some(l.id);
@@ -770,6 +784,12 @@ impl Doc {
         if let Some(b) = s.layers[i].split(t, new) {
             s.layers.insert(i + 1, b);
             self.sel = Some(new);
+            // C'est maintenant la seconde moitié qui s'en va.
+            for c in self.project.sounds.iter_mut().filter_map(|s| s.cue.as_mut()) {
+                if c.on == Some(Hook::Exit(id)) {
+                    c.on = Some(Hook::Exit(new));
+                }
+            }
         }
     }
 
@@ -785,17 +805,25 @@ impl Doc {
         let l = self.layer().cloned()?;
         let name = l.name.clone();
         let media = self.media_of(&l);
-        self.clipboard = Some(Clip::Layer(l, media));
+        let on = [Some(Hook::Enter(l.id)), Some(Hook::Exit(l.id))];
+        let with = self.project.sounds.iter().filter(|s| s.cue.is_some_and(|c| on.contains(&c.on)));
+        let sounds = with.filter_map(|s| Some((s.clone(), self.project.audios.get(&s.audio)?.clone()))).collect();
+        self.clipboard = Some(Clip::Layer(l, media, sounds));
         Some(name)
     }
 
     pub fn paste(&mut self, t: f64) {
-        let (mut l, media) = match self.clipboard.clone() {
-            Some(Clip::Layer(l, media)) => (l, media),
+        let (mut l, media, sounds) = match self.clipboard.clone() {
+            Some(Clip::Layer(l, media, sounds)) => (l, media, sounds),
             Some(Clip::Sound(mut s, a)) => {
                 s.id = self.project.new_id();
                 s.audio = self.keep_audio(a);
                 s.start = self.project.scene_start(self.scene) + t;
+                if let Some(c) = &mut s.cue {
+                    // Collé, un bruitage est libre, et frappe à la tête de lecture.
+                    (c.on, c.nudge) = (None, 0.0);
+                    s.strike(s.start);
+                }
                 self.sel = Some(s.id);
                 self.project.sounds.push(s);
                 return;
@@ -823,6 +851,13 @@ impl Doc {
         let len = l.len().min(end);
         l.start = if l.start < end - 0.1 { l.start } else { t.min(end - 0.1).max(0.0) };
         l.end = (l.start + len).min(end).max(l.start + 0.1);
+        for (mut s, a) in sounds {
+            (s.id, s.audio) = (self.project.new_id(), self.keep_audio(a));
+            if let Some(c) = &mut s.cue {
+                c.on = Some(if matches!(c.on, Some(Hook::Exit(_))) { Hook::Exit(l.id) } else { Hook::Enter(l.id) });
+            }
+            self.project.sounds.push(s);
+        }
         self.sel = Some(l.id);
         self.scene_mut().layers.push(l);
     }
@@ -849,7 +884,9 @@ impl Doc {
     }
 
     fn keep_audio(&mut self, a: Arc<Audio>) -> u64 {
-        if let Some((id, _)) = self.project.audios.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
+        // Un projet rouvert a relu ses fichiers : le même son se reconnaît à son contenu.
+        let same = |x: &Arc<Audio>| Arc::ptr_eq(x, &a) || x.name == a.name && x.bytes == a.bytes;
+        if let Some((id, _)) = self.project.audios.iter().find(|(_, x)| same(x)) {
             return *id;
         }
         let id = self.project.new_id();
@@ -860,6 +897,12 @@ impl Doc {
     /// Ajoute un son à la vidéo, ou remplace celui du son `on` en gardant ses réglages.
     pub fn add_sound(&mut self, a: Arc<Audio>, on: Option<u64>, at: f64) -> u64 {
         let (total, name) = (a.duration(), a.name.clone());
+        let cue = on.and_then(|id| self.sound_mut(id)).filter(|s| s.cue.is_some()).map(|s| s.id);
+        if let Some(id) = cue {
+            let hit = a.strong(0.0, total);
+            self.swap_cue(id, a, hit);
+            return id;
+        }
         let audio = self.keep_audio(a.clone());
         if let Some(id) = on
             && let Some(s) = self.sound_mut(id)
@@ -877,6 +920,69 @@ impl Doc {
         self.project.sounds.push(Sound::new(id, audio, &a, at));
         self.sel = Some(id);
         id
+    }
+
+    /// Pose un bruitage, dont le moment fort est `hit`. Attaché, il suit ce qu'il accompagne ; libre, il frappe à
+    /// l'instant `at` de la vidéo.
+    pub fn add_cue(&mut self, a: Arc<Audio>, hit: f64, on: Option<Hook>, at: f64) -> u64 {
+        let audio = self.keep_audio(a.clone());
+        let id = self.project.new_id();
+        let at = at.clamp(0.0, (self.project.duration() - MIN_SOUND).max(0.0));
+        let mut s = Sound::cue(id, audio, &a, hit, at);
+        s.cue.iter_mut().for_each(|c| c.on = on);
+        self.project.sounds.push(s);
+        self.project.place_cues();
+        self.sel = Some(id);
+        id
+    }
+
+    /// Met un autre bruitage à la place, avec les mêmes réglages et au même moment.
+    pub fn swap_cue(&mut self, id: u64, a: Arc<Audio>, hit: f64) {
+        let audio = self.keep_audio(a.clone());
+        let Some(s) = self.sound_mut(id) else { return };
+        let (Some(c), Some(at)) = (s.cue, s.struck()) else { return };
+        let to = a.duration().max(MIN_SOUND);
+        (s.audio, s.name) = (audio, a.name.clone());
+        s.cue = Some(Cue { hit, from: 0.0, to, ..c });
+        s.strike(at);
+        self.project.place_cues();
+        self.sel = Some(id);
+    }
+
+    /// Attache un bruitage, ou le laisse libre là où il est.
+    pub fn hook(&mut self, id: u64, on: Option<Hook>) {
+        if let Some(c) = self.sound_mut(id).and_then(|s| s.cue.as_mut()) {
+            (c.on, c.nudge) = (on, 0.0);
+        }
+        self.project.place_cues();
+    }
+
+    /// Fait tomber le moment fort d'un bruitage à l'instant `t` de la vidéo. Attaché, il le reste, avec un décalage.
+    pub fn strike(&mut self, id: u64, t: f64) {
+        let t = t.clamp(0.0, self.project.duration());
+        let base = self.sound_mut(id).and_then(|s| s.cue?.on).and_then(|h| self.project.moment(h));
+        let Some(s) = self.sound_mut(id) else { return };
+        match (base, &mut s.cue) {
+            (Some(base), Some(c)) => c.nudge = (t - base).clamp(-cue::NUDGE, cue::NUDGE),
+            _ => s.strike(t),
+        }
+        self.project.place_cues();
+    }
+
+    /// Range les bruitages sur le moins de lignes possible, sans qu'ils s'y chevauchent.
+    pub fn cue_lanes(&self) -> Vec<Vec<u64>> {
+        let mut lanes: Vec<(Vec<u64>, Vec<(f64, f64)>)> = Vec::new();
+        for s in self.project.sounds.iter().filter(|s| s.cue.is_some()) {
+            let (a, b) = (s.start, self.sound_end(s));
+            let free = lanes.iter().position(|(_, l)| l.iter().all(|(x, y)| b <= x + 1e-6 || a >= y - 1e-6));
+            let i = free.unwrap_or_else(|| {
+                lanes.push(Default::default());
+                lanes.len() - 1
+            });
+            lanes[i].0.push(s.id);
+            lanes[i].1.push((a, b));
+        }
+        lanes.into_iter().map(|l| l.0).collect()
     }
 
     /// En boucle, un son dure jusqu'à la fin de la vidéo, même si elle s'allonge.
@@ -1559,5 +1665,124 @@ mod tests {
         let s = d.sound().unwrap();
         assert_eq!((s.id, s.start, s.volume, s.len, s.beat), (id, 1.5, 0.4, 2.0, None));
         assert_eq!(d.project.sounds.len(), 1);
+    }
+
+    fn cue_on(d: &mut Doc, s: Sfx, on: Option<Hook>, at: f64) -> u64 {
+        let (a, hit) = cue::ready(s);
+        d.add_cue(a, hit, on, at)
+    }
+
+    #[test]
+    fn an_attached_sound_lives_with_its_layer_through_undo() {
+        let mut d = doc();
+        let l = d.insert(Element::Title, None, 1.0);
+        cue_on(&mut d, Sfx::Impact, Some(Hook::Enter(l)), 0.0);
+        d.commit();
+        let first = d.project.sounds[0].struck().unwrap();
+        d.scene_mut().layer_mut(l).unwrap().start = 2.0;
+        d.tidy();
+        assert!((d.project.sounds[0].struck().unwrap() - first - 1.0).abs() < 1e-9);
+        d.commit();
+        d.sel = Some(l);
+        d.delete();
+        d.tidy();
+        d.commit();
+        assert!(d.project.sounds.is_empty());
+        d.undo();
+        assert_eq!(d.project.sounds.len(), 1);
+        d.undo();
+        assert!((d.project.sounds[0].struck().unwrap() - first).abs() < 1e-9);
+        d.redo();
+        d.redo();
+        assert!(d.project.sounds.is_empty() && !d.can_redo());
+    }
+
+    #[test]
+    fn copies_of_a_layer_or_a_scene_have_their_own_sound() {
+        let mut d = doc();
+        let l = d.insert(Element::Title, None, 1.0);
+        cue_on(&mut d, Sfx::Pop, Some(Hook::Enter(l)), 0.0);
+        cue_on(&mut d, Sfx::Whip, Some(Hook::Exit(l)), 0.0);
+        d.sel = Some(l);
+        d.duplicate();
+        assert_eq!(d.project.sounds.len(), 4);
+        d.sel = Some(l);
+        d.copy();
+        d.duplicate_scene(0);
+        assert_eq!(d.project.sounds.len(), 8);
+        d.paste(0.0);
+        assert_eq!(d.project.sounds.len(), 10);
+        // Chaque fichier n'est rangé qu'une fois.
+        assert_eq!(d.project.audios.len(), 2);
+        d.delete_scene(1);
+        assert_eq!(d.project.sounds.len(), 4);
+        // Collé dans un autre projet, le calque garde ses sons.
+        let mut e = doc();
+        e.clipboard = d.clipboard.clone();
+        e.paste(0.0);
+        e.tidy();
+        assert_eq!((e.project.sounds.len(), e.project.audios.len()), (2, 2));
+    }
+
+    #[test]
+    fn cutting_a_layer_leaves_each_sound_with_the_right_half() {
+        let mut d = doc();
+        let l = d.insert(Element::Title, None, 1.0);
+        cue_on(&mut d, Sfx::Pop, Some(Hook::Enter(l)), 0.0);
+        cue_on(&mut d, Sfx::Whip, Some(Hook::Exit(l)), 0.0);
+        let before: Vec<_> = d.project.sounds.iter().map(|s| s.struck().unwrap()).collect();
+        d.sel = Some(l);
+        d.split(3.0);
+        d.tidy();
+        let after: Vec<_> = d.project.sounds.iter().map(|s| s.struck().unwrap()).collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_sound_is_replaced_shifted_detached_and_pasted() {
+        let mut d = doc();
+        let l = d.insert(Element::Title, None, 2.0);
+        let id = cue_on(&mut d, Sfx::Pop, Some(Hook::Enter(l)), 0.0);
+        let at = d.sound().unwrap().struck().unwrap();
+        d.strike(id, at + 0.3);
+        d.sound_mut(id).unwrap().volume = 0.5;
+        let (a, hit) = cue::ready(Sfx::Riser);
+        d.swap_cue(id, a, hit);
+        let s = d.sound().unwrap();
+        assert!((s.struck().unwrap() - at - 0.3).abs() < 1e-9 && s.volume == 0.5 && s.name == "Montée");
+        // Un fichier choisi à la main prend la place du bruitage de la même façon.
+        d.add_sound(noise(1.0), Some(id), 0.0);
+        assert!((d.sound().unwrap().struck().unwrap() - at - 0.3).abs() < 1e-9);
+        d.hook(id, None);
+        d.scene_mut().layer_mut(l).unwrap().start = 0.0;
+        d.tidy();
+        assert!((d.sound().unwrap().struck().unwrap() - at - 0.3).abs() < 1e-9);
+        d.copy();
+        d.paste(4.0);
+        assert!((d.sound().unwrap().struck().unwrap() - 4.0).abs() < 1e-9);
+        d.sel = Some(id);
+        d.hook(id, Some(Hook::Enter(l)));
+        d.duplicate();
+        assert!(d.sound().unwrap().cue.unwrap().on.is_none());
+    }
+
+    #[test]
+    fn sounds_share_a_row_until_they_overlap() {
+        let mut d = doc();
+        let a = cue_on(&mut d, Sfx::Click, None, 1.0);
+        let b = cue_on(&mut d, Sfx::Impact, None, 2.0);
+        let c = cue_on(&mut d, Sfx::Pop, None, 2.5);
+        let e = cue_on(&mut d, Sfx::Click, None, 0.2);
+        d.add_sound(noise(1.0), None, 0.0);
+        assert_eq!(d.cue_lanes(), [vec![a, b, e], vec![c]]);
+    }
+
+    #[test]
+    fn a_reopened_project_keeps_each_file_once() {
+        let mut d = doc();
+        cue_on(&mut d, Sfx::Click, None, 1.0);
+        let mut e = Doc::new(Project::from_json(&d.project.to_json().unwrap()).unwrap(), None);
+        cue_on(&mut e, Sfx::Click, None, 2.0);
+        assert_eq!((e.project.sounds.len(), e.project.audios.len()), (2, 1));
     }
 }

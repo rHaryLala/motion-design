@@ -27,22 +27,23 @@ sons attachés d'après les calques et les scènes ; l'application a un onglet, 
 **Fournit :** `Sfx::ALL: [Sfx; 16]`, `Sfx::label(self) -> &'static str`, `Sfx::group(self) -> &'static str`,
 `Sfx::render(self) -> Take { frames: Vec<[f32; 2]>, hit: f64 }`.
 
-- [ ] Essais, pour chacun : 48 kHz, pas de valeur folle, crête ≤ 0,9, premier et dernier échantillons proches de zéro, pas de
+- [x] Essais, pour chacun : 48 kHz, pas de valeur folle, crête ≤ 0,9, premier et dernier échantillons proches de zéro, pas de
       composante continue, volume ressenti dans une fourchette de 4 dB par groupe, moment fort à 30 ms près du plus fort,
       même son à chaque appel, somme mono sans perte de plus de 3 dB, médiums présents dans les impacts.
-- [ ] Mesure hors du dépôt : images des spectres, regardées une par une.
+- [x] Mesure hors du dépôt : images des spectres, regardées une par une.
 
 ### Tâche 2 — L'écoute
 
-- [ ] Une vidéo d'écoute faite par le moteur : le nom et le numéro de chaque son arrivent avec lui, seul puis sur un titre.
-- [ ] **La personne écoute. Ses remarques sont corrigées avant la tâche 3.**
+- [x] Une vidéo d'écoute faite par le moteur : le nom et le numéro de chaque son arrivent avec lui, seul puis sur un titre.
+- [x] **La personne écoute.** Réponse : tout garder, et pouvoir importer ses propres sons.
 
 ### Tâche 3 — L'attache (`audio.rs`, `cue.rs`, `model.rs`)
 
-**Fournit :** `Sound.cue: Option<Cue>` (absent des anciens projets) ; `Cue { hit: f64, on: Option<Hook>, nudge: f64 }` ;
-`Hook::{Enter(u64), Exit(u64), Scene(u64)}` ; `Project::place_cues()` ; `Project::add_cue(Sfx, Option<Hook>, f64) -> u64`.
+**Fournit :** `Sound.cue: Option<Cue>` (absent des anciens projets) ; `Cue { hit, on: Option<Hook>, nudge, from, to }` (la part du fichier gardée) ;
+`Hook::{Enter(u64), Exit(u64), Scene(u64)}` ; `Project::place_cues()` ; `Sound::cue(id, audio, &Audio, hit, at)` ;
+`Audio::strong(from, to) -> f64` ; `cue::ready(Sfx) -> (Arc<Audio>, f64)` ; `Project::unheard(&Sound) -> bool`.
 
-- [ ] Essais : lignes 1, 3 et 4 ; enregistrement et ouverture ; calque caché muet ; son sans attache inchangé.
+- [ ] Essais : lignes 1, 3 et 4 ; moment fort retrouvé dans les 16 sons, rangés avec un silence devant ; enregistrement et ouverture ; calque caché muet ; son sans attache inchangé.
 
 ### Tâche 4 — Dans le document (`doc.rs`)
 
@@ -52,6 +53,10 @@ sons attachés d'après les calques et les scènes ; l'application a un onglet, 
 
 - [ ] Onglet « Sons », écoute au clic, dépôts, ligne partagée, panneau de droite, aide.
 - [ ] Essais : rangement sur les lignes, décalage au glissement, ligne 5. Vérifier à l'écran.
+
+### Tâche 5 bis — Mes sons (`mine.rs`)
+
+- [ ] Copie dans le dossier du logiciel, noms en double, dossier entier, fichier illisible, retrait ; décodage hors de l'interface.
 
 ### Tâche 6 — Livrer
 

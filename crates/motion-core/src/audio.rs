@@ -4,6 +4,7 @@
 use crate::model::{ImageProps, Kind, Project};
 use crate::pace::Paced;
 use crate::ramp::Pace;
+use crate::cue::Cue;
 use crate::rhythm::{Beat, Rhythm};
 use crate::video::Video;
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,7 @@ const MAX_MINUTES: usize = 20;
 /// Échantillons résumés par une valeur de l'onde : 5 ms.
 const BUCKET: usize = 240;
 /// Un son plus long est une musique, plus court un bruitage.
-const MUSIC: f64 = 10.0;
+pub const MUSIC: f64 = 10.0;
 
 pub type Frame = [f32; 2];
 
@@ -274,6 +275,9 @@ pub struct Sound {
     /// Tempo corrigé à la main ; sinon, celui que l'écoute a trouvé.
     #[serde(default)]
     pub beat: Option<Beat>,
+    /// Un bruitage : son moment fort, et ce à quoi il est attaché.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<Cue>,
 }
 
 pub const MIN_SOUND: f64 = 0.1;
@@ -296,6 +300,7 @@ impl Sound {
             looped: false,
             muted: false,
             beat: None,
+            cue: None,
         }
     }
 
@@ -333,6 +338,9 @@ impl Sound {
         b.trim_start(t, total);
         self.len = t - self.start;
         self.fade_out = 0.0;
+        self.keep_part();
+        b.keep_part();
+        b.cue.iter_mut().for_each(|c| c.on = None);
         Some(b)
     }
 
@@ -344,6 +352,7 @@ impl Sound {
         for (v, hi) in [(&mut self.volume, 4.0), (&mut self.fade_in, 60.0), (&mut self.fade_out, 60.0)] {
             *v = if v.is_finite() { v.clamp(0.0, hi) } else { 0.0 };
         }
+        self.cue = self.cue.map(Cue::sane);
         self.beat = self.beat.filter(|b| b.first.is_finite() && (20.0..=400.0).contains(&b.bpm));
     }
 }
@@ -416,8 +425,13 @@ impl Mix {
         let at = |t: f64| (t * RATE as f64).round() as u64;
         let total = at(p.duration());
         let mut voices = Vec::new();
-        for s in p.sounds.iter().filter(|s| !s.muted && s.volume > 0.0) {
+        for s in p.sounds.iter().filter(|s| !s.muted && s.volume > 0.0 && !p.unheard(s)) {
             let Some(audio) = p.audios.get(&s.audio).cloned() else { continue };
+            // Un bruitage pris en cours de route ne doit pas claquer.
+            let (cut_in, cut_out) = s.cue.map_or((0.0, 0.0), |_| {
+                let short = s.offset + s.len < audio.duration() - 0.001;
+                (if s.offset > 0.0 { 0.025 } else { 0.0 }, if short { 0.012 } else { 0.0 })
+            });
             voices.push(Voice {
                 audio,
                 paced: None,
@@ -426,9 +440,9 @@ impl Mix {
                 base: 0,
                 offset: at(s.offset),
                 volume: s.volume,
-                fade_in: s.fade_in * RATE as f32,
+                fade_in: s.fade_in.max(cut_in) * RATE as f32,
                 // Le fondu suit la fin réelle, même si la vidéo a raccourci.
-                fade_out: s.fade_out * RATE as f32,
+                fade_out: s.fade_out.max(cut_out) * RATE as f32,
                 looped: s.looped,
             });
         }

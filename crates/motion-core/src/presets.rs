@@ -144,6 +144,22 @@ impl Motion {
         let start = if n > 1 { dur * s * i as f32 / (n - 1) as f32 } else { 0.0 };
         ((t - start) / own).clamp(0.0, 1.0)
     }
+
+    /// Instant de l'entrée, en secondes après son départ, où le premier de ses `n` éléments est là pour l'œil :
+    /// c'est là qu'un bruitage doit tomber. Une sortie compte à rebours depuis la fin.
+    pub fn lands(&self, n: usize) -> f32 {
+        let part = match self.preset {
+            Preset::Typewriter => 0.0,
+            Preset::Fade | Preset::Tracking => 0.4,
+            Preset::Wipe | Preset::Draw => 0.5,
+            // Taille normale atteinte pour la première fois, avant le dépassement ; premier rebond.
+            Preset::Pop | Preset::Bounce => 0.37,
+            // Freinage fort : les trois quarts du trajet se font dans ce premier cinquième.
+            _ => 0.2,
+        };
+        let s = if n > 1 { self.stagger.clamp(0.0, 0.98) } else { 0.0 };
+        self.dur * (1.0 - s) * part
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
