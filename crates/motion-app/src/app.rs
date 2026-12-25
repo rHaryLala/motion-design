@@ -760,7 +760,7 @@ impl App {
         let mut on = spot.filter(|_| self.open).and_then(|p| stage::photo_at(self, p));
         for f in files {
             let p = f.path().to_path_buf();
-            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("motion")) {
+            if is_project(&p) {
                 self.leave(Next::Open(p));
             } else if self.open && is_sound(&p) {
                 self.in_background(move |tx| _ = tx.send(FileMsg::Sound(read_sound(&p), None)));
@@ -1039,6 +1039,10 @@ const PHOTOS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 
 fn has_ext(p: &Path, list: &[&str]) -> bool {
     p.extension().is_some_and(|e| list.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+pub fn is_project(p: &Path) -> bool {
+    has_ext(p, &["motion"])
 }
 
 pub fn is_sound(p: &Path) -> bool {

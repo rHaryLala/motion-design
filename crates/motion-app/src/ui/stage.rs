@@ -1,7 +1,7 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
 use super::{dropped, hovering};
-use crate::app::{App, file_pos, is_sound, is_video};
+use crate::app::{App, file_pos, is_project, is_sound, is_video};
 use crate::doc::{Drag, covers};
 use crate::theme::*;
 use eframe::egui::*;
@@ -256,6 +256,7 @@ fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
             let what = match () {
                 _ if is_video(&path) => "Lâche la vidéo ici",
                 _ if is_sound(&path) => "Lâche le son ici",
+                _ if is_project(&path) => "Lâche ici pour ouvrir ce projet",
                 _ => "Lâche l'image ici",
             };
             frame_hint(p, cam.canvas, what);
