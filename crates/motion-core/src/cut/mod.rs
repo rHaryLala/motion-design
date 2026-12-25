@@ -197,6 +197,14 @@ impl Paint {
             b.0.0 < x1 as f32 + slack && b.1.0 > x0 as f32 - slack && b.0.1 < y1 as f32 + slack && b.1.1 > y0 as f32 - slack
         };
         let hits: Vec<bool> = (0..gw * gh).map(|i| live(i % gw, i / gw)).collect();
+        // Chaque case, telle que le trait la couvre, puis sans ses petits trous.
+        let sure = |(e, m): (&(f32, f32), &[f32; 3])| match e.0 >= 0.0 && e.1 >= 0.0 {
+            true => at(e.0 as usize, e.1 as usize) * m[2],
+            false => 0.0,
+        };
+        let filled = fill(gw, gh, &ends.iter().zip(&moved.v).map(sure).collect::<Vec<_>>());
+        let trust: Vec<[f32; 1]> = moved.v.iter().zip(filled).map(|(m, f)| [m[2].max(f)]).collect();
+        let trust = Grid { w: gw, h: gh, v: trust };
         let cols: Vec<_> = (0..w).map(|x| place(x, w, gw)).collect();
         for y in 0..h {
             let gy = place(y, h, gh);
@@ -217,7 +225,7 @@ impl Paint {
                 let (kx, ky) = (px - cx as f32, py - cy as f32);
                 let (a, b) = (at(cx, cy), at(cx, dy));
                 let (a, b) = (a + (at(dx, cy) - a) * kx, b + (at(dx, dy) - b) * kx);
-                let c = (a + (b - a) * ky) * m[2];
+                let c = (a + (b - a) * ky) * trust.at(*gx, gy)[0];
                 if c > 0.0 {
                     dab(&mut self.marks[y * w + x], t.keep, c);
                 }
@@ -245,6 +253,42 @@ impl Paint {
             }
         }
     }
+}
+
+/// Demi-largeur, en cases, des trous qu'on bouche dans un trait suivi.
+const HOLE: usize = 2;
+
+/// Bouche les petits trous entourés de toutes parts : le suivi y a hésité, mais ce qui était peint y est encore.
+/// Ce qui touche le bord, ou qui est plus grand, est laissé tel quel : le décor découvert, un objet passé devant.
+fn fill(w: usize, h: usize, v: &[f32]) -> Vec<f32> {
+    // Ce qui est entouré : on ne peut pas en sortir, même en diagonale, sans passer par plus sûr.
+    let mut shut: Vec<f32> = (0..w * h)
+        .map(|i| if i % w == 0 || i % w == w - 1 || i / w == 0 || i / w == h - 1 { v[i] } else { 1.0 })
+        .collect();
+    let mut order: Vec<usize> = (0..w * h).collect();
+    loop {
+        let mut calm = true;
+        for &i in &order {
+            let way = around_cell(i, w, h, 1).fold(1.0f32, |a, j| a.min(shut[j])).max(v[i]);
+            if way < shut[i] {
+                (shut[i], calm) = (way, false);
+            }
+        }
+        if calm {
+            break;
+        }
+        order.reverse();
+    }
+    // Ce qui est petit : dilater puis resserrer le fait disparaître.
+    let wide: Vec<f32> = (0..w * h).map(|i| around_cell(i, w, h, HOLE).fold(0.0f32, |a, j| a.max(v[j]))).collect();
+    let tight = (0..w * h).map(|i| around_cell(i, w, h, HOLE).fold(1.0f32, |a, j| a.min(wide[j])));
+    tight.zip(shut).map(|(a, b)| a.min(b)).collect()
+}
+
+/// Cases à `r` ou moins de la case `i`, elle comprise.
+fn around_cell(i: usize, w: usize, h: usize, r: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = (i % w, i / w);
+    (y.saturating_sub(r)..(y + r + 1).min(h)).flat_map(move |b| (x.saturating_sub(r)..(x + r + 1).min(w)).map(move |a| b * w + a))
 }
 
 fn radius(t: &Touch, w: usize, h: usize) -> f32 {
@@ -901,5 +945,33 @@ pub(crate) mod tests {
         assert!(n > 1000);
         stroke(&Touch { points: vec![], ..t.clone() }, 100, 50, |_, _| panic!());
         stroke(&Touch { points: vec![vec2(3.0, 3.0)], ..t }, 100, 50, |_, _| panic!());
+    }
+
+    /// Un disque de 20 cases de large, suivi sans bouger, où certaines cases ne sont pas reconnues.
+    fn holed(lost: impl Fn(i32, i32) -> bool) -> Paint {
+        let v = (0..64 * 36).map(|i| [0.0, 0.0, if lost(i % 64 - 32, i / 64 - 18) { 0.0 } else { 1.0 }]).collect();
+        let t = Touch { keep: false, size: 20.0 / 64.0, points: vec![vec2(0.5, 0.5)], when: None };
+        let mut p = Paint::new(640, 360);
+        p.touch_moved(&t, &Grid { w: 64, h: 36, v });
+        p
+    }
+
+    /// Part effacée au milieu de la case (x, y), comptée depuis le centre du disque.
+    fn wiped(p: &Paint, x: i32, y: i32) -> f32 {
+        p.marks[((18 + y) * 10 + 5) as usize * 640 + ((32 + x) * 10 + 5) as usize].1
+    }
+
+    #[test]
+    fn a_small_hole_inside_a_moved_stroke_is_filled() {
+        let small = |x: i32, y: i32| (0..3).contains(&x) && (0..3).contains(&y);
+        let p = holed(small);
+        assert!(wiped(&p, 1, 1) > 0.99 && wiped(&p, -5, 0) > 0.99);
+        assert_eq!(wiped(&p, 14, 0), 0.0, "rien ne déborde du trait");
+        // Un liseré découvert derrière le sujet touche le bord du trait : il reste intact.
+        let p = holed(|x, _| x >= 7);
+        assert!(wiped(&p, 8, 0) < 0.01 && wiped(&p, 8, 3) < 0.01 && wiped(&p, 4, 0) > 0.99);
+        // Un objet passé devant est trop grand pour être une erreur.
+        let p = holed(|x, y| x.abs() <= 4 && y.abs() <= 4);
+        assert!(wiped(&p, 0, 0) < 0.01 && wiped(&p, -7, 0) > 0.99);
     }
 }
