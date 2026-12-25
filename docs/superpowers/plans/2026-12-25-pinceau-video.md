@@ -37,10 +37,10 @@ range ces cartes, les enchaîne depuis l'image peinte et décide où un trait s'
 ### Tâche 2 — Suivre un trait (`video/book.rs`, `video/trail.rs`, `cut/mod.rs`)
 
 **Fournit :** `When { at: f64, from: Option<f64>, to: Option<f64> }`, `Touch.when: Option<When>` ;
-`Paint::touch_moved(&Touch, &Grid<2>)` ;
+`Paint::touch_moved(&Touch, &Grid<3>)` (déplacement, confiance) ;
 `Book` (demandes, avancement, reprise, fichier) utilisé par `Matte` sans rien changer à ses résultats ;
 `Trail::{need, progress, error, place(&Touch, rank) -> Place, reach(&Touch) -> Reach}`,
-`Place { Here(Arc<Grid<2>>), Gone, Unknown }`, `Reach { from: f64, to: f64, sure: bool }`.
+`Place { Here(Arc<Grid<3>>), Gone, Unknown }`, `Reach { from: f64, to: f64, sure: bool }`.
 
 - [ ] Essais : lignes 1 et 4 ; un carré qui traverse l'image est suivi en avant et en arrière à 2 % près ; bornes
       respectées, borne tirée au-delà de la perte respectée ; reprise depuis le dossier sans recalcul ; tous les essais de
@@ -48,8 +48,8 @@ range ces cartes, les enchaîne depuis l'image peinte et décide où un trait s'
 
 ### Tâche 3 — Dans le rendu et l'export (`video/mod.rs`, `want.rs`, `model.rs`, `export.rs`)
 
-**Fournit :** `Video::{find_trail(who, ranks, start, dir), trail_progress, trail_error, reach(&Touch), steps()}`,
-`Project::brushed(times) -> BTreeMap<u64, BTreeSet<u32>>`, `Want::Trail`, format 7.
+**Fournit :** `Video::{find_trail(who, ranks, start, dir), trail_progress, trail_error, reach(&Touch), instants()}`,
+`Project::brushed(times) -> BTreeMap<u64, Vec<(f64, f64)>>`, `Want::Trail`, format 7.
 
 - [ ] Essais : lignes 2 et 3 ; effacer puis garder au même endroit ; image entre deux images analysées ; couleur unie ;
       aller-retour du projet avec les bornes ; ancien projet.

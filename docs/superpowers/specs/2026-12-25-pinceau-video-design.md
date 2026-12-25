@@ -42,6 +42,10 @@ devant lui, trait à main levée déformable, suivi d'un calque par un autre.
   masques : à 0,1 le trait est juste à 93-95 %, à 0,3 à 83-87 %, à 0,6 à 69 %. Il s'arrête à 0,6 pendant trois images, ou
   dès que l'image entière change d'un coup (les coupures donnent plus de 0,9 ; un mouvement, moins de 0,4), ou quand ce
   qui était peint est sorti de l'image.
+- **Ce qui se découvre derrière un objet n'est pas repeint :** chaque point est suivi à l'aller et au retour ; s'il ne
+  retombe pas à sa place, ou ne ressemble plus, il n'est pas couvert. Un point est couvert franchement ou pas du tout, le
+  bord seul est doux. Un petit trou (4 cases, 6 % de la largeur) entouré par le trait est comblé, sauf si la personne
+  l'avait laissé vide.
 - Le trait est gardé tel que peint (net en 4K), avec l'instant du fichier où il l'a été et ses deux bornes : absentes tant
   que la personne n'y a pas touché. Couper ou déplacer un clip ne change donc rien aux retouches.
 - Les cartes sont rangées comme les masques, à côté de la copie légère, et recalculées si elles manquent.
