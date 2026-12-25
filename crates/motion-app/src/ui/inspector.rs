@@ -26,6 +26,7 @@ enum Act {
     Replace,
     Find,
     FitScene,
+    Speed(f64),
     Delete,
     Duplicate,
     See(f64, f64),
@@ -281,6 +282,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             Some(film::Ask::Replace) => act = Some(Act::Replace),
             Some(film::Ask::Find) => act = Some(Act::Find),
             Some(film::Ask::FitScene) => act = Some(Act::FitScene),
+            Some(film::Ask::Speed(x)) => act = Some(Act::Speed(x)),
         }
         match &mut l.kind {
             Kind::Text(t) => {
@@ -405,6 +407,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             }
         }
         Some(Act::FitScene) => app.doc.fit_scene(),
+        Some(Act::Speed(x)) => app.doc.set_speed(before.id, x),
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
     }
@@ -693,6 +696,8 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::MotionBlur => l.motion_blur,
         Effect::Gradient => matches!(l.fill.mode, FillMode::Linear | FillMode::Radial),
         Effect::Print | Effect::Mono => false,
+        // La vitesse a sa place dans la section « Vidéo ».
+        Effect::Slow | Effect::Fast => true,
     };
     let b = Button::new("Ajouter un effet").min_size(vec2(ui.available_width(), 28.0));
     let r = ui.add(b);

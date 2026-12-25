@@ -22,6 +22,10 @@ Les vidéos téléchargées de YouTube sont souvent en VP9 ou AV1 : le logiciel 
 Lâche une vidéo sur la photo d'un modèle pour la remplacer. Elle garde ses animations et ses effets.
 Tire les bords de sa barre dans la timeline pour la couper. À droite, glisse le cadre vert
 sur la bande d'images pour choisir le passage, règle son volume, ou mets-la en boucle.
+Ralenti ou accéléré : choisis la vitesse à droite, ou glisse dessus un effet de l'onglet Effets.
+Sa barre change de longueur ; « Adapter la scène à la vidéo » règle la scène.
+Pour changer de vitesse en route, coupe la vidéo avec S : chaque morceau a la sienne.
+Pour un ralenti très fluide, filme en 120 ou 240 images par seconde.
 Une copie légère se prépare pour l'aperçu ; l'export utilise toujours ta vidéo d'origine.
 Garde le fichier d'origine : le projet retient où il est, sans le copier.
 Si tu le déplaces, le logiciel te demande de le retrouver.

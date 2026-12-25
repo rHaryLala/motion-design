@@ -21,10 +21,12 @@ pub enum Effect {
     MotionBlur,
     Print,
     Mono,
+    Slow,
+    Fast,
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 11] = [
+    pub const ALL: [(Effect, &'static str); 13] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -36,15 +38,27 @@ impl Effect {
         (Effect::Blur, "Flou"),
         (Effect::Print, "Photo imprimée"),
         (Effect::Mono, "Noir et blanc"),
+        (Effect::Slow, "Ralenti"),
+        (Effect::Fast, "Accéléré"),
     ];
 
-    /// Certains effets ne concernent que les photos, d'autres tout sauf les photos.
+    /// Vitesse donnée à une vidéo.
+    pub fn speed(self) -> Option<f64> {
+        match self {
+            Effect::Slow => Some(0.5),
+            Effect::Fast => Some(2.0),
+            _ => None,
+        }
+    }
+
+    /// Certains effets ne concernent que les photos ou les vidéos, d'autres tout sauf les photos.
     pub fn suits(self, k: &Kind) -> bool {
         let photo = matches!(k, Kind::Image(_));
         match self {
             Effect::Print | Effect::Mono => photo,
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)),
+            Effect::Slow | Effect::Fast => matches!(k, Kind::Image(i) if i.video.is_some()),
             _ => true,
         }
     }
@@ -312,10 +326,14 @@ impl Doc {
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
                     Effect::Print | Effect::Mono => "Cet effet s'applique à une photo",
+                    Effect::Slow | Effect::Fast => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
                 });
             }
-            Drag::Effect(e) => effect(l, e, accent),
+            Drag::Effect(e) => match e.speed() {
+                Some(x) => self.set_speed(id, x),
+                None => effect(l, e, accent),
+            },
             _ => return Some("Impossible de déposer ça sur un calque"),
         }
         None
@@ -532,15 +550,25 @@ impl Doc {
         }
     }
 
-    /// Donne à la scène la durée de ce qu'il reste à voir de la vidéo choisie.
+    /// Change la vitesse d'une vidéo : sa barre s'allonge ou se raccourcit.
+    pub fn set_speed(&mut self, id: u64, speed: f64) {
+        let total = self.scene().layer(id).and_then(|l| self.video_of(l)).map(|v| v.duration);
+        if let Some(total) = total {
+            self.scene_mut().set_speed(id, speed, total);
+        }
+    }
+
+    /// Dernier morceau de la vidéo choisie, et l'instant où la scène peut finir avec lui.
+    pub fn film_end(&self) -> Option<(u64, f64)> {
+        self.scene().film_end(self.layer()?.id, self.video()?.duration)
+    }
+
+    /// Fait durer la scène jusqu'à la fin de la vidéo choisie.
     pub fn fit_scene(&mut self) {
-        let Some(total) = self.video().map(|v| v.duration) else { return };
-        let Some((id, start, left)) = self.layer().and_then(|l| Some((l.id, l.start, l.take()?.left(total)))) else {
-            return;
-        };
-        self.scene_mut().set_duration(start + left);
+        let Some((last, end)) = self.film_end() else { return };
+        self.scene_mut().set_duration(end);
         let end = self.scene().duration;
-        if let Some(l) = self.scene_mut().layer_mut(id) {
+        if let Some(l) = self.scene_mut().layer_mut(last) {
             l.end = end.max(l.start + 0.1);
         }
     }
@@ -813,6 +841,8 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
     let photo = matches!(l.kind, Kind::Image(_));
     let dark = Color::BLACK;
     match e {
+        // Toute la scène peut être concernée : voir `set_speed`.
+        Effect::Slow | Effect::Fast => {}
         Effect::Shadow => {
             l.shadow = Some(Shadow { color: dark.alpha(130), offset: vec2(12.0, 18.0), blur: 26.0 });
         }
@@ -913,7 +943,11 @@ mod tests {
         for (e, name) in Effect::ALL {
             let mut d = doc();
             let id = d.insert(Element::Title, None, 0.0);
-            let id = if e.suits(&d.layer().unwrap().kind) { id } else { d.insert(Element::Object(0), None, 0.0) };
+            let id = match e {
+                _ if e.speed().is_some() => d.import(Media::Video(video("ecran.mkv")), None, None, 0.0),
+                _ if e.suits(&d.layer().unwrap().kind) => id,
+                _ => d.insert(Element::Object(0), None, 0.0),
+            };
             if let Kind::Image(i) = &mut d.layer_mut().unwrap().kind {
                 i.look = PhotoLook::default();
             }
@@ -1079,6 +1113,31 @@ mod tests {
         let want = 0.5 + v.duration - 0.25;
         assert!((d.scene().duration - want).abs() < 1e-6, "{} {want}", d.scene().duration);
         assert!((d.layer().unwrap().end - want).abs() < 1e-6);
+    }
+
+    #[test]
+    fn slowing_a_video_down_then_fitting_the_scene() {
+        let mut d = doc();
+        let photo = d.insert(Element::Object(0), None, 0.0);
+        assert_eq!(d.apply(photo, Drag::Effect(Effect::Slow)), Some("Cet effet s'applique à une vidéo"));
+        let v = video("ecran.mkv");
+        let id = d.import(Media::Video(v.clone()), None, None, 0.0);
+        d.scene_mut().layer_mut(id).unwrap().end = 1.75;
+        let scene = d.scene().duration;
+        d.commit();
+        assert_eq!(d.apply(id, Drag::Effect(Effect::Slow)), None);
+        assert_eq!((d.layer().unwrap().end, d.scene().duration), (3.5, scene));
+        d.commit();
+        // Couper, ralentir encore le premier morceau : la suite reste collée, la scène peut suivre.
+        let b = d.layer_mut().unwrap().split(2.0, 99).unwrap();
+        d.scene_mut().layers.push(b);
+        d.set_speed(id, 0.25);
+        d.fit_scene();
+        let bar = |d: &Doc, id| d.scene().layer(id).map(|l| (l.start, l.end)).unwrap();
+        assert_eq!((bar(&d, id), bar(&d, 99), d.scene().duration), ((0.0, 4.0), (4.0, 5.5), 5.5));
+        d.undo();
+        d.undo();
+        assert_eq!((bar(&d, id), d.scene().layer(id).unwrap().take().unwrap().speed), ((0.0, 1.75), 1.0));
     }
 
     #[test]

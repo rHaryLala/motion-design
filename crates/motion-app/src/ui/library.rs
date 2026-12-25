@@ -153,15 +153,15 @@ fn motion(app: &mut App, ui: &mut Ui) {
 
 fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
-    let list = |photo: bool| -> Vec<Drag> {
-        Effect::ALL
-            .iter()
-            .filter(|e| matches!(e.0, Effect::Print | Effect::Mono) == photo)
-            .map(|e| Drag::Effect(e.0))
-            .collect()
+    let group_of = |e: Effect| match e {
+        Effect::Print | Effect::Mono => 1,
+        Effect::Slow | Effect::Fast => 2,
+        _ => 0,
     };
-    group(app, ui, "Pour tous les calques", &list(false));
-    group(app, ui, "Pour les photos", &list(true));
+    for (i, title) in ["Pour tous les calques", "Pour les photos", "Pour les vidéos"].into_iter().enumerate() {
+        let list: Vec<Drag> = Effect::ALL.iter().filter(|e| group_of(e.0) == i).map(|e| Drag::Effect(e.0)).collect();
+        group(app, ui, title, &list);
+    }
 }
 
 fn group(app: &mut App, ui: &mut Ui, title: &str, items: &[Drag]) {
@@ -221,7 +221,7 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         let p = p.clone();
         app.thumbs.get(&app.engine, &format!("{key}:{w}"), || (p, still(item), w))
     };
-    let moves = !matches!(item, Drag::Effect(e) if e != Effect::Shine)
+    let moves = !matches!(item, Drag::Effect(e) if e != Effect::Shine && e.speed().is_none())
         && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Title | Element::Text));
     if resp.hovered() && moves {
         let n = (p.duration() * FPS) as usize;
@@ -255,8 +255,37 @@ fn still(item: Drag) -> f64 {
         Drag::Exit(_) => 1.35,
         Drag::Loop(_) => 0.35,
         Drag::Effect(Effect::Shine) => 0.45,
+        Drag::Effect(Effect::Fast) => 0.27,
         _ => 0.9,
     }
+}
+
+/// Une balle et sa traînée, serrée au ralenti, étirée en accéléré.
+fn pace(p: Project, speed: f64) -> Project {
+    let mut d = Doc::new(p, None);
+    let (w, y) = (TILE.0 * 3.0, TILE.1 * 1.5);
+    let gap = if speed < 1.0 { 26.0 } else { 74.0 };
+    let turns = if speed < 1.0 { 1 } else { 3 };
+    for i in (0..5).rev() {
+        d.insert(Element::Shape(ShapeKind::Ellipse), None, 0.0);
+        let l = d.layer_mut().unwrap();
+        if let Kind::Shape(s) = &mut l.kind {
+            s.size = motion_core::vec2(84.0, 84.0).into();
+        }
+        l.fill = Fill::solid(if i == 0 { Color::hex(0xD8F20A) } else { Color::hex(0xF4F4F6) });
+        l.opacity = (if i == 0 { 1.0 } else { 0.42 - 0.08 * i as f32 }).into();
+        (l.enter, l.exit) = (None, None);
+        let dx = i as f32 * gap;
+        let (from, to) = if turns == 1 { (w * 0.42, w * 0.74) } else { (-60.0, w + 360.0) };
+        let turn = DEMO / turns as f64;
+        for k in 0..turns {
+            for (t, x) in [(k as f64 * turn, from), ((k + 1) as f64 * turn - 0.001, to)] {
+                let v = motion_core::vec2(x - dx, y);
+                l.pos.keys.push(motion_core::Key { t, v, ease: motion_core::Ease::Linear });
+            }
+        }
+    }
+    d.project
 }
 
 /// Petit projet qui montre un élément, une animation ou un effet.
@@ -266,6 +295,11 @@ fn demo(item: Drag) -> Project {
     let back = Fill::solid(Color::hex(0x26262D));
     p.scenes.push(Scene::new(1, "demo", DEMO, back));
     p.next_id = 2;
+    if let Drag::Effect(e) = item
+        && let Some(speed) = e.speed()
+    {
+        return pace(p, speed);
+    }
     let mut d = Doc::new(p, None);
     let photo = matches!(item, Drag::Effect(Effect::Print | Effect::Mono | Effect::Cutout));
     let el = match item {

@@ -575,8 +575,8 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
         let seen = bar.shrink(2.0);
         let (lead, total) = (k.from + k.skip, v.duration);
         // L'instant 0 du fichier est à gauche de la barre quand on a coupé le début.
-        let zero = bar.left() - lead as f32 * ax.px;
-        film::strip(app, &p, v, seen, zero, 1.0 / ax.px as f64, |t| k.source(t - lead, total));
+        let zero = bar.left() - (lead / k.speed) as f32 * ax.px;
+        film::strip(app, &p, v, seen, zero, k.speed / ax.px as f64, |t| k.source((t - lead) / k.speed, total));
         p.rect_filled(seen, 4, if l.visible { Color32::from_black_alpha(70) } else { Color32::from_black_alpha(190) });
         // Passé la fin du fichier, l'image est arrêtée.
         let end = ax.x(l.start + k.left(total));
@@ -620,6 +620,7 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     let ink = if l.visible { Color32::WHITE } else { WEAK };
     let label = match &film {
         Some((_, v)) if v.is_lost() => format!("{} — fichier introuvable", l.name),
+        Some((k, _)) if k.speed != 1.0 => format!("{}   {label}", film::times(k.speed)),
         _ => label,
     };
     if film.is_some() {

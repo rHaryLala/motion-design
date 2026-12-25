@@ -8,7 +8,7 @@ use crate::ui::{export, home, inspector, library, sounds, stage, timeline};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video;
-use motion_core::{Aspect, Asset, Audio, Project, Scene, Video};
+use motion_core::{Aspect, Asset, Audio, Kind, Project, Scene, Video};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -234,6 +234,22 @@ impl App {
     fn prepare_videos(&self) {
         let dir = light_dir();
         self.doc.project.videos.values().for_each(|v| v.prepare(&dir));
+    }
+
+    /// Prépare le son des vidéos ralenties ou accélérées, une fois la souris relâchée : pendant qu'on tire
+    /// le curseur, la vitesse change à chaque instant.
+    fn tune_videos(&self) {
+        if self.ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let p = &self.doc.project;
+        for (id, v) in &p.videos {
+            let takes = p.scenes.iter().flat_map(|s| &s.layers).filter_map(|l| match &l.kind {
+                Kind::Image(i) if i.asset == *id => i.video,
+                _ => None,
+            });
+            v.tune(&takes.map(|t| t.speed).collect::<Vec<_>>());
+        }
     }
 
     pub fn load(&mut self, path: &Path) {
@@ -545,6 +561,7 @@ impl App {
             }
             Drag::Loop(_) => self.preview(rest, rest + 2.0),
             Drag::Effect(crate::doc::Effect::Shine) => self.preview(rest, rest + 2.0),
+            Drag::Effect(e) if e.speed().is_some() => self.preview(rest, rest + 2.5),
             _ => {}
         }
     }
@@ -916,6 +933,7 @@ impl App {
                         "Glisse les calques et les scènes pour changer leur ordre.",
                         "Double-clique sur un texte pour l'écrire.",
                         "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
+                        "Ralentis ou accélère une vidéo à droite. Coupe-la d'abord avec S pour donner une vitesse à chaque morceau.",
                         "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
                         "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
                         "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
@@ -1152,6 +1170,7 @@ impl eframe::App for App {
         }
         // Le simple aperçu d'une animation reste muet : on ne veut pas un bout de musique à chaque essai.
         let play = self.play.as_ref().filter(|p| self.open && p.back.is_none()).map(|p| (p.since, p.from));
+        self.tune_videos();
         if let Some(e) = self.player.update(&self.doc.project, play) {
             self.fail(e);
         }

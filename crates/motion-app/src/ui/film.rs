@@ -4,7 +4,7 @@ use super::inspector::{num, section};
 use crate::app::App;
 use crate::theme::*;
 use eframe::egui::{self, *};
-use motion_core::{Fill, ImageProps, Kind, Layer, Project, Scene, Take, Video, vec2 as v2};
+use motion_core::{Fill, ImageProps, Kind, Layer, Project, SPEEDS, Scene, Take, Video, vec2 as v2};
 use std::sync::Arc;
 
 /// Vignette d'une vidéo à l'instant `t`. Le dessin passe par le moteur de rendu, en arrière-plan.
@@ -56,14 +56,29 @@ pub enum Ask {
     Replace,
     Find,
     FitScene,
+    Speed(f64),
+}
+
+/// Nombre écrit à la française, sans zéros inutiles.
+fn number(x: f64) -> String {
+    let s = format!("{x:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').replace('.', ",")
+}
+
+fn seconds(x: f64) -> String {
+    format!("{x:.1} s").replace('.', ",")
+}
+
+/// « 0,5× »
+pub fn times(speed: f64) -> String {
+    format!("{}×", number(speed))
 }
 
 /// Réglages propres à une vidéo. `l` est la copie de travail du calque choisi.
 pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
     let v = app.doc.video()?.clone();
     let (total, len) = (v.duration, l.len());
-    let start = l.start;
-    let scene = app.doc.scene().duration;
+    let (scene, end) = (app.doc.scene().duration, app.doc.film_end().map_or(0.0, |e| e.1));
     let t = l.take_mut()?;
     let mut ask = None;
     section(ui, "Vidéo", |ui| {
@@ -84,13 +99,16 @@ pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
             ui.add(ProgressBar::new(x).desired_height(18.0).fill(LIME.gamma_multiply(0.45)).text(weak(text).color(TEXT)));
         }
         window(app, ui, &v, t, len);
+        if let Some(x) = speed(ui, &v, t, len) {
+            ask = Some(Ask::Speed(x));
+        }
         let mut looped = t.looped;
         if switch(ui, "En boucle", &mut looped) {
             t.set_loop(looped, total);
         }
         let left = t.left(total);
-        if (start + left - scene).abs() > 0.02 && left >= 0.2 {
-            let b = Button::new(format!("Adapter la scène à la vidéo ({:.1} s)", start + left)).min_size(wide);
+        if (end - scene).abs() > 0.02 && end >= 0.2 {
+            let b = Button::new(format!("Adapter la scène à la vidéo ({})", seconds(end))).min_size(wide);
             if ui.add(b).on_hover_text("La scène dure jusqu'à la fin de la vidéo").clicked() {
                 ask = Some(Ask::FitScene);
             }
@@ -113,6 +131,49 @@ pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
     ask
 }
 
+/// Vitesse de la vidéo. Renvoie celle qu'on vient de choisir.
+fn speed(ui: &mut Ui, v: &Video, t: &mut Take, len: f64) -> Option<f64> {
+    let mut x = t.speed;
+    ui.add_space(4.0);
+    ui.label("Vitesse");
+    segmented(ui, &mut x, &[(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (2.0, "2×"), (4.0, "4×")]);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(40.0);
+        let tall = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 15.0);
+        let r = ui.add(Slider::new(&mut x, SPEEDS).logarithmic(true).show_value(false));
+        ui.spacing_mut().interact_size.y = tall;
+        if r.changed() {
+            // Les vitesses rondes s'attrapent facilement.
+            let round = [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 8.0, 10.0];
+            let near = round.into_iter().find(|r| (x / r).ln().abs() < 0.03);
+            x = near.unwrap_or((x * 100.0).round() / 100.0);
+        }
+        r.widget_info(|| WidgetInfo::slider(true, x, "Vitesse"));
+        let d = DragValue::new(&mut x)
+            .speed(0.01)
+            .range(SPEEDS)
+            .custom_formatter(|x, _| times(x))
+            .custom_parser(|s| s.trim().trim_end_matches(['×', 'x', 'X']).trim().replace(',', ".").parse().ok());
+        ui.add_sized([62.0, 24.0], d);
+    });
+    let shown = if t.looped { (v.duration - t.from) / t.speed } else { len.min(t.left(v.duration)) };
+    let turn = if t.looped { "Un tour : " } else { "" };
+    if t.speed != 1.0 && shown > 0.0 {
+        ui.label(weak(format!("{turn}{} de vidéo → {} à l'écran", seconds(shown * t.speed), seconds(shown))));
+    }
+    if t.speed < 1.0 {
+        let shown = v.rate() * t.speed;
+        if shown < 23.8 {
+            switch(ui, "Adoucir", &mut t.smooth);
+            let why = if t.smooth { "Les images se fondent entre elles" } else { "Chaque image reste à l'écran" };
+            ui.label(weak(format!("{why} : il n'y en a que {shown:.0} par seconde à cette vitesse.")));
+        } else {
+            ui.label(weak(format!("Filmée à {:.0} images par seconde, elle reste nette à l'export.", v.rate())));
+        }
+    }
+    (x != t.speed).then_some(x)
+}
+
 /// Le fichier entier en images, et le passage montré, qu'on fait glisser.
 fn window(app: &mut App, ui: &mut Ui, v: &Arc<Video>, t: &mut Take, len: f64) {
     let total = v.duration.max(0.01);
@@ -123,7 +184,8 @@ fn window(app: &mut App, ui: &mut Ui, v: &Arc<Video>, t: &mut Take, len: f64) {
     p.rect_filled(film, 5, CARD);
     strip(app, &p, v, film, film.left(), total / film.width() as f64, |t| t);
     let begin = t.from;
-    let end = if t.looped { total } else { (begin + len).min(total) };
+    let long = len * t.speed;
+    let end = if t.looped { total } else { (begin + long).min(total) };
     let q = Rect::from_x_y_ranges(x_of(begin)..=x_of(end).max(x_of(begin) + 6.0), r.y_range());
     for dark in [film.with_max_x(q.left()), film.with_min_x(q.right())] {
         if dark.width() > 0.0 {
@@ -141,7 +203,7 @@ fn window(app: &mut App, ui: &mut Ui, v: &Arc<Video>, t: &mut Take, len: f64) {
     if resp.dragged() || resp.clicked() {
         let grab = ui.data(|d| d.get_temp(resp.id)).filter(|_| resp.dragged()).unwrap_or(q.width() / 2.0);
         if let Some(m) = resp.interact_pointer_pos() {
-            let hi = (total - if t.looped { 0.2 } else { len }).max(0.0);
+            let hi = (total - if t.looped { 0.2 } else { long }).max(0.0);
             t.from = (((m.x - grab - film.left()) / film.width()) as f64 * total).clamp(0.0, hi);
             t.skip = 0.0;
         }
@@ -149,9 +211,9 @@ fn window(app: &mut App, ui: &mut Ui, v: &Arc<Video>, t: &mut Take, len: f64) {
     resp.widget_info(|| WidgetInfo::labeled(Role::Slider, true, "Passage de la vidéo"));
     resp.on_hover_cursor(CursorIcon::Grab).on_hover_text("Glisse pour choisir le passage à montrer");
     let text = if end - begin > total - 0.05 {
-        format!("Vidéo entière, {total:.1} s")
+        format!("Vidéo entière, {}", seconds(total))
     } else {
-        format!("De {begin:.1} s à {end:.1} s, sur {total:.1} s")
+        format!("De {} à {}, sur {}", seconds(begin), seconds(end), seconds(total))
     };
     ui.label(weak(text));
 }
