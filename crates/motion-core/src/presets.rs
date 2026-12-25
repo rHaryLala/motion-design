@@ -96,7 +96,7 @@ impl Unit {
 }
 
 /// Une entrée ou une sortie.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Motion {
     pub preset: Preset,
     /// Durée totale en secondes, du premier mouvement au dernier.
@@ -180,7 +180,7 @@ impl LoopPreset {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LoopMotion {
     pub preset: LoopPreset,
     /// Cycles par seconde.

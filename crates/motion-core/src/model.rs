@@ -272,7 +272,7 @@ impl TextProps {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ShapeKind {
     Rect,
     Ellipse,
@@ -415,7 +415,7 @@ pub struct GlobeProps {
     pub dot: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DecorStyle {
     Particles,
     Streaks,
@@ -652,6 +652,12 @@ impl Layer {
         self.visible && t >= self.start - 1e-9 && t < self.end - 1e-9
     }
 
+    /// Instant de la scène où l'entrée est finie : le calque y est au repos.
+    pub fn rest_time(&self) -> f64 {
+        let e = self.enter.as_ref().map_or(0.0, |m| (m.delay + m.dur) as f64);
+        (self.start + e + 0.02).min(self.start + self.len() * 0.6)
+    }
+
     pub fn text(&self) -> Option<&TextProps> {
         match &self.kind {
             Kind::Text(t) => Some(t),
@@ -825,11 +831,26 @@ pub struct Asset {
     mips: std::sync::OnceLock<Vec<tiny_skia::Pixmap>>,
 }
 
+const MAX_IMAGE: u32 = 4400;
+
 impl Asset {
     pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Asset, String> {
-        let img = image::load_from_memory(&bytes)
+        let fail = |e: image::ImageError| format!("Image illisible ({name}) : {e}");
+        let mut dec = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
             .map_err(|e| format!("Image illisible ({name}) : {e}"))?
-            .into_rgba8();
+            .into_decoder()
+            .map_err(fail)?;
+        // Les téléphones enregistrent souvent la photo couchée, avec une consigne de rotation.
+        let turn = image::ImageDecoder::orientation(&mut dec)
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut img = image::DynamicImage::from_decoder(dec).map_err(fail)?;
+        img.apply_orientation(turn);
+        // Au-delà de la 4K, le détail ne se verrait pas et la mémoire en souffrirait.
+        if img.width().max(img.height()) > MAX_IMAGE {
+            img = img.resize(MAX_IMAGE, MAX_IMAGE, image::imageops::FilterType::Triangle);
+        }
+        let img = img.into_rgba8();
         let (w, h) = img.dimensions();
         let mut pm = tiny_skia::Pixmap::new(w, h).ok_or("Image vide")?;
         for (d, s) in pm.data_mut().chunks_exact_mut(4).zip(img.as_raw().chunks_exact(4)) {

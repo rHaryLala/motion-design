@@ -1,0 +1,908 @@
+//! État de l'application et enchaînement des écrans.
+
+use crate::doc::{Doc, Drag};
+use crate::engine::{Engine, preview_fps};
+use crate::theme::*;
+use crate::ui::{export, home, inspector, library, stage, timeline};
+use eframe::egui::{self, *};
+use motion_core::{Aspect, Asset, Project, Scene};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Lecture en cours, entre deux instants du projet.
+pub struct Play {
+    since: Instant,
+    from: f64,
+    range: (f64, f64),
+    /// Simple aperçu d'une animation : on revient ensuite où l'on était.
+    back: Option<f64>,
+}
+
+/// Réponse d'une boîte de dialogue du système ou d'un chargement en tâche de fond.
+enum FileMsg {
+    Open(PathBuf),
+    Save(PathBuf),
+    Image(Result<Arc<Asset>, String>, Option<u64>, Option<motion_core::Vec2>),
+    ExportTo(PathBuf),
+}
+
+/// Ce qu'on fera une fois la question « enregistrer ? » réglée.
+#[derive(Clone, PartialEq)]
+pub enum Next {
+    Home,
+    Open(PathBuf),
+    Quit,
+}
+
+#[derive(PartialEq)]
+pub enum Dialog {
+    None,
+    Export,
+    Unsaved(Next),
+    Shortcuts,
+}
+
+struct Toast {
+    text: String,
+    until: Instant,
+    error: bool,
+}
+
+/// Petites images calculées en arrière-plan, rangées par nom.
+#[derive(Default)]
+pub struct Thumbs(HashMap<String, Option<TextureHandle>>);
+
+impl Thumbs {
+    /// Renvoie l'image si elle est prête, sinon la demande.
+    pub fn get(
+        &mut self,
+        engine: &Engine,
+        key: &str,
+        make: impl FnOnce() -> (Arc<Project>, f64, u32),
+    ) -> Option<TextureHandle> {
+        if let Some(t) = self.0.get(key) {
+            return t.clone();
+        }
+        let (p, t, w) = make();
+        engine.thumb(key.into(), p, t, w);
+        self.0.insert(key.into(), None);
+        None
+    }
+
+    pub fn peek(&self, key: &str) -> Option<&TextureHandle> {
+        self.0.get(key)?.as_ref()
+    }
+}
+
+pub struct App {
+    pub doc: Doc,
+    /// Vrai dans l'éditeur, faux sur l'écran d'accueil.
+    pub open: bool,
+    pub time: f64,
+    pub play: Option<Play>,
+    pub looping: bool,
+    /// Toute modification pose une image clé.
+    pub rec: bool,
+    pub engine: Engine,
+    pub thumbs: Thumbs,
+    pub stage: stage::State,
+    pub library: library::State,
+    pub timeline: timeline::State,
+    pub export: export::State,
+    pub home: home::State,
+    pub dialog: Dialog,
+    /// Demande de placer le curseur dans le champ de texte du calque choisi.
+    pub focus_text: bool,
+    pub ppp: f32,
+    scene_seen: HashMap<u64, Scene>,
+    toast: Option<Toast>,
+    files: (Sender<FileMsg>, Receiver<FileMsg>),
+    after_save: Option<Next>,
+    typed: Option<Instant>,
+    autosave: (Instant, Project),
+    quit: bool,
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    let d = directories::ProjectDirs::from("", "", "Motion Design")?.data_local_dir().to_path_buf();
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
+}
+
+pub fn recovery_file() -> Option<PathBuf> {
+    Some(data_dir()?.join("recuperation.motion"))
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, arg: Option<PathBuf>) -> App {
+        setup(&cc.egui_ctx);
+        let mut app = App {
+            doc: Doc::new(Project::blank(Aspect::Tall), None),
+            open: false,
+            time: 0.0,
+            play: None,
+            looping: true,
+            rec: false,
+            engine: Engine::new(&cc.egui_ctx),
+            thumbs: Default::default(),
+            stage: Default::default(),
+            library: Default::default(),
+            timeline: Default::default(),
+            export: Default::default(),
+            home: home::State::new(),
+            dialog: Dialog::None,
+            focus_text: false,
+            ppp: 1.0,
+            scene_seen: HashMap::new(),
+            toast: None,
+            files: channel(),
+            after_save: None,
+            typed: None,
+            autosave: (Instant::now(), Project::empty("", 1, 1)),
+            quit: false,
+        };
+        if let Some(p) = arg {
+            app.load(&p);
+        }
+        app
+    }
+
+    // ------------------------------------------------------------ messages
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(3), error: false });
+    }
+
+    pub fn fail(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(6), error: true });
+    }
+
+    // ------------------------------------------------------------ documents
+
+    pub fn start(&mut self, p: Project, path: Option<PathBuf>) {
+        self.engine.close();
+        self.doc = Doc::new(p, path);
+        self.doc.tidy();
+        self.scene_seen.clear();
+        self.open = true;
+        self.play = None;
+        self.rec = false;
+        self.stage = Default::default();
+        self.timeline = Default::default();
+        self.export.path = None;
+        self.dialog = Dialog::None;
+        self.autosave = (Instant::now(), self.doc.project.clone());
+        self.go_scene(0);
+    }
+
+    pub fn load(&mut self, path: &Path) {
+        match Project::load(path) {
+            Ok(p) => {
+                self.start(p, Some(path.into()));
+                self.home.remember(path);
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    pub fn recover(&mut self) {
+        let Some(f) = recovery_file() else { return };
+        match Project::load(&f) {
+            Ok(p) => {
+                self.start(p, None);
+                self.doc.mark_unsaved();
+                self.say("Travail récupéré. Pense à l'enregistrer.");
+            }
+            Err(e) => self.fail(e),
+        }
+        self.home.recovery = false;
+    }
+
+    /// Exécute `f` hors de l'interface : une boîte de dialogue ne doit pas la figer.
+    fn in_background(&self, f: impl FnOnce(Sender<FileMsg>) + Send + 'static) {
+        let tx = self.files.0.clone();
+        // macOS n'accepte ses fenêtres que sur le fil principal.
+        if cfg!(target_os = "macos") {
+            f(tx);
+        } else {
+            std::thread::spawn(move || f(tx));
+        }
+    }
+
+    pub fn ask_open(&self) {
+        self.in_background(|tx| {
+            let d = rfd::FileDialog::new().set_title("Ouvrir un projet").add_filter("Projet Motion Design", &["motion"]);
+            if let Some(p) = d.pick_file() {
+                _ = tx.send(FileMsg::Open(p));
+            }
+        });
+    }
+
+    pub fn ask_image(&self, on: Option<u64>) {
+        self.in_background(move |tx| {
+            let d = rfd::FileDialog::new()
+                .set_title("Choisir une image")
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
+            if let Some(p) = d.pick_file() {
+                _ = tx.send(FileMsg::Image(read_image(&p), on, None));
+            }
+        });
+    }
+
+    pub fn ask_export_path(&self, current: PathBuf, png: bool) {
+        self.in_background(move |tx| {
+            let mut d = rfd::FileDialog::new().set_title("Où enregistrer ?");
+            if let Some(dir) = current.parent() {
+                d = d.set_directory(dir);
+            }
+            if let Some(n) = current.file_name() {
+                d = d.set_file_name(n.to_string_lossy());
+            }
+            d = if png { d.add_filter("Image PNG", &["png"]) } else { d.add_filter("Vidéo MP4", &["mp4"]) };
+            if let Some(p) = d.save_file() {
+                _ = tx.send(FileMsg::ExportTo(p.with_extension(if png { "png" } else { "mp4" })));
+            }
+        });
+    }
+
+    pub fn save(&mut self, ask: bool) {
+        self.doc.commit();
+        if let Some(p) = self.doc.path.clone().filter(|_| !ask) {
+            self.save_to(p);
+            return;
+        }
+        let name = format!("{}.motion", file_name(&self.doc.project.name));
+        self.in_background(move |tx| {
+            let d = rfd::FileDialog::new()
+                .set_title("Enregistrer le projet")
+                .add_filter("Projet Motion Design", &["motion"])
+                .set_file_name(name);
+            if let Some(p) = d.save_file() {
+                _ = tx.send(FileMsg::Save(p.with_extension("motion")));
+            }
+        });
+    }
+
+    fn save_to(&mut self, path: PathBuf) {
+        self.doc.project.drop_unused_assets();
+        match self.doc.project.save(&path) {
+            Ok(()) => {
+                self.home.remember(&path);
+                self.doc.mark_saved(path);
+                self.say("Projet enregistré");
+                if let Some(n) = self.after_save.take() {
+                    self.proceed(n);
+                }
+            }
+            Err(e) => {
+                self.after_save = None;
+                self.fail(e);
+            }
+        }
+    }
+
+    /// Quitte le document courant, après avoir proposé d'enregistrer.
+    pub fn leave(&mut self, next: Next) {
+        if self.open && self.doc.dirty() {
+            self.dialog = Dialog::Unsaved(next);
+        } else {
+            self.proceed(next);
+        }
+    }
+
+    fn proceed(&mut self, next: Next) {
+        self.dialog = Dialog::None;
+        if let Some(f) = recovery_file() {
+            _ = std::fs::remove_file(f);
+        }
+        match next {
+            Next::Home => {
+                self.open = false;
+                self.play = None;
+                self.engine.close();
+            }
+            Next::Open(p) => self.load(&p),
+            Next::Quit => self.quit = true,
+        }
+    }
+
+    // ------------------------------------------------------------ temps
+
+    pub fn frame_len(&self) -> f64 {
+        1.0 / preview_fps(&self.doc.project) as f64
+    }
+
+    /// Instant dans la scène affichée.
+    pub fn scene_time(&self) -> f64 {
+        self.time - self.doc.project.scene_start(self.doc.scene)
+    }
+
+    /// Place la tête de lecture, calée sur une image, et affiche la scène correspondante.
+    pub fn seek(&mut self, t: f64) {
+        self.play = None;
+        let f = self.frame_len();
+        let last = (self.doc.project.duration() - f).max(0.0);
+        self.time = ((t / f).round() * f).clamp(0.0, last);
+        self.follow();
+    }
+
+    /// Place la tête de lecture dans la scène affichée, sans jamais en sortir.
+    pub fn seek_in_scene(&mut self, lt: f64) {
+        let i = self.doc.scene;
+        let s = self.doc.project.scene_start(i);
+        let d = self.doc.scene().duration;
+        self.seek(s + lt.clamp(0.0, (d - self.frame_len()).max(0.0)));
+        self.doc.scene = i;
+    }
+
+    fn follow(&mut self) {
+        if let Some((i, _)) = self.doc.project.locate(self.time) {
+            self.doc.scene = i;
+        }
+    }
+
+    /// Affiche une scène au moment où tout est en place.
+    pub fn go_scene(&mut self, i: usize) {
+        self.doc.scene = i.min(self.doc.project.scenes.len() - 1);
+        let t = pose(self.doc.scene());
+        self.seek_in_scene(t);
+    }
+
+    pub fn toggle_play(&mut self) {
+        if self.play.take().is_none() {
+            let d = self.doc.project.duration();
+            let from = if self.time >= d - self.frame_len() * 1.5 { 0.0 } else { self.time };
+            self.play = Some(Play { since: Instant::now(), from, range: (0.0, d), back: None });
+        } else {
+            self.seek(self.time);
+        }
+    }
+
+    /// Joue un extrait de la scène affichée puis revient à l'image de départ.
+    pub fn preview(&mut self, a: f64, b: f64) {
+        let s = self.doc.project.scene_start(self.doc.scene);
+        let d = self.doc.scene().duration;
+        let (a, b) = (s + a.clamp(0.0, d), s + b.clamp(0.0, d - 0.001));
+        let back = self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time);
+        self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(back) });
+    }
+
+    /// Après un changement d'animation : montre tout de suite ce que ça donne.
+    pub fn preview_drag(&mut self, item: Drag) {
+        let Some(l) = self.doc.layer() else { return };
+        let (start, end, rest) = (l.start, l.end, l.rest_time());
+        match item {
+            Drag::Enter(_) => self.preview(start, rest + 0.35),
+            Drag::Exit(_) => {
+                let d = l.exit.as_ref().map_or(0.5, |m| m.dur as f64);
+                self.preview(end - d - 0.3, end);
+            }
+            Drag::Loop(_) => self.preview(rest, rest + 2.0),
+            Drag::Effect(crate::doc::Effect::Shine) => self.preview(rest, rest + 2.0),
+            _ => {}
+        }
+    }
+
+    fn advance(&mut self) {
+        let Some(p) = &self.play else { return };
+        let t = p.from + p.since.elapsed().as_secs_f64();
+        if t < p.range.1 {
+            self.time = t;
+        } else if let Some(b) = p.back {
+            self.seek(b);
+            return;
+        } else if self.looping {
+            self.play = Some(Play { since: Instant::now(), from: p.range.0, range: p.range, back: None });
+            self.time = 0.0;
+        } else {
+            self.seek(p.range.1);
+            return;
+        }
+        self.follow();
+    }
+
+    // ------------------------------------------------------------ dépôts
+
+    /// Applique à un calque ce qui vient d'être déposé dessus (ou cliqué).
+    pub fn drop_on(&mut self, id: u64, item: Drag) {
+        self.doc.sel = Some(id);
+        match self.doc.apply(id, item) {
+            None => self.preview_drag(item),
+            Some(why) => self.fail(why),
+        }
+    }
+
+    /// Clic dans la bibliothèque : agit sur la sélection, ou ajoute au centre.
+    pub fn use_item(&mut self, item: Drag) {
+        match item {
+            Drag::Element(e) => {
+                self.doc.insert(e, None, 0.0);
+            }
+            Drag::Template(i) => {
+                let at = self.doc.scene + 1;
+                self.doc.add_template(i, at);
+                self.go_scene(at);
+            }
+            _ => match self.doc.sel.filter(|_| self.doc.layer().is_some()) {
+                Some(id) => self.drop_on(id, item),
+                None => self.fail("Choisis d'abord un calque, ou glisse l'effet dessus"),
+            },
+        }
+    }
+
+    // ------------------------------------------------------------ vignettes de scènes
+
+    pub fn scene_thumb(&mut self, i: usize) -> Option<TextureHandle> {
+        let s = &self.doc.project.scenes[i];
+        self.thumbs.peek(&format!("scene:{}", s.id)).cloned()
+    }
+
+    fn refresh_scene_thumbs(&mut self) {
+        let p = &self.doc.project;
+        for s in &p.scenes {
+            if self.scene_seen.get(&s.id) == Some(s) {
+                continue;
+            }
+            let one = Project { scenes: vec![s.clone()], ..p.clone() };
+            let w = (150.0 * p.width as f32 / p.width.max(p.height) as f32 * self.ppp) as u32;
+            self.engine.thumb(format!("scene:{}", s.id), Arc::new(one), pose(s), w);
+            self.scene_seen.insert(s.id, s.clone());
+        }
+    }
+
+    // ------------------------------------------------------------ clavier
+
+    fn shortcuts(&mut self, ctx: &Context) {
+        let busy = ctx.egui_wants_keyboard_input() || self.dialog != Dialog::None;
+        let ctrl = Modifiers::COMMAND;
+        let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if hit(ctrl | Modifiers::SHIFT, Key::S) {
+            self.save(true);
+        }
+        if hit(ctrl, Key::S) {
+            self.save(false);
+        }
+        if hit(ctrl, Key::O) {
+            self.ask_open();
+        }
+        if hit(ctrl, Key::E) {
+            self.open_export();
+        }
+        if busy {
+            return;
+        }
+        if hit(ctrl | Modifiers::SHIFT, Key::Z) || hit(ctrl, Key::Y) {
+            self.doc.redo();
+            self.seek(self.time);
+        }
+        if hit(ctrl, Key::Z) {
+            self.doc.undo();
+            self.seek(self.time);
+        }
+        if hit(ctrl, Key::D) {
+            self.doc.duplicate();
+        }
+        // Le système transforme Ctrl+C / Ctrl+V en événements à part.
+        let (copy, cut, paste) = ctx.input(|i| {
+            let has = |f: fn(&Event) -> bool| i.events.iter().any(f);
+            (
+                has(|e| matches!(e, Event::Copy)),
+                has(|e| matches!(e, Event::Cut)),
+                has(|e| matches!(e, Event::Paste(_))) || i.modifiers.command && i.key_pressed(Key::V),
+            )
+        });
+        if copy || cut {
+            self.doc.copy();
+        }
+        if cut {
+            self.doc.delete();
+        }
+        if paste {
+            let t = self.scene_time();
+            self.doc.paste(t);
+        }
+        let plain = Modifiers::NONE;
+        if hit(plain, Key::Space) {
+            self.toggle_play();
+        }
+        if hit(plain, Key::Delete) || hit(plain, Key::Backspace) {
+            self.doc.delete();
+        }
+        if hit(plain, Key::Escape) {
+            self.doc.sel = None;
+        }
+        if hit(plain, Key::S) {
+            let t = self.scene_time();
+            self.doc.split(t);
+        }
+        if hit(plain, Key::Home) {
+            self.seek(0.0);
+        }
+        if hit(plain, Key::End) {
+            self.seek(self.doc.project.duration());
+        }
+        for (k, x, y) in [
+            (Key::ArrowLeft, -1.0, 0.0),
+            (Key::ArrowRight, 1.0, 0.0),
+            (Key::ArrowUp, 0.0, -1.0),
+            (Key::ArrowDown, 0.0, 1.0),
+        ] {
+            let (one, ten) = (hit(plain, k), hit(Modifiers::SHIFT, k));
+            if !one && !ten {
+                continue;
+            }
+            let d = if ten { 10.0 } else { 1.0 };
+            let (t, rec) = (self.scene_time(), self.rec);
+            if let Some(l) = self.doc.layer_mut().filter(|l| !l.locked) {
+                let lt = t - l.start;
+                let p = l.pos.at(lt);
+                l.pos.set(lt, motion_core::vec2(p.x + x * d, p.y + y * d), rec);
+            } else if x != 0.0 {
+                self.seek(self.time + x as f64 * d as f64 * self.frame_len());
+            }
+        }
+    }
+
+    pub fn open_export(&mut self) {
+        if self.open {
+            self.play = None;
+            self.doc.commit();
+            self.dialog = Dialog::Export;
+        }
+    }
+
+    // ------------------------------------------------------------ fichiers reçus
+
+    fn receive(&mut self, ctx: &Context) {
+        while let Ok(m) = self.files.1.try_recv() {
+            match m {
+                FileMsg::Open(p) => self.leave(Next::Open(p)),
+                FileMsg::Save(p) => self.save_to(p),
+                FileMsg::ExportTo(p) => self.export.path = Some(p),
+                FileMsg::Image(Ok(a), on, at) if self.open => {
+                    self.doc.import(a, on, at, 0.0);
+                }
+                FileMsg::Image(Ok(_), ..) => {}
+                FileMsg::Image(Err(e), ..) => self.fail(e),
+            }
+        }
+        // Fichiers glissés depuis l'Explorateur.
+        let files = ctx.input(|i| i.raw.dropped_files.clone());
+        let at = ctx.input(|i| i.pointer.latest_pos()).and_then(|p| self.stage.to_project(p));
+        for f in files {
+            let p = f.path().to_path_buf();
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("motion")) {
+                self.leave(Next::Open(p));
+            } else if self.open {
+                let ctx = ctx.clone();
+                self.in_background(move |tx| {
+                    _ = tx.send(FileMsg::Image(read_image(&p), None, at));
+                    ctx.request_repaint();
+                });
+            }
+        }
+    }
+
+    fn keep_safe(&mut self) {
+        if !self.open || self.autosave.0.elapsed() < Duration::from_secs(15) {
+            return;
+        }
+        self.autosave.0 = Instant::now();
+        if self.doc.project == self.autosave.1 || !self.doc.dirty() {
+            return;
+        }
+        self.autosave.1 = self.doc.project.clone();
+        let p = self.doc.project.clone();
+        if let Some(f) = recovery_file() {
+            std::thread::spawn(move || _ = p.save(&f));
+        }
+    }
+
+    // ------------------------------------------------------------ écran
+
+    fn editor(&mut self, ui: &mut Ui) {
+        let side = Frame::new().fill(PANEL);
+        Panel::top("barre").exact_size(48.0).frame(side.inner_margin(Margin::symmetric(12, 0))).show(ui, |ui| {
+            self.topbar(ui);
+        });
+        Panel::bottom("timeline")
+            .resizable(true)
+            .default_size(272.0)
+            .size_range(170.0..=560.0)
+            .frame(side)
+            .show(ui, |ui| timeline::show(self, ui));
+        Panel::left("bibliotheque")
+            .resizable(true)
+            .default_size(286.0)
+            .size_range(230.0..=420.0)
+            .frame(side)
+            .show(ui, |ui| library::show(self, ui));
+        Panel::right("reglages")
+            .resizable(true)
+            .default_size(318.0)
+            .size_range(290.0..=440.0)
+            .frame(side)
+            .show(ui, |ui| inspector::show(self, ui));
+        CentralPanel::no_frame().frame(Frame::new().fill(BG)).show(ui, |ui| stage::show(self, ui));
+    }
+
+    fn topbar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            if icon_button(ui, Icon::Home, "Accueil").clicked() {
+                self.leave(Next::Home);
+            }
+            let mut name = self.doc.project.name.clone();
+            let w = 200.0;
+            let e = TextEdit::singleline(&mut name)
+                .desired_width(w)
+                .font(FontId::new(14.0, bold()))
+                .background_color(PANEL)
+                .char_limit(80);
+            if ui.add(e).on_hover_text("Nom du projet").changed() {
+                self.doc.project.name = name;
+            }
+            ui.add_space(4.0);
+            if ui.add_enabled_ui(self.doc.can_undo(), |ui| icon_button(ui, Icon::Undo, "Annuler (Ctrl+Z)")).inner.clicked() {
+                self.doc.undo();
+                self.seek(self.time);
+            }
+            if ui.add_enabled_ui(self.doc.can_redo(), |ui| icon_button(ui, Icon::Redo, "Rétablir (Ctrl+Y)")).inner.clicked() {
+                self.doc.redo();
+                self.seek(self.time);
+            }
+            ui.add_space(8.0);
+            let now = self.doc.aspect();
+            let label = Aspect::ALL.iter().find(|a| a.0 == now).map_or("Format", |a| a.1);
+            ui.menu_button(format!("Format : {label}"), |ui| {
+                for (a, name) in Aspect::ALL {
+                    if ui.selectable_label(a == now, name).clicked() {
+                        let (w, h) = a.size();
+                        self.doc.project.set_size(w, h);
+                        self.scene_seen.clear();
+                        ui.close();
+                    }
+                }
+            });
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary(ui, "Exporter", 32.0).on_hover_text("Vidéo MP4 jusqu'en 4K (Ctrl+E)").clicked() {
+                    self.open_export();
+                }
+                let dirty = self.doc.dirty();
+                let b = ui.button("Enregistrer").on_hover_text("Ctrl+S");
+                if dirty {
+                    ui.painter().circle_filled(b.rect.right_top() + egui::vec2(-3.0, 3.0), 4.0, LIME);
+                }
+                if b.clicked() {
+                    self.save(false);
+                }
+                if ui.button("?").on_hover_text("Aide et raccourcis").clicked() {
+                    self.dialog = Dialog::Shortcuts;
+                }
+            });
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &Context) {
+        match &self.dialog {
+            Dialog::None => {}
+            Dialog::Export => export::show(self, ctx),
+            Dialog::Unsaved(next) => {
+                let next = next.clone();
+                let mut act = 0;
+                Modal::new(Id::unique("enregistrer")).show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    ui.label(strong("Enregistrer les modifications ?", 17.0));
+                    ui.label(weak("Sinon, ce que tu as fait depuis le dernier enregistrement sera perdu."));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if primary(ui, "Enregistrer", 30.0).clicked() {
+                            act = 1;
+                        }
+                        if ui.button("Ne pas enregistrer").clicked() {
+                            act = 2;
+                        }
+                        if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            act = 3;
+                        }
+                    });
+                });
+                match act {
+                    1 => {
+                        self.dialog = Dialog::None;
+                        self.after_save = Some(next);
+                        self.save(false);
+                    }
+                    2 => self.proceed(next),
+                    3 => self.dialog = Dialog::None,
+                    _ => {}
+                }
+            }
+            Dialog::Shortcuts => {
+                let r = Modal::new(Id::unique("aide")).show(ctx, |ui| {
+                    ui.set_width(430.0);
+                    ui.label(strong("Comment ça marche", 18.0));
+                    for s in [
+                        "Glisse un élément sur l'image pour l'ajouter.",
+                        "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
+                        "Glisse les calques et les scènes pour changer leur ordre.",
+                        "Double-clique sur un texte pour l'écrire.",
+                        "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
+                    ] {
+                        ui.horizontal_top(|ui| {
+                            ui.label(RichText::new("•").color(LIME));
+                            ui.add(Label::new(s).wrap());
+                        });
+                    }
+                    ui.separator();
+                    Grid::new("raccourcis").num_columns(2).spacing([24.0, 5.0]).show(ui, |ui| {
+                        for (k, d) in [
+                            ("Espace", "Lire ou mettre en pause"),
+                            ("Ctrl+Z  /  Ctrl+Y", "Annuler, rétablir"),
+                            ("Ctrl+C, Ctrl+V, Ctrl+D", "Copier, coller, dupliquer"),
+                            ("Suppr", "Supprimer le calque"),
+                            ("S", "Couper le calque à la tête de lecture"),
+                            ("Flèches", "Déplacer d'un pixel (Maj : 10), ou image par image"),
+                            ("Maj pendant un geste", "Sans aimantation ; rotation par 15°"),
+                            ("Ctrl+molette", "Zoomer sur l'image ou la timeline"),
+                            ("Ctrl+S, Ctrl+E", "Enregistrer, exporter"),
+                        ] {
+                            ui.label(strong(k, 12.5));
+                            ui.label(weak(d));
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.button("Fermer").clicked()
+                });
+                if r.inner || r.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.dialog = Dialog::None;
+                }
+            }
+        }
+    }
+
+    /// Étiquette qui suit la souris pendant un glisser-déposer.
+    fn ghost(&self, ctx: &Context) {
+        let Some(d) = DragAndDrop::payload::<Drag>(ctx) else { return };
+        let Some(at) = ctx.pointer_latest_pos() else { return };
+        ctx.set_cursor_icon(CursorIcon::Grabbing);
+        let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("fantome")));
+        let g = p.layout_no_wrap(d.label(), FontId::new(13.0, bold()), DARK);
+        let r = Rect::from_min_size(at + egui::vec2(14.0, 10.0), g.size() + egui::vec2(20.0, 12.0));
+        p.rect_filled(r, 7, LIME);
+        p.galley(r.min + egui::vec2(10.0, 6.0), g, DARK);
+    }
+
+    fn toasts(&mut self, ctx: &Context) {
+        let Some(t) = &self.toast else { return };
+        let left = t.until.saturating_duration_since(Instant::now()).as_secs_f32();
+        if left <= 0.0 {
+            self.toast = None;
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(60));
+        let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("message")));
+        let a = (left * 3.0).min(1.0);
+        let col = if t.error { Color32::WHITE } else { DARK };
+        let bg = if t.error { Color32::from_rgb(0xC4, 0x2B, 0x2B) } else { LIME };
+        let g = p.layout(t.text.clone(), FontId::new(13.5, bold()), col.gamma_multiply(a), 520.0);
+        let c = ctx.content_rect();
+        let r = Rect::from_center_size(pos2(c.center().x, c.top() + 82.0), g.size() + egui::vec2(32.0, 18.0));
+        p.rect_filled(r, 9, bg.gamma_multiply(a));
+        p.galley(r.min + egui::vec2(16.0, 9.0), g, col);
+    }
+}
+
+/// Moment où une scène est la plus représentative : entrées finies, transition pas commencée.
+pub fn pose(s: &Scene) -> f64 {
+    let end = (s.duration - s.transition.dur as f64 - 0.05).max(s.duration * 0.5);
+    let t = s.layers.iter().map(|l| l.rest_time()).fold(0.0, f64::max);
+    t.min(end)
+}
+
+/// Nom de projet utilisable comme nom de fichier sous Windows.
+pub fn file_name(s: &str) -> String {
+    let t: String =
+        s.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '-' } else { c }).collect();
+    let t = t.trim().trim_end_matches('.');
+    if t.is_empty() { "Sans titre".into() } else { t.into() }
+}
+
+fn read_image(p: &Path) -> Result<Arc<Asset>, String> {
+    let name = p.file_stem().map_or("Image".into(), |n| n.to_string_lossy().to_string());
+    let bytes = std::fs::read(p).map_err(|e| format!("Impossible de lire {} : {e}", p.display()))?;
+    Asset::decode(&name, bytes).map(Arc::new)
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.ppp = ctx.pixels_per_point();
+        for (k, img) in self.engine.thumbs_done() {
+            let t = ctx.load_texture(&k, img, TextureOptions::LINEAR);
+            self.thumbs.0.insert(k, Some(t));
+        }
+        self.receive(&ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.open && self.doc.dirty() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.leave(Next::Quit);
+        }
+        if self.open {
+            self.advance();
+            self.shortcuts(&ctx);
+            self.editor(ui);
+        } else {
+            home::show(self, ui);
+        }
+        self.dialogs(&ctx);
+        self.ghost(&ctx);
+        self.toasts(&ctx);
+
+        if self.open {
+            self.doc.tidy();
+            // Une étape d'annulation par geste terminé, pas par pixel ni par lettre.
+            let down = ctx.input(|i| i.pointer.any_down());
+            if ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Key { .. }))) {
+                self.typed = Some(Instant::now());
+            }
+            let typing = self.typed.is_some_and(|t| t.elapsed() < Duration::from_millis(700));
+            if typing {
+                ctx.request_repaint_after(Duration::from_millis(750));
+            }
+            if !down && !typing {
+                self.doc.commit();
+                self.refresh_scene_thumbs();
+            }
+            let calm = !down && !typing && self.play.is_none();
+            let s = self.doc.project.scene_start(self.doc.scene);
+            let range = s..s + self.doc.scene().duration;
+            let playing = self.play.is_some();
+            self.engine.update(&self.doc.project, self.time, playing, calm, self.stage.pixels.max(16), range);
+            if playing {
+                ctx.request_repaint();
+            }
+            self.keep_safe();
+        }
+        self.export.poll(&self.engine, &ctx);
+        if self.quit {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        // Fermeture normale : il n'y a plus rien à récupérer.
+        if let Some(f) = recovery_file() {
+            _ = std::fs::remove_file(f);
+        }
+    }
+
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
+        BG.to_normalized_gamma_f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use motion_core::templates;
+
+    #[test]
+    fn project_names_become_valid_file_names() {
+        assert_eq!(file_name("Pub : été 50% ?"), "Pub - été 50% -");
+        assert_eq!(file_name(" ... "), "Sans titre");
+        assert_eq!(file_name("a/b\\c"), "a-b-c");
+    }
+
+    #[test]
+    fn a_scene_is_shown_once_everything_is_in_place() {
+        for t in templates::ALL {
+            for s in &(t.build)(Aspect::Tall).scenes {
+                let p = pose(s);
+                assert!(p >= 0.0 && p < s.duration, "{} {p}", s.name);
+            }
+        }
+    }
+}

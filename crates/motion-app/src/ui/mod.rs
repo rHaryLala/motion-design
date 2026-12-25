@@ -1,0 +1,26 @@
+pub mod export;
+pub mod home;
+pub mod inspector;
+pub mod library;
+pub mod stage;
+pub mod timeline;
+
+use crate::doc::Drag;
+use eframe::egui::{DragAndDrop, Pos2, Rect, Ui};
+
+/// Objet glissé au-dessus de cette zone, avec la position de la souris.
+pub fn hovering(ui: &Ui, r: Rect) -> Option<(Drag, Pos2)> {
+    let d = *DragAndDrop::payload::<Drag>(ui.ctx())?;
+    let p = ui.ctx().pointer_latest_pos()?;
+    (r.contains(p) && ui.clip_rect().contains(p)).then_some((d, p))
+}
+
+/// Objet lâché dans cette zone à l'instant. `None` s'il ne convient pas à `accept`.
+pub fn dropped(ui: &Ui, r: Rect, accept: impl Fn(&Drag) -> bool) -> Option<(Drag, Pos2)> {
+    let (d, p) = hovering(ui, r).filter(|(d, _)| accept(d))?;
+    if !ui.input(|i| i.pointer.any_released()) {
+        return None;
+    }
+    DragAndDrop::clear_payload(ui.ctx());
+    Some((d, p))
+}

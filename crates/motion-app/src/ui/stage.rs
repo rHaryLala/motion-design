@@ -1,0 +1,622 @@
+//! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
+
+use super::{dropped, hovering};
+use crate::app::App;
+use crate::doc::Drag;
+use crate::theme::*;
+use eframe::egui::*;
+use motion_core::geom::{Box2, Proj};
+use motion_core::scene::{content_area, layer_proj};
+use motion_core::{FillMode, Kind, Layer, Project, Scene, vec2 as v2};
+use std::sync::Arc;
+
+type P = (f32, f32);
+
+pub struct State {
+    zoom: f32,
+    pan: Vec2,
+    grab: Option<Grab>,
+    tex: Option<TextureHandle>,
+    shown: Option<Arc<ColorImage>>,
+    view: Option<Cam>,
+    /// Largeur de l'image affichée, en pixels d'écran.
+    pub pixels: u32,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540 }
+    }
+}
+
+impl State {
+    pub fn to_project(&self, p: Pos2) -> Option<motion_core::Vec2> {
+        let c = self.view.as_ref().filter(|c| c.canvas.contains(p))?;
+        let (x, y) = c.from_screen(p);
+        Some(v2(x, y))
+    }
+}
+
+/// Passage entre les pixels du projet et ceux de l'écran.
+#[derive(Clone, Copy)]
+struct Cam {
+    canvas: Rect,
+    k: f32,
+    /// Grossissement dû à l'avancée lente de la caméra de la scène.
+    drift: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Cam {
+    fn to_screen(self, (x, y): P) -> Pos2 {
+        let f = |v: f32, s: f32| ((v - s / 2.0) * self.drift + s / 2.0) * self.k;
+        self.canvas.min + vec2(f(x, self.w), f(y, self.h))
+    }
+
+    #[allow(clippy::wrong_self_convention)]
+    fn from_screen(self, p: Pos2) -> P {
+        let d = (p - self.canvas.min) / self.k;
+        let f = |v: f32, s: f32| (v - s / 2.0) / self.drift + s / 2.0;
+        (f(d.x, self.w), f(d.y, self.h))
+    }
+}
+
+enum Grab {
+    Move { pos: motion_core::Vec2, from: P, area: Box2 },
+    /// Coin tiré, le coin opposé reste en place.
+    Scale { pos: motion_core::Vec2, scale: motion_core::Vec2, corner: P, fixed: P },
+    /// Bord tiré d'une forme ou d'une photo.
+    Side { pos: motion_core::Vec2, size: motion_core::Vec2, vertical: bool, edge: P, fixed: P },
+    Turn { rot: f32, from: f32, center: P },
+    Pan(Vec2),
+}
+
+/// Contour d'un calque dans le repère du projet, dans le sens des aiguilles d'une montre.
+struct Quad {
+    proj: Proj,
+    area: Box2,
+    pts: [P; 4],
+}
+
+fn quad(p: &Project, l: &Layer, t: f64) -> Quad {
+    let proj = layer_proj(p, l, t);
+    let area = content_area(l, t);
+    let c = [(area.x0, area.y0), (area.x1, area.y0), (area.x1, area.y1), (area.x0, area.y1)];
+    Quad { pts: c.map(|(x, y)| proj.map(x, y)), proj, area }
+}
+
+impl Quad {
+    fn contains(&self, p: P, margin: f32) -> bool {
+        let Some(inv) = self.proj.inverse() else { return false };
+        let (x, y) = Proj::unmap(&inv, p.0, p.1);
+        let m = margin / self.proj.scale_near(0.0, 0.0).max(1e-3);
+        self.area.grow(m).contains(x, y)
+    }
+
+    fn bounds(&self) -> Box2 {
+        self.area.mapped(&self.proj)
+    }
+
+    /// Vrai pour un fond ou un décor qui remplit toute l'image.
+    fn covers(&self, p: &Project) -> bool {
+        let b = self.bounds();
+        let (w, h) = (p.width as f32, p.height as f32);
+        b.x0 <= w * 0.03 && b.y0 <= h * 0.03 && b.x1 >= w * 0.97 && b.y1 >= h * 0.97
+    }
+}
+
+/// Calque visé par la souris : le plus proche de nous, les fonds en dernier recours.
+fn hit(p: &Project, s: &Scene, lt: f64, at: P, margin: f32) -> Option<u64> {
+    let mut back = None;
+    for l in s.layers.iter().rev().filter(|l| l.active_at(lt) && !l.locked) {
+        if l.opacity.at(lt - l.start) < 0.02 {
+            continue;
+        }
+        let q = quad(p, l, lt - l.start);
+        if q.contains(at, margin) {
+            if !q.covers(p) {
+                return Some(l.id);
+            }
+            back = back.or(Some(l.id));
+        }
+    }
+    back
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let all = ui.available_rect_before_wrap();
+    let bar = Rect::from_min_max(pos2(all.left(), all.bottom() - 44.0), all.max);
+    let area = Rect::from_min_max(all.min, pos2(all.right(), bar.top()));
+    canvas(app, ui, area);
+    ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 6.0))), |ui| transport(app, ui));
+}
+
+fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
+    let resp = ui.interact(area, Id::unique("scene"), Sense::click_and_drag());
+    let p = ui.painter_at(area);
+    let (w, h) = (app.doc.project.width as f32, app.doc.project.height as f32);
+    let inner = area.shrink(26.0);
+
+    // Zoom à la molette, autour de la souris.
+    if let Some(m) = resp.hover_pos() {
+        let z = ui.input(|i| i.zoom_delta());
+        if z != 1.0 {
+            let old = app.stage.zoom;
+            app.stage.zoom = (old * z).clamp(0.3, 8.0);
+            let c = inner.center() + app.stage.pan;
+            app.stage.pan += (m - c) * (1.0 - app.stage.zoom / old);
+        } else {
+            let s = ui.input(|i| i.smooth_scroll_delta());
+            if app.stage.zoom > 1.0 {
+                app.stage.pan += s;
+            }
+        }
+    }
+    let k = (inner.width() / w).min(inner.height() / h).max(0.01) * app.stage.zoom;
+    let size = vec2(w * k, h * k);
+    let limit = (size / 2.0 + inner.size() / 2.0 - Vec2::splat(60.0)).max(Vec2::ZERO);
+    app.stage.pan = app.stage.pan.clamp(-limit, limit);
+    let canvas = Rect::from_center_size(inner.center() + app.stage.pan, size);
+    app.stage.pixels = (size.x * app.ppp).round() as u32;
+
+    // Image.
+    if let Some(img) = app.engine.image() {
+        let new = app.stage.shown.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &img));
+        if new {
+            match &mut app.stage.tex {
+                Some(t) => t.set(img.clone(), TextureOptions::LINEAR),
+                None => app.stage.tex = Some(ui.ctx().load_texture("apercu", img.clone(), TextureOptions::LINEAR)),
+            }
+            app.stage.shown = Some(img);
+        }
+    }
+    p.rect_filled(canvas.expand(1.0), 0, Color32::BLACK);
+    if app.doc.scene().background.mode == FillMode::None {
+        checker(&p, canvas, 12.0);
+    }
+    if let Some(t) = &app.stage.tex {
+        p.image(t.id(), canvas, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+
+    let lt = app.scene_time();
+    let s = app.doc.scene();
+    let drift = 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32;
+    let cam = Cam { canvas, k, drift, w, h };
+    app.stage.view = Some(cam);
+
+    if drops(app, ui, area, cam, &p) || app.play.is_some() {
+        app.stage.grab = None;
+        if resp.clicked() && app.play.is_some() {
+            app.seek(app.time);
+        }
+        return;
+    }
+    gestures(app, ui, &resp, cam, &p);
+}
+
+/// Dépôt depuis la bibliothèque. Renvoie vrai tant qu'un objet survole l'image.
+fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
+    let ok = |d: &Drag| !matches!(d, Drag::Layer(_) | Drag::Scene(_));
+    let Some((item, at)) = hovering(ui, area).filter(|(d, _)| ok(d)) else {
+        // Fichier tenu au-dessus de la fenêtre.
+        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+            frame_hint(p, cam.canvas, "Lâche l'image ici");
+            return true;
+        }
+        return false;
+    };
+    let lt = app.scene_time();
+    let at_p = cam.from_screen(at);
+    let target = hit(&app.doc.project, app.doc.scene(), lt, at_p, 6.0 / cam.k);
+    if item.targets_layer() {
+        match target.and_then(|id| app.doc.scene().layer(id)) {
+            Some(l) => {
+                let q = quad(&app.doc.project, l, lt - l.start);
+                let pts = q.pts.map(|x| cam.to_screen(x)).to_vec();
+                p.add(Shape::convex_polygon(pts, LIME.gamma_multiply(0.18), Stroke::new(2.5, LIME)));
+                let top = q.pts.map(|x| cam.to_screen(x)).into_iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+                tag(p, top - vec2(0.0, 16.0), &l.name);
+            }
+            None => frame_hint(p, cam.canvas, "Vise un calque"),
+        }
+    } else {
+        p.rect_stroke(cam.canvas, 0, Stroke::new(2.5, LIME), StrokeKind::Outside);
+    }
+    if let Some((item, _)) = dropped(ui, area, ok) {
+        match item {
+            Drag::Element(e) => {
+                let pos = cam.canvas.contains(at).then_some(v2(at_p.0.round(), at_p.1.round()));
+                app.doc.insert(e, pos, 0.0);
+            }
+            Drag::Template(_) => app.use_item(item),
+            _ => match target {
+                Some(id) => app.drop_on(id, item),
+                None => app.fail("Dépose l'effet sur un calque : un texte, une forme, une photo…"),
+            },
+        }
+    }
+    true
+}
+
+fn tag(p: &Painter, at: Pos2, s: &str) {
+    let s: String = s.chars().take(40).collect();
+    let g = p.layout_no_wrap(s, FontId::new(12.0, bold()), DARK);
+    let r = Rect::from_center_size(at, g.size() + vec2(14.0, 6.0));
+    p.rect_filled(r, 5, LIME);
+    p.galley(r.min + vec2(7.0, 3.0), g, DARK);
+}
+
+fn frame_hint(p: &Painter, r: Rect, s: &str) {
+    p.rect_stroke(r, 0, Stroke::new(2.0, LIME), StrokeKind::Outside);
+    tag(p, r.center_top() + vec2(0.0, 24.0), s);
+}
+
+fn mid(a: P, b: P) -> P {
+    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+}
+
+fn sub(a: P, b: P) -> P {
+    (a.0 - b.0, a.1 - b.1)
+}
+
+/// Part de `v` le long de `axis`, 1 = même longueur.
+fn along(v: P, axis: P) -> f32 {
+    (v.0 * axis.0 + v.1 * axis.1) / (axis.0 * axis.0 + axis.1 * axis.1).max(1e-6)
+}
+
+fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) {
+    let lt = app.scene_time();
+    let mouse = ui.ctx().pointer_latest_pos().filter(|m| resp.rect.contains(*m));
+    let shift = ui.input(|i| i.modifiers.shift);
+
+    // Contour et poignées du calque choisi.
+    let sel = app.doc.layer().filter(|l| l.active_at(lt)).cloned();
+    let mut over: Option<Grab> = None;
+    let mut cursor = CursorIcon::Default;
+    if let Some(l) = &sel {
+        let t = lt - l.start;
+        let q = quad(&app.doc.project, l, t);
+        let c = q.pts.map(|x| cam.to_screen(x));
+        p.add(Shape::closed_line(c.to_vec(), Stroke::new(1.5, LIME)));
+        if !l.locked {
+            let near = |a: Pos2, r: f32| mouse.is_some_and(|m| m.distance(a) < r);
+            let (pos, scale) = (l.pos.at(t), l.scale.at(t));
+            let dot = |at: Pos2, hot: bool| {
+                p.circle(at, if hot { 7.0 } else { 5.5 }, Color32::WHITE, Stroke::new(2.0, LIME.lerp_to_gamma(DARK, 0.35)));
+            };
+            // Poignée de rotation, au-dessus du bord supérieur.
+            let top = c[0] + (c[1] - c[0]) / 2.0;
+            let up = (c[0] - c[3]).normalized();
+            let turn = top + if up.is_finite() { up } else { vec2(0.0, -1.0) } * 26.0;
+            p.line_segment([top, turn], Stroke::new(1.5, LIME));
+            let hot = near(turn, 11.0);
+            dot(turn, hot);
+            let center = q.proj.map(0.0, 0.0);
+            if let Some(m) = mouse.filter(|_| hot) {
+                let v = sub(cam.from_screen(m), center);
+                over = Some(Grab::Turn { rot: l.rot.at(t), from: v.1.atan2(v.0).to_degrees(), center });
+                cursor = CursorIcon::Alias;
+            }
+            // Bords : uniquement là où largeur et hauteur ont un sens.
+            let size = match &l.kind {
+                Kind::Shape(s) => Some(s.size.at(t)),
+                Kind::Image(i) => Some(i.size.at(t)),
+                _ => None,
+            };
+            if let Some(size) = size {
+                for i in 0..4 {
+                    let edge = mid(q.pts[i], q.pts[(i + 1) % 4]);
+                    let at = cam.to_screen(edge);
+                    let long = c[i].distance(c[(i + 1) % 4]);
+                    if long < 34.0 {
+                        continue;
+                    }
+                    let hot = near(at, 9.0);
+                    p.circle(at, if hot { 5.5 } else { 4.0 }, LIME, Stroke::new(1.0, DARK));
+                    if hot {
+                        let fixed = mid(q.pts[(i + 2) % 4], q.pts[(i + 3) % 4]);
+                        over = Some(Grab::Side { pos, size, vertical: i % 2 == 0, edge, fixed });
+                        cursor = if i % 2 == 0 { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal };
+                    }
+                }
+            }
+            for i in 0..4 {
+                let hot = near(c[i], 11.0);
+                dot(c[i], hot);
+                if hot {
+                    over = Some(Grab::Scale { pos, scale, corner: q.pts[i], fixed: q.pts[(i + 2) % 4] });
+                    cursor = if i % 2 == 0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw };
+                }
+            }
+            if over.is_none()
+                && let Some(m) = mouse
+                && !q.covers(&app.doc.project)
+                && q.contains(cam.from_screen(m), 2.0 / cam.k)
+            {
+                over = Some(Grab::Move { pos, from: cam.from_screen(m), area: q.bounds() });
+                cursor = CursorIcon::Move;
+            }
+        }
+    }
+
+    // Survol d'un autre calque.
+    let under = mouse.and_then(|m| hit(&app.doc.project, app.doc.scene(), lt, cam.from_screen(m), 3.0 / cam.k));
+    if over.is_none()
+        && app.stage.grab.is_none()
+        && let Some(l) = under.and_then(|id| app.doc.scene().layer(id))
+        && app.doc.sel != under
+    {
+        let c = quad(&app.doc.project, l, lt - l.start).pts.map(|x| cam.to_screen(x));
+        p.add(Shape::closed_line(c.to_vec(), Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7))));
+        cursor = CursorIcon::PointingHand;
+    }
+    if mouse.is_some() && cursor != CursorIcon::Default && app.stage.grab.is_none() {
+        ui.ctx().set_cursor_icon(cursor);
+    }
+
+    if resp.drag_started() {
+        let press = ui.input(|i| i.pointer.press_origin()).or(mouse);
+        app.stage.grab = if resp.drag_started_by(PointerButton::Middle) {
+            Some(Grab::Pan(app.stage.pan))
+        } else if !resp.drag_started_by(PointerButton::Primary) {
+            None
+        } else if over.is_some() {
+            over
+        } else if let Some(m) = press {
+            // Un seul geste suffit pour choisir un calque et le déplacer.
+            let from = cam.from_screen(m);
+            app.doc.sel = hit(&app.doc.project, app.doc.scene(), lt, from, 3.0 / cam.k);
+            app.doc.layer().map(|l| {
+                let area = quad(&app.doc.project, l, lt - l.start).bounds();
+                Grab::Move { pos: l.pos.at(lt - l.start), from, area }
+            })
+        } else {
+            None
+        };
+    }
+    if resp.dragged()
+        && let Some(m) = mouse.or(ui.ctx().pointer_latest_pos())
+    {
+        drag(app, resp, cam, cam.from_screen(m), lt, shift, p);
+    }
+    if resp.drag_stopped() {
+        app.stage.grab = None;
+    }
+    if resp.clicked() || resp.secondary_clicked() {
+        app.doc.sel = under;
+    }
+    if resp.double_clicked() && app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Text(_))) {
+        app.focus_text = true;
+    }
+    if app.doc.sel.is_some() {
+        resp.context_menu(|ui| layer_menu(app, ui));
+    }
+}
+
+/// Lignes d'aimantation : bords et centre de l'image, centres des autres calques.
+fn snap(app: &App, lt: f64, area: Box2, d: P, tol: f32) -> (P, Vec<(bool, f32)>) {
+    let (w, h) = (app.doc.project.width as f32, app.doc.project.height as f32);
+    let (mut xs, mut ys) = (vec![0.0, w / 2.0, w], vec![0.0, h / 2.0, h]);
+    for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt) && Some(l.id) != app.doc.sel) {
+        let q = quad(&app.doc.project, l, lt - l.start);
+        if !q.covers(&app.doc.project) {
+            let c = q.bounds().center();
+            xs.push(c.0);
+            ys.push(c.1);
+        }
+    }
+    let best = |own: [f32; 3], to: &[f32]| {
+        let mut b: Option<(f32, f32)> = None;
+        for o in own {
+            for t in to {
+                let e = t - o;
+                if e.abs() < tol && b.is_none_or(|(x, _)| e.abs() < x.abs()) {
+                    b = Some((e, *t));
+                }
+            }
+        }
+        b
+    };
+    let (cx, cy) = area.center();
+    let bx = best([cx + d.0, area.x0 + d.0, area.x1 + d.0], &xs);
+    let by = best([cy + d.1, area.y0 + d.1, area.y1 + d.1], &ys);
+    let mut lines = Vec::new();
+    let mut out = d;
+    if let Some((e, x)) = bx {
+        out.0 += e;
+        lines.push((true, x));
+    }
+    if let Some((e, y)) = by {
+        out.1 += e;
+        lines.push((false, y));
+    }
+    (out, lines)
+}
+
+fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p: &Painter) {
+    let rec = app.rec;
+    let Some(g) = &app.stage.grab else { return };
+    if let Grab::Pan(from) = g {
+        let from = *from;
+        app.stage.pan = from + resp.total_drag_delta().unwrap_or_default();
+        return;
+    }
+    let mut lines = Vec::new();
+    // Tout est calculé depuis l'état de départ : aucune erreur ne s'accumule pendant le geste.
+    enum Set {
+        Pos(motion_core::Vec2),
+        Scale(motion_core::Vec2, motion_core::Vec2),
+        Size(motion_core::Vec2, motion_core::Vec2),
+        Rot(f32),
+    }
+    let round = |v: f32| (v * 10.0).round() / 10.0;
+    let set = match g {
+        Grab::Move { pos, from, area } => {
+            let mut d = sub(at, *from);
+            if !free {
+                (d, lines) = snap(app, lt, *area, d, 7.0 / cam.k);
+            }
+            Set::Pos(v2(round(pos.x + d.0), round(pos.y + d.1)))
+        }
+        Grab::Scale { pos, scale, corner, fixed } => {
+            let r = along(sub(at, *fixed), sub(*corner, *fixed)).max(0.02);
+            let place = |v: f32, o: f32| o + (v - o) * r;
+            Set::Scale(v2(place(pos.x, fixed.0), place(pos.y, fixed.1)), v2(scale.x * r, scale.y * r))
+        }
+        Grab::Side { pos, size, vertical, edge, fixed } => {
+            let axis = sub(*edge, *fixed);
+            let r = along(sub(at, *fixed), axis).max(0.01);
+            let z = if *vertical { v2(size.x, size.y * r) } else { v2(size.x * r, size.y) };
+            let shift = (r - 1.0) / 2.0;
+            Set::Size(v2(pos.x + axis.0 * shift, pos.y + axis.1 * shift), v2(round(z.x), round(z.y)))
+        }
+        Grab::Turn { rot, from, center } => {
+            let v = sub(at, *center);
+            let mut a = rot + v.1.atan2(v.0).to_degrees() - from;
+            a = (a + 180.0).rem_euclid(360.0) - 180.0;
+            let step = (a / 15.0).round() * 15.0;
+            let right = (a / 90.0).round() * 90.0;
+            if free {
+                a = step;
+            } else if (a - right).abs() < 2.5 {
+                a = right;
+            }
+            Set::Rot(round(a))
+        }
+        Grab::Pan(_) => return,
+    };
+    for (vertical, v) in lines {
+        let (a, b) = if vertical { ((v, 0.0), (v, cam.h)) } else { ((0.0, v), (cam.w, v)) };
+        p.line_segment([cam.to_screen(a), cam.to_screen(b)], Stroke::new(1.5, PINK));
+    }
+    let Some(l) = app.doc.layer_mut().filter(|l| !l.locked) else { return };
+    let t = lt - l.start;
+    match set {
+        Set::Pos(v) => l.pos.set(t, v, rec),
+        Set::Scale(pos, s) => {
+            l.pos.set(t, pos, rec);
+            l.scale.set(t, s, rec);
+        }
+        Set::Size(pos, z) => {
+            l.pos.set(t, pos, rec);
+            match &mut l.kind {
+                Kind::Shape(s) => s.size.set(t, z, rec),
+                Kind::Image(i) => i.size.set(t, z, rec),
+                _ => {}
+            }
+        }
+        Set::Rot(a) => {
+            l.rot.set(t, a, rec);
+            let at = resp.hover_pos().unwrap_or(resp.rect.center());
+            tag(p, at + vec2(0.0, -26.0), &format!("{a:.0}°"));
+        }
+    }
+}
+
+/// Menu du clic droit sur un calque, commun à l'image et à la timeline.
+pub fn layer_menu(app: &mut App, ui: &mut Ui) {
+    ui.set_min_width(170.0);
+    let Some(id) = app.doc.sel else { return };
+    let n = app.doc.scene().layers.len();
+    let t = app.scene_time();
+    let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
+        if ui.button(s).clicked() {
+            f(app);
+            ui.close();
+        }
+    };
+    item("Dupliquer", &mut |a| a.doc.duplicate());
+    item("Copier", &mut |a| a.doc.copy());
+    item("Coller", &mut |a| a.doc.paste(t));
+    item("Couper en deux ici", &mut |a| a.doc.split(t));
+    item("Mettre au premier plan", &mut |a| a.doc.move_layer(id, 0));
+    item("Mettre à l'arrière-plan", &mut |a| a.doc.move_layer(id, n));
+    item("Supprimer", &mut |a| a.doc.delete());
+}
+
+fn clock(t: f64) -> String {
+    format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
+}
+
+fn transport(app: &mut App, ui: &mut Ui) {
+    ui.horizontal_centered(|ui| {
+        let d = app.doc.project.duration();
+        if icon_button(ui, Icon::Start, "Au début (Origine)").clicked() {
+            app.seek(0.0);
+        }
+        let playing = app.play.is_some();
+        let (r, resp) = ui.allocate_exact_size(vec2(34.0, 32.0), Sense::click());
+        ui.painter().circle_filled(r.center(), 16.0, if resp.hovered() { Color32::WHITE } else { TEXT });
+        let i = if playing { Icon::Pause } else { Icon::Play };
+        icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(18.0)), i, BG);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Lecture"));
+        if resp.on_hover_text("Lecture (Espace)").clicked() {
+            app.toggle_play();
+        }
+        if icon_button(ui, Icon::End, "À la fin (Fin)").clicked() {
+            app.seek(d);
+        }
+        if icon_toggle(ui, Icon::Repeat, "Lire en boucle", app.looping).clicked() {
+            app.looping = !app.looping;
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(clock(app.time)).monospace().size(13.0));
+        ui.label(weak(format!("/ {}", clock(d))).monospace().size(13.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let z = (app.stage.zoom * 100.0).round();
+            if ui.button(format!("{z:.0} %")).on_hover_text("Ajuster à la fenêtre").clicked() {
+                (app.stage.zoom, app.stage.pan) = (1.0, Vec2::ZERO);
+            }
+            let (text, col) = if app.rec { ("Mouvement enregistré", REC) } else { ("Enregistrer un mouvement", WEAK) };
+            let b = ui.add(Button::new(RichText::new(format!("     {text}")).color(if app.rec { Color32::WHITE } else { TEXT })));
+            ui.painter().circle_filled(b.rect.left_center() + vec2(16.0, 0.0), 5.0, col);
+            let tip = "Actif : déplace la tête de lecture, puis le calque. Chaque changement crée une image clé.";
+            if b.on_hover_text(tip).clicked() {
+                app.rec = !app.rec;
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{Doc, Element};
+    use motion_core::{Aspect, DecorStyle, Project, ShapeKind};
+
+    #[test]
+    fn screen_and_project_positions_are_inverse_of_each_other() {
+        let canvas = Rect::from_min_size(pos2(120.0, 40.0), vec2(270.0, 480.0));
+        let c = Cam { canvas, k: 0.25, drift: 1.04, w: 1080.0, h: 1920.0 };
+        let p = c.from_screen(c.to_screen((321.0, 1234.0)));
+        assert!((p.0 - 321.0).abs() < 0.01 && (p.1 - 1234.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_front_layer_is_picked_and_backgrounds_come_last() {
+        let mut d = Doc::new(Project::blank(Aspect::Tall), None);
+        d.scene_mut().layers.clear();
+        let a = d.insert(Element::Shape(ShapeKind::Rect), Some(v2(540.0, 960.0)), 0.0);
+        let b = d.insert(Element::Shape(ShapeKind::Ellipse), Some(v2(600.0, 960.0)), 0.0);
+        let bg = d.insert(Element::Decor(DecorStyle::Rays), None, 0.0);
+        // Même ramené devant, un décor plein écran laisse la priorité à ce qui est dessous.
+        d.move_layer(bg, 0);
+        let at = |x: f32, y: f32| hit(&d.project, d.scene(), 0.5, (x, y), 0.0);
+        assert_eq!(at(600.0, 960.0), Some(b));
+        assert_eq!(at(320.0, 960.0), Some(a));
+        assert_eq!(at(50.0, 50.0), Some(bg));
+    }
+
+    #[test]
+    fn locked_or_hidden_layers_let_clicks_through() {
+        let mut d = Doc::new(Project::blank(Aspect::Tall), None);
+        d.scene_mut().layers.clear();
+        d.insert(Element::Shape(ShapeKind::Rect), Some(v2(540.0, 960.0)), 0.0);
+        d.layer_mut().unwrap().locked = true;
+        assert_eq!(hit(&d.project, d.scene(), 0.5, (540.0, 960.0), 0.0), None);
+        let l = d.layer_mut().unwrap();
+        (l.locked, l.visible) = (false, false);
+        assert_eq!(hit(&d.project, d.scene(), 0.5, (540.0, 960.0), 0.0), None);
+    }
+}

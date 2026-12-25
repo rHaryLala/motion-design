@@ -1,0 +1,803 @@
+//! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
+//! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
+
+use motion_core::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
+use motion_core::*;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Effets de la bibliothèque.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Effect {
+    Shadow,
+    Glow,
+    Shine,
+    Outline,
+    Cutout,
+    Relief,
+    Gradient,
+    Blur,
+    MotionBlur,
+    Print,
+    Mono,
+}
+
+impl Effect {
+    pub const ALL: [(Effect, &'static str); 11] = [
+        (Effect::Shadow, "Ombre"),
+        (Effect::Glow, "Lueur"),
+        (Effect::Shine, "Reflet"),
+        (Effect::Outline, "Contour"),
+        (Effect::Cutout, "Papier découpé"),
+        (Effect::Relief, "Relief 3D"),
+        (Effect::Gradient, "Dégradé"),
+        (Effect::MotionBlur, "Flou de vitesse"),
+        (Effect::Blur, "Flou"),
+        (Effect::Print, "Photo imprimée"),
+        (Effect::Mono, "Noir et blanc"),
+    ];
+
+    /// Certains effets ne concernent que les photos, d'autres tout sauf les photos.
+    pub fn suits(self, k: &Kind) -> bool {
+        let photo = matches!(k, Kind::Image(_));
+        match self {
+            Effect::Print | Effect::Mono => photo,
+            Effect::Gradient | Effect::Outline => !photo,
+            Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)),
+            _ => true,
+        }
+    }
+}
+
+/// Éléments qu'on peut poser sur la scène.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Element {
+    Title,
+    Text,
+    Ticker,
+    Shape(ShapeKind),
+    Decor(DecorStyle),
+    Globe,
+    Object(usize),
+}
+
+impl Element {
+    pub fn label(self) -> &'static str {
+        match self {
+            Element::Title => "Titre",
+            Element::Text => "Texte",
+            Element::Ticker => "Bandeau défilant",
+            Element::Shape(s) => s.label(),
+            Element::Decor(d) => d.label(),
+            Element::Globe => "Globe",
+            Element::Object(i) => templates::OBJECTS[i],
+        }
+    }
+}
+
+/// Tout ce qui se glisse à la souris.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drag {
+    Enter(Preset),
+    Exit(Preset),
+    Loop(LoopPreset),
+    Effect(Effect),
+    Element(Element),
+    Template(usize),
+    Layer(u64),
+    Scene(u64),
+}
+
+impl Drag {
+    pub fn label(&self) -> String {
+        match self {
+            Drag::Enter(p) => format!("Entrée : {}", p.label()),
+            Drag::Exit(p) => format!("Sortie : {}", p.label()),
+            Drag::Loop(p) => format!("Boucle : {}", p.label()),
+            Drag::Effect(e) => Effect::ALL.iter().find(|x| x.0 == *e).unwrap().1.into(),
+            Drag::Element(e) => e.label().into(),
+            Drag::Template(i) => templates::ALL[*i].name.into(),
+            Drag::Layer(_) => "Calque".into(),
+            Drag::Scene(_) => "Scène".into(),
+        }
+    }
+
+    /// Vrai si l'objet glissé s'applique à un calque existant.
+    pub fn targets_layer(&self) -> bool {
+        matches!(self, Drag::Enter(_) | Drag::Exit(_) | Drag::Loop(_) | Drag::Effect(_))
+    }
+}
+
+const HISTORY: usize = 200;
+
+pub struct Doc {
+    pub project: Project,
+    pub path: Option<PathBuf>,
+    /// Scène affichée et calque choisi.
+    pub scene: usize,
+    pub sel: Option<u64>,
+    /// État après la dernière action terminée.
+    committed: Project,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    saved: Project,
+    clipboard: Option<(Layer, Vec<(u64, Arc<Asset>)>)>,
+}
+
+impl Doc {
+    pub fn new(project: Project, path: Option<PathBuf>) -> Doc {
+        Doc {
+            committed: project.clone(),
+            saved: project.clone(),
+            project,
+            path,
+            scene: 0,
+            sel: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            clipboard: None,
+        }
+    }
+
+    // ------------------------------------------------------------ accès
+
+    pub fn scene(&self) -> &Scene {
+        &self.project.scenes[self.scene]
+    }
+
+    pub fn scene_mut(&mut self) -> &mut Scene {
+        &mut self.project.scenes[self.scene]
+    }
+
+    pub fn layer(&self) -> Option<&Layer> {
+        self.scene().layer(self.sel?)
+    }
+
+    pub fn layer_mut(&mut self) -> Option<&mut Layer> {
+        let id = self.sel?;
+        self.scene_mut().layer_mut(id)
+    }
+
+    /// Remet la scène et la sélection dans les limites après une modification.
+    pub fn tidy(&mut self) {
+        if self.project.scenes.is_empty() {
+            let id = self.project.new_id();
+            self.project.scenes.push(Scene::new(id, "Scène 1", 3.0, Fill::solid(Color::hex(0xF1E3C6))));
+        }
+        self.scene = self.scene.min(self.project.scenes.len() - 1);
+        if self.layer().is_none() {
+            self.sel = None;
+        }
+    }
+
+    // ------------------------------------------------------------ historique
+
+    /// Enregistre l'état courant comme une étape annulable. À appeler une fois le geste fini.
+    pub fn commit(&mut self) -> bool {
+        if self.project == self.committed {
+            return false;
+        }
+        self.undo.push(std::mem::replace(&mut self.committed, self.project.clone()));
+        if self.undo.len() > HISTORY {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty() || self.project != self.committed
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        self.commit();
+        if let Some(p) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.project, p));
+            self.committed = self.project.clone();
+            self.tidy();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(p) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.project, p));
+            self.committed = self.project.clone();
+            self.tidy();
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.project != self.saved
+    }
+
+    pub fn mark_saved(&mut self, path: PathBuf) {
+        self.path = Some(path);
+        self.saved = self.project.clone();
+    }
+
+    /// Le document vient d'être récupéré : il n'existe encore dans aucun fichier.
+    pub fn mark_unsaved(&mut self) {
+        self.saved = Project::empty("", 1, 1);
+    }
+
+    // ------------------------------------------------------------ dépôts
+
+    /// Applique une animation ou un effet à un calque. `None` si cela a marché, sinon l'explication.
+    pub fn apply(&mut self, id: u64, item: Drag) -> Option<&'static str> {
+        let accent = self.accent();
+        let Some(l) = self.scene_mut().layer_mut(id) else { return Some("Ce calque n'existe plus") };
+        if l.locked {
+            return Some("Ce calque est verrouillé");
+        }
+        // Le texte s'anime mot par mot ou lettre par lettre ; le reste d'un bloc.
+        let text = matches!(l.kind, Kind::Text(_));
+        let unit = |p: Preset| match p {
+            _ if !text => (Unit::Whole, 0.0),
+            Preset::Typewriter => (Unit::Letter, 1.0),
+            Preset::Reveal | Preset::Flip | Preset::Bounce | Preset::Pop => (Unit::Letter, 0.6),
+            Preset::Blur | Preset::Slide => (Unit::Word, 0.6),
+            _ => (Unit::Whole, 0.0),
+        };
+        let len = l.len() as f32;
+        match item {
+            Drag::Enter(p) => {
+                let (u, s) = unit(p);
+                let old = l.enter;
+                let mut m = Motion::new(p, if text { 0.8 } else { 0.6 }).by(u, s);
+                // On garde le rythme déjà réglé quand on essaie plusieurs animations.
+                if let Some(o) = old {
+                    (m.dur, m.delay, m.dir) = (o.dur, o.delay, o.dir);
+                }
+                m.dur = m.dur.min(len);
+                l.enter = Some(m);
+            }
+            Drag::Exit(p) => {
+                let (u, s) = unit(p);
+                let mut m = Motion::new(p, 0.5).by(u, s);
+                if let Some(o) = l.exit {
+                    (m.dur, m.dir) = (o.dur, o.dir);
+                }
+                m.dur = m.dur.min(len);
+                l.exit = Some(m);
+            }
+            Drag::Loop(p) => l.repeat = Some(LoopMotion::new(p)),
+            Drag::Effect(e) if !e.suits(&l.kind) => {
+                return Some(match e {
+                    Effect::Print | Effect::Mono => "Cet effet s'applique à une photo",
+                    _ => "Cet effet ne s'applique pas à ce calque",
+                });
+            }
+            Drag::Effect(e) => effect(l, e, accent),
+            _ => return Some("Impossible de déposer ça sur un calque"),
+        }
+        None
+    }
+
+    /// Pose un élément sur la scène. `at` : position, ou le centre ; `t` : instant de départ.
+    pub fn insert(&mut self, e: Element, at: Option<Vec2>, t: f64) -> u64 {
+        let (w, h) = (self.project.width as f32, self.project.height as f32);
+        let u = w.min(h);
+        let ink = contrast(&self.scene().background);
+        let id = self.project.new_id();
+        let text = |s: &str, weight, size| Kind::Text(TextProps::new(s, "Inter Tight", weight, size));
+        let mut full = false;
+        let (kind, fill) = match e {
+            Element::Title => (text("Ton titre", 700, u * 0.13), Fill::solid(ink)),
+            Element::Text => (text("Ton texte", 400, u * 0.06), Fill::solid(ink)),
+            Element::Ticker => {
+                let s = "Première information   •   Deuxième information   •   Troisième information   •";
+                let mut p = TextProps::new(s, "Barlow Condensed", 700, u * 0.055);
+                (p.ticker, p.ticker_width) = (u * 0.18, w);
+                (Kind::Text(p), Fill::solid(ink))
+            }
+            Element::Shape(k) => {
+                let (sw, sh) = match k {
+                    ShapeKind::Line => (u * 0.5, u * 0.008),
+                    ShapeKind::Rect => (u * 0.45, u * 0.3),
+                    ShapeKind::Arrow => (u * 0.45, u * 0.22),
+                    ShapeKind::Cross => (u * 0.2, u * 0.2),
+                    _ => (u * 0.4, u * 0.4),
+                };
+                (Kind::Shape(ShapeProps::new(k, sw, sh)), Fill::solid(Color::hex(0xFF3A0A)))
+            }
+            Element::Decor(style) => {
+                full = true;
+                let count = match style {
+                    DecorStyle::Particles => 60,
+                    DecorStyle::Grid => 20,
+                    DecorStyle::Blobs => 5,
+                    _ => 14,
+                };
+                let d = DecorProps {
+                    style,
+                    size: vec2(w, h),
+                    count,
+                    scale: 1.0,
+                    speed: 1.0,
+                    angle: if style == DecorStyle::Streaks { -20.0 } else { 0.0 },
+                    seed: id as u32,
+                };
+                (Kind::Decor(d), Fill::linear(ink.alpha(130), Color::hex(0xFF3A0A).alpha(130), 0.0))
+            }
+            Element::Globe => {
+                let g = GlobeProps {
+                    style: GlobeStyle::Dots,
+                    radius: u * 0.3,
+                    speed: 20.0,
+                    longitude: 0.0,
+                    latitude: 14.0,
+                    ocean: Color::hex(0x0E2A63),
+                    grid: Color::WHITE.alpha(50),
+                    dot: 1.0,
+                };
+                (Kind::Globe(g), Fill::solid(Color::hex(0x9CC0FF)))
+            }
+            Element::Object(i) => {
+                let a = templates::object(i);
+                (self.photo(a, u * 0.6, templates::print_look()), Fill::solid(Color::WHITE))
+            }
+        };
+        let end = self.scene().duration;
+        let start = if t > end - 0.3 { 0.0 } else { t.max(0.0) };
+        // Un texte porte son contenu comme nom, et le suivra quand on l'écrira.
+        let name = match &kind {
+            Kind::Text(p) if p.ticker == 0.0 => p.text.clone(),
+            _ => e.label().to_string(),
+        };
+        let mut l = Layer::new(id, &name, kind, start, end);
+        l.fill = fill;
+        l.pos = at.filter(|_| !full).unwrap_or(vec2(w / 2.0, h / 2.0)).into();
+        if let Kind::Text(p) = &mut l.kind
+            && p.ticker == 0.0
+        {
+            p.fit = w * 0.92;
+        }
+        if e == Element::Shape(ShapeKind::Cross) {
+            l.stroke = Some(Stroke { color: Color::hex(0xFF3A0A), width: u * 0.004 });
+            l.fill = Fill::none();
+        }
+        // Un texte lâché trop près d'un bord est ramené dans l'image : coupé, il ne se lirait pas.
+        if matches!(l.kind, Kind::Text(_)) {
+            let a = motion_core::scene::content_area(&l, 0.0);
+            let keep = |v: f32, lo: f32, hi: f32, max: f32| if hi - lo <= max { v.clamp(-lo, max - hi) } else { v };
+            l.pos.v = vec2(keep(l.pos.v.x, a.x0, a.x1, w), keep(l.pos.v.y, a.y0, a.y1, h));
+        }
+        // Un décor se range derrière tout le reste, pour ne rien cacher.
+        if full {
+            self.scene_mut().layers.insert(0, l);
+        } else {
+            self.scene_mut().layers.push(l);
+        }
+        self.sel = Some(id);
+        id
+    }
+
+    /// Couleur la plus vive du projet.
+    fn accent(&self) -> Color {
+        let vivid = |c: &Color| c.r.max(c.g).max(c.b) as i32 - c.r.min(c.g).min(c.b) as i32;
+        let all = self.project.palette();
+        all.into_iter().filter(|c| c.a == 255 && vivid(c) > 120).max_by_key(vivid).unwrap_or(Color::hex(0xFF7A1A))
+    }
+
+    fn photo(&mut self, a: Arc<Asset>, size: f32, look: PhotoLook) -> Kind {
+        let (w, h) = (a.image.width() as f32, a.image.height() as f32);
+        let k = size / w.max(h);
+        let asset = self.project.new_id();
+        self.project.assets.insert(asset, a);
+        Kind::Image(ImageProps { asset, size: vec2(w * k, h * k).into(), radius: 0.0, look })
+    }
+
+    /// Ajoute une image, ou remplace celle du calque `on`.
+    pub fn import(&mut self, a: Arc<Asset>, on: Option<u64>, at: Option<Vec2>, t: f64) -> u64 {
+        let (iw, ih) = (a.image.width() as f32, a.image.height() as f32);
+        if let Some(id) = on
+            && let Some(Kind::Image(_)) = self.scene().layer(id).map(|l| &l.kind)
+        {
+            let asset = self.project.new_id();
+            self.project.assets.insert(asset, a);
+            let l = self.scene_mut().layer_mut(id).unwrap();
+            let Kind::Image(p) = &mut l.kind else { unreachable!() };
+            p.asset = asset;
+            // Même encombrement que l'ancienne photo, aux proportions de la nouvelle.
+            p.size.map(|s| {
+                let k = (s.x / iw).min(s.y / ih).max(s.x.max(s.y) / iw.max(ih) * 0.8);
+                *s = vec2(iw * k, ih * k);
+            });
+            self.sel = Some(id);
+            return id;
+        }
+        let (w, h) = (self.project.width as f32, self.project.height as f32);
+        let name = a.name.clone();
+        let size = (w * 0.8 / iw).min(h * 0.8 / ih) * iw.max(ih);
+        let kind = self.photo(a, size, PhotoLook::default());
+        let id = self.project.new_id();
+        let end = self.scene().duration;
+        let mut l = Layer::new(id, &name, kind, if t > end - 0.3 { 0.0 } else { t }, end);
+        l.pos = at.unwrap_or(vec2(w / 2.0, h / 2.0)).into();
+        self.scene_mut().layers.push(l);
+        self.sel = Some(id);
+        id
+    }
+
+    // ------------------------------------------------------------ calques
+
+    /// Range un calque devant ou derrière : `to` est sa place dans la liste affichée,
+    /// comptée depuis le haut (le plus proche), avant son retrait.
+    pub fn move_layer(&mut self, id: u64, to: usize) {
+        let ls = &mut self.scene_mut().layers;
+        let Some(i) = ls.iter().position(|l| l.id == id) else { return };
+        // La liste est affichée à l'envers : le premier de la liste est le dernier dessiné.
+        let slot = ls.len() - to.min(ls.len());
+        let l = ls.remove(i);
+        ls.insert(if slot > i { slot - 1 } else { slot }, l);
+    }
+
+    pub fn delete(&mut self) {
+        if let Some(id) = self.sel.take() {
+            self.scene_mut().layers.retain(|l| l.id != id);
+        }
+    }
+
+    pub fn duplicate(&mut self) {
+        let Some(mut l) = self.layer().cloned() else { return };
+        let i = self.scene().index_of(l.id).unwrap();
+        l.id = self.project.new_id();
+        l.locked = false;
+        l.pos.map(|p| *p = vec2(p.x + 40.0, p.y + 40.0));
+        self.sel = Some(l.id);
+        self.scene_mut().layers.insert(i + 1, l);
+    }
+
+    pub fn split(&mut self, t: f64) {
+        let Some(id) = self.sel else { return };
+        let new = self.project.new_id();
+        let s = self.scene_mut();
+        let Some(i) = s.index_of(id) else { return };
+        if let Some(b) = s.layers[i].split(t, new) {
+            s.layers.insert(i + 1, b);
+            self.sel = Some(new);
+        }
+    }
+
+    pub fn copy(&mut self) {
+        let Some(l) = self.layer().cloned() else { return };
+        let assets = match &l.kind {
+            Kind::Image(i) => {
+                self.project.assets.get(&i.asset).map(|a| (i.asset, a.clone())).into_iter().collect()
+            }
+            _ => Vec::new(),
+        };
+        self.clipboard = Some((l, assets));
+    }
+
+    pub fn paste(&mut self, t: f64) {
+        let Some((mut l, assets)) = self.clipboard.clone() else { return };
+        for (old, a) in assets {
+            // Le collage peut se faire dans un autre projet, où ce numéro désigne autre chose.
+            let new = match self.project.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
+                Some((id, _)) => *id,
+                None => {
+                    let id = self.project.new_id();
+                    self.project.assets.insert(id, a);
+                    id
+                }
+            };
+            if let Kind::Image(i) = &mut l.kind
+                && i.asset == old
+            {
+                i.asset = new;
+            }
+        }
+        l.id = self.project.new_id();
+        let end = self.scene().duration;
+        let len = l.len().min(end);
+        l.start = if l.start < end - 0.1 { l.start } else { t.min(end - 0.1).max(0.0) };
+        l.end = (l.start + len).min(end).max(l.start + 0.1);
+        self.sel = Some(l.id);
+        self.scene_mut().layers.push(l);
+    }
+
+    // ------------------------------------------------------------ scènes
+
+    /// Place la scène `id` avant la scène qui occupe la position `to`.
+    pub fn move_scene(&mut self, id: u64, to: usize) {
+        let ss = &mut self.project.scenes;
+        let Some(i) = ss.iter().position(|s| s.id == id) else { return };
+        let to = to.min(ss.len());
+        let s = ss.remove(i);
+        let j = if to > i { to - 1 } else { to };
+        ss.insert(j, s);
+        self.scene = j;
+        self.sel = None;
+    }
+
+    /// Ajoute les scènes d'un template à la position `at`.
+    pub fn add_template(&mut self, i: usize, at: usize) {
+        let aspect = self.aspect();
+        let mut other = (templates::ALL[i].build)(aspect);
+        other.set_size(self.project.width, self.project.height);
+        self.project.insert_from(other, at);
+        self.scene = at;
+        self.sel = None;
+    }
+
+    pub fn aspect(&self) -> Aspect {
+        let r = self.project.width as f32 / self.project.height as f32;
+        if r > 1.2 {
+            Aspect::Wide
+        } else if r < 0.85 {
+            Aspect::Tall
+        } else {
+            Aspect::Square
+        }
+    }
+
+    pub fn add_scene(&mut self, at: usize) {
+        let back = self.scene().background.clone();
+        let id = self.project.new_id();
+        let name = format!("Scène {}", self.project.scenes.len() + 1);
+        self.project.scenes.insert(at, Scene::new(id, &name, 3.0, back));
+        self.scene = at;
+        self.sel = None;
+    }
+
+    pub fn duplicate_scene(&mut self, i: usize) {
+        let s = self.project.clone_scene(i);
+        self.project.scenes.insert(i + 1, s);
+        self.scene = i + 1;
+        self.sel = None;
+    }
+
+    pub fn delete_scene(&mut self, i: usize) {
+        if self.project.scenes.len() > 1 {
+            self.project.scenes.remove(i);
+            if self.scene > i {
+                self.scene -= 1;
+            }
+            self.sel = None;
+            self.tidy();
+        }
+    }
+}
+
+/// Clarté perçue, de 0 à 255.
+fn luma(c: Color) -> f32 {
+    0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32
+}
+
+/// Noir ou blanc cassé, selon ce qui se lit le mieux sur ce fond.
+fn contrast(f: &Fill) -> Color {
+    if f.mode == FillMode::None || luma(f.c1.v) < 140.0 { Color::hex(0xFBF4E4) } else { Color::hex(0x17130F) }
+}
+
+fn effect(l: &mut Layer, e: Effect, accent: Color) {
+    let photo = matches!(l.kind, Kind::Image(_));
+    let dark = Color::BLACK;
+    match e {
+        Effect::Shadow => {
+            l.shadow = Some(Shadow { color: dark.alpha(130), offset: vec2(12.0, 18.0), blur: 26.0 });
+        }
+        Effect::Glow => {
+            // Une couleur sombre ne peut pas briller : on prend alors la teinte vive du projet.
+            let own = l.fill.c1.v.alpha(255);
+            let c = if photo || luma(own) < 90.0 { accent } else { own };
+            l.glow = Some(Glow { color: c, radius: 60.0, strength: 0.8 });
+        }
+        Effect::Shine => l.shine = Some(Shine::default()),
+        Effect::Outline => {
+            let c = if l.fill.mode == FillMode::None { Color::WHITE } else { contrast(&l.fill) };
+            l.stroke = Some(Stroke { color: c, width: 6.0 });
+        }
+        Effect::Cutout => l.cutout = Some(Stroke { color: Color::hex(0xFBF4E4), width: 12.0 }),
+        Effect::Relief => {
+            l.extrude = Some(Extrude { depth: 60.0, color: l.fill.c1.v.shade(0.45) });
+            if l.tilt_y.v == 0.0 && l.tilt_x.v == 0.0 && !l.tilt_y.animated() && !l.tilt_x.animated() {
+                // Vu de face, le relief serait invisible.
+                (l.tilt_x.v, l.tilt_y.v) = (-10.0, 18.0);
+            }
+        }
+        Effect::Gradient => {
+            let c = l.fill.c1.v;
+            l.fill = Fill::linear(c, Color::hex(0xFF3A0A), 90.0);
+            if c == Color::hex(0xFF3A0A) {
+                l.fill.c2.v = Color::hex(0xFFB03A);
+            }
+        }
+        Effect::Blur => l.blur.v = 14.0,
+        Effect::MotionBlur => l.motion_blur = true,
+        Effect::Print | Effect::Mono => {
+            if let Kind::Image(i) = &mut l.kind {
+                i.look = if e == Effect::Print {
+                    templates::print_look()
+                } else {
+                    PhotoLook { tone: PhotoTone::Mono, ..Default::default() }
+                };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc() -> Doc {
+        Doc::new(Project::blank(Aspect::Tall), None)
+    }
+
+    fn names(d: &Doc) -> Vec<u64> {
+        // Dans l'ordre affiché : du plus proche au plus lointain.
+        d.scene().layers.iter().rev().map(|l| l.id).collect()
+    }
+
+    #[test]
+    fn dropping_an_animation_sets_it_and_undo_removes_it() {
+        let mut d = doc();
+        let id = d.insert(Element::Title, None, 0.0);
+        d.commit();
+        assert_eq!(d.apply(id, Drag::Enter(Preset::Blur)), None);
+        d.commit();
+        let m = d.layer().unwrap().enter.unwrap();
+        assert_eq!((m.preset, m.unit), (Preset::Blur, Unit::Word));
+        d.undo();
+        assert!(d.layer().unwrap().enter.is_none());
+        d.redo();
+        assert!(d.layer().unwrap().enter.is_some());
+    }
+
+    #[test]
+    fn trying_another_entrance_keeps_the_chosen_timing() {
+        let mut d = doc();
+        let id = d.insert(Element::Title, None, 0.0);
+        d.apply(id, Drag::Enter(Preset::Blur));
+        let m = d.layer_mut().unwrap().enter.as_mut().unwrap();
+        (m.dur, m.delay) = (1.7, 0.4);
+        d.apply(id, Drag::Enter(Preset::Pop));
+        let m = d.layer().unwrap().enter.unwrap();
+        assert_eq!((m.preset, m.dur, m.delay), (Preset::Pop, 1.7, 0.4));
+    }
+
+    #[test]
+    fn effects_refuse_layers_they_cannot_change() {
+        let mut d = doc();
+        let t = d.insert(Element::Title, None, 0.0);
+        assert!(d.apply(t, Drag::Effect(Effect::Print)).is_some());
+        let p = d.insert(Element::Object(0), None, 0.0);
+        assert!(d.apply(p, Drag::Effect(Effect::Print)).is_none());
+        d.layer_mut().unwrap().locked = true;
+        assert!(d.apply(p, Drag::Effect(Effect::Shadow)).is_some());
+        assert!(d.layer().unwrap().shadow.is_none());
+    }
+
+    #[test]
+    fn every_effect_visibly_changes_a_suitable_layer() {
+        for (e, name) in Effect::ALL {
+            let mut d = doc();
+            let id = d.insert(Element::Title, None, 0.0);
+            let id = if e.suits(&d.layer().unwrap().kind) { id } else { d.insert(Element::Object(0), None, 0.0) };
+            if let Kind::Image(i) = &mut d.layer_mut().unwrap().kind {
+                i.look = PhotoLook::default();
+            }
+            d.commit();
+            assert_eq!(d.apply(id, Drag::Effect(e)), None, "{name}");
+            assert!(d.commit(), "{name} ne change rien");
+        }
+    }
+
+    #[test]
+    fn layers_are_reordered_as_shown() {
+        let mut d = doc();
+        d.scene_mut().layers.clear();
+        let a = d.insert(Element::Title, None, 0.0);
+        let b = d.insert(Element::Text, None, 0.0);
+        let c = d.insert(Element::Shape(ShapeKind::Rect), None, 0.0);
+        assert_eq!(names(&d), [c, b, a]);
+        d.move_layer(a, 0);
+        assert_eq!(names(&d), [a, c, b]);
+        d.move_layer(a, 3);
+        assert_eq!(names(&d), [c, b, a]);
+        d.move_layer(c, 2);
+        assert_eq!(names(&d), [b, c, a]);
+        d.move_layer(b, 0);
+        d.move_layer(b, 1);
+        assert_eq!(names(&d), [b, c, a], "déposer un calque à sa place ne change rien");
+    }
+
+    #[test]
+    fn scenes_are_reordered_and_the_moved_one_stays_open() {
+        let mut d = Doc::new((templates::ALL[0].build)(Aspect::Tall), None);
+        let ids: Vec<u64> = d.project.scenes.iter().map(|s| s.id).collect();
+        d.move_scene(ids[0], 3);
+        let now: Vec<u64> = d.project.scenes.iter().map(|s| s.id).collect();
+        assert_eq!(now[..3], [ids[1], ids[2], ids[0]]);
+        assert_eq!(d.scene, 2);
+        d.move_scene(ids[4], 0);
+        assert_eq!(d.project.scenes[0].id, ids[4]);
+    }
+
+    #[test]
+    fn a_dropped_element_lands_where_it_was_released() {
+        let mut d = doc();
+        d.insert(Element::Shape(ShapeKind::Star), Some(vec2(200.0, 300.0)), 0.5);
+        let l = d.layer().unwrap();
+        assert_eq!((l.pos.v, l.start), (vec2(200.0, 300.0), 0.5));
+        // Un décor couvre toute l'image, quel que soit l'endroit visé, et passe derrière.
+        let id = d.insert(Element::Decor(DecorStyle::Rays), Some(vec2(10.0, 10.0)), 0.0);
+        assert_eq!(d.scene().layers[0].id, id);
+        assert_eq!(d.layer().unwrap().pos.v, vec2(540.0, 960.0));
+    }
+
+    #[test]
+    fn a_text_dropped_on_an_edge_is_brought_back_inside() {
+        let mut d = doc();
+        d.insert(Element::Title, Some(vec2(10.0, 1915.0)), 0.0);
+        let l = d.layer().unwrap();
+        let (a, p) = (motion_core::scene::content_area(l, 0.0), l.pos.v);
+        assert!(p.x + a.x0 >= 0.0 && p.y + a.y1 <= 1920.0, "{p:?} {a:?}");
+        assert_eq!(l.name, "Ton titre");
+    }
+
+    #[test]
+    fn a_dark_text_glows_in_a_visible_colour() {
+        let mut d = Doc::new((templates::ALL[1].build)(Aspect::Tall), None);
+        let id = d.scene().layers.iter().find(|l| l.name == "raconter ton idée").unwrap().id;
+        assert_eq!(d.apply(id, Drag::Effect(Effect::Glow)), None);
+        d.sel = Some(id);
+        assert!(luma(d.layer().unwrap().glow.as_ref().unwrap().color) > 60.0);
+    }
+
+    #[test]
+    fn replacing_a_photo_keeps_place_and_animation() {
+        let mut d = doc();
+        let id = d.insert(Element::Object(0), Some(vec2(400.0, 700.0)), 0.0);
+        d.apply(id, Drag::Enter(Preset::Pop));
+        let before = d.layer().unwrap().clone();
+        assert_eq!(d.import(templates::object(2), Some(id), None, 0.0), id);
+        let l = d.layer().unwrap();
+        assert_eq!((l.pos.v, l.enter), (before.pos.v, before.enter));
+        let (Kind::Image(a), Kind::Image(b)) = (&before.kind, &l.kind) else { panic!() };
+        assert_ne!(a.asset, b.asset);
+        let r = b.size.v.x / b.size.v.y;
+        let o = templates::object(2);
+        assert!((r - o.image.width() as f32 / o.image.height() as f32).abs() < 0.01);
+    }
+
+    #[test]
+    fn copy_paste_works_across_scenes() {
+        let mut d = Doc::new((templates::ALL[0].build)(Aspect::Tall), None);
+        d.sel = d.scene().layers.iter().find(|l| matches!(l.kind, Kind::Image(_))).map(|l| l.id);
+        d.copy();
+        d.scene = 1;
+        let n = d.scene().layers.len();
+        d.paste(0.0);
+        assert_eq!(d.scene().layers.len(), n + 1);
+        let Kind::Image(i) = &d.layer().unwrap().kind else { panic!() };
+        assert!(d.project.assets.contains_key(&i.asset));
+    }
+
+    #[test]
+    fn the_last_scene_cannot_be_deleted_and_undo_never_loses_the_selection_bounds() {
+        let mut d = doc();
+        d.delete_scene(0);
+        assert_eq!(d.project.scenes.len(), 1);
+        d.add_scene(1);
+        d.commit();
+        assert_eq!(d.scene, 1);
+        d.undo();
+        assert_eq!((d.scene, d.project.scenes.len()), (0, 1));
+    }
+
+    #[test]
+    fn saving_clears_the_unsaved_mark() {
+        let mut d = doc();
+        assert!(!d.dirty());
+        d.insert(Element::Title, None, 0.0);
+        assert!(d.dirty());
+        d.mark_saved("x.motion".into());
+        assert!(!d.dirty());
+    }
+}

@@ -1,0 +1,862 @@
+//! À droite : les réglages du calque choisi, ou ceux de la scène si rien n'est choisi.
+
+use super::timeline;
+use crate::app::App;
+use crate::doc::{Drag, Effect};
+use crate::theme::*;
+use eframe::egui::{self, *};
+use motion_core::presets::{LoopPreset, Preset, Unit};
+use motion_core::text::fonts;
+use motion_core::{
+    Align as TextAlign, Anim, Blend, Color, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, Kind,
+    Layer, PhotoTone, Prop, ShapeKind, TextProps, TransitionKind, vec2 as v2,
+};
+use std::ops::RangeInclusive;
+
+/// Instant et mode d'édition des réglages animables.
+#[derive(Clone, Copy)]
+struct At {
+    t: f64,
+    rec: bool,
+}
+
+/// Action à lancer une fois le calque relâché.
+enum Act {
+    Apply(Drag),
+    Replace,
+    Delete,
+    Duplicate,
+    See(f64, f64),
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    Frame::new().inner_margin(Margin { left: 14, right: 4, top: 10, bottom: 0 }).show(ui, |ui| {
+        let id = app.doc.layer().map(|l| l.id);
+        ScrollArea::vertical().id_salt(("reglages", id)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(ui.available_width() - 12.0);
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            match id {
+                Some(_) => layer(app, ui),
+                None => scene(app, ui),
+            }
+            ui.add_space(24.0);
+        });
+    });
+}
+
+// ---------------------------------------------------------------- briques
+
+fn section<R>(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    ui.add_space(3.0);
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
+    ui.add_space(5.0);
+    CollapsingHeader::new(strong(title, 13.5)).default_open(true).show_unindented(ui, f).body_returned
+}
+
+fn label(ui: &mut Ui, s: &str, w: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+    let p = ui.painter_at(r);
+    p.text(r.left_center(), Align2::LEFT_CENTER, s, FontId::proportional(12.5), Color32::from_rgb(0xC9, 0xC9, 0xD2));
+}
+
+const LABEL: f32 = 92.0;
+
+/// Curseur et valeur sur une ligne. `k` : facteur entre valeur stockée et valeur affichée.
+fn num(ui: &mut Ui, name: &str, v: &mut f32, range: RangeInclusive<f32>, k: f32, unit: &str) -> bool {
+    ui.horizontal(|ui| {
+        label(ui, name, LABEL);
+        slider(ui, name, v, range, k, unit)
+    })
+    .inner
+}
+
+fn slider(ui: &mut Ui, name: &str, v: &mut f32, range: RangeInclusive<f32>, k: f32, unit: &str) -> bool {
+    let mut x = *v * k;
+    let before = x;
+    let span = range.end() - range.start();
+    let dec = if span <= 3.0 {
+        2
+    } else if span <= 30.0 {
+        1
+    } else {
+        0
+    };
+    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(40.0);
+    let s = Slider::new(&mut x, range).show_value(false).clamping(SliderClamping::Never);
+    let tall = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 15.0);
+    ui.add(s).widget_info(|| WidgetInfo::slider(true, before as f64, name));
+    ui.spacing_mut().interact_size.y = tall;
+    let d = DragValue::new(&mut x).speed(span / 250.0).max_decimals(dec).suffix(unit);
+    ui.add_sized([62.0, 24.0], d);
+    let changed = x != before;
+    if changed {
+        *v = x / k;
+    }
+    changed
+}
+
+/// Losange qui pose ou retire une image clé.
+fn key_button(ui: &mut Ui, animated: bool, here: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(17.0, 24.0), Sense::click());
+    let c = match (animated, resp.hovered()) {
+        (_, true) => Color32::WHITE,
+        (true, _) => LIME,
+        _ => Color32::from_gray(105),
+    };
+    let q = Rect::from_center_size(r.center(), Vec2::splat(15.0));
+    icon(ui.painter(), q, if here { Icon::DiamondFull } else { Icon::Diamond }, c);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Image clé"));
+    let tip = if here { "Retirer l'image clé" } else { "Poser une image clé ici" };
+    resp.on_hover_text(tip).clicked()
+}
+
+fn key_of<T: motion_core::Lerp>(ui: &mut Ui, a: &mut Anim<T>, at: At) {
+    if key_button(ui, a.animated(), a.key_index(at.t).is_some()) {
+        a.toggle_key(at.t);
+    }
+}
+
+fn anum(ui: &mut Ui, name: &str, a: &mut Anim<f32>, at: At, range: RangeInclusive<f32>, k: f32, unit: &str) {
+    ui.horizontal(|ui| {
+        key_of(ui, a, at);
+        label(ui, name, LABEL - 23.0);
+        let mut v = a.at(at.t);
+        if slider(ui, name, &mut v, range, k, unit) {
+            a.set(at.t, v, at.rec);
+        }
+    });
+}
+
+/// Deux valeurs liées à une même image clé : position, taille.
+fn apair(ui: &mut Ui, name: &str, a: &mut Anim<motion_core::Vec2>, at: At, tags: [&str; 2], keep: bool) {
+    ui.horizontal(|ui| {
+        key_of(ui, a, at);
+        label(ui, name, LABEL - 23.0);
+        let old = a.at(at.t);
+        let mut v = old;
+        let w = ((ui.available_width() - 6.0) / 2.0).max(40.0);
+        ui.add_sized([w, 24.0], DragValue::new(&mut v.x).speed(1.0).max_decimals(0).prefix(tags[0]));
+        ui.add_sized([w, 24.0], DragValue::new(&mut v.y).speed(1.0).max_decimals(0).prefix(tags[1]));
+        if v != old {
+            if keep {
+                // Proportions gardées : l'autre côté suit.
+                if v.x != old.x {
+                    v.y = old.y * v.x.max(1.0) / old.x.max(1.0);
+                } else {
+                    v.x = old.x * v.y.max(1.0) / old.y.max(1.0);
+                }
+                v = v2(v.x.max(1.0), v.y.max(1.0));
+            }
+            a.set(at.t, v, at.rec);
+        }
+    });
+}
+
+fn acolor(ui: &mut Ui, name: &str, a: &mut Anim<Color>, at: At, sw: &[Color]) {
+    ui.horizontal(|ui| {
+        key_of(ui, a, at);
+        label(ui, name, LABEL - 23.0);
+        let mut c = a.at(at.t);
+        let w = ui.available_width();
+        if color_button(ui, &mut c, sw, vec2(w, 24.0)) {
+            a.set(at.t, c, at.rec);
+        }
+    });
+}
+
+fn color_row(ui: &mut Ui, name: &str, c: &mut Color, sw: &[Color]) {
+    ui.horizontal(|ui| {
+        label(ui, name, LABEL);
+        let w = ui.available_width();
+        color_button(ui, c, sw, vec2(w, 24.0));
+    });
+}
+
+fn choice<T: PartialEq + Copy>(ui: &mut Ui, name: &str, v: &mut T, list: &[(T, &str)]) -> bool {
+    ui.horizontal(|ui| {
+        label(ui, name, LABEL);
+        let now = list.iter().find(|x| x.0 == *v).map_or("", |x| x.1);
+        let before = *v;
+        ComboBox::from_id_salt(name).width(ui.available_width()).selected_text(now).show_ui(ui, |ui| {
+            for (x, n) in list {
+                ui.selectable_value(v, *x, *n);
+            }
+        });
+        *v != before
+    })
+    .inner
+}
+
+fn fill(ui: &mut Ui, f: &mut Fill, at: At, sw: &[Color], none: &str) {
+    let modes = [
+        (FillMode::Solid, "Uni"),
+        (FillMode::Linear, "Dégradé"),
+        (FillMode::Radial, "Halo"),
+        (FillMode::None, none),
+    ];
+    let old = f.mode;
+    if segmented(ui, &mut f.mode, &modes) && old == FillMode::Solid && f.c1 == f.c2 {
+        // Deux couleurs identiques ne feraient pas de dégradé.
+        f.c2 = f.c1.v.shade(0.55).into();
+    }
+    match f.mode {
+        FillMode::None => {}
+        FillMode::Solid => acolor(ui, "Couleur", &mut f.c1, at, sw),
+        m => {
+            let (a, b) = if m == FillMode::Linear { ("Début", "Fin") } else { ("Centre", "Bords") };
+            acolor(ui, a, &mut f.c1, at, sw);
+            acolor(ui, b, &mut f.c2, at, sw);
+            if m == FillMode::Linear {
+                num(ui, "Angle", &mut f.angle, 0.0..=360.0, 1.0, "°");
+            }
+        }
+    }
+}
+
+/// Ligne de titre d'un effet, avec sa croix. Renvoie vrai si on le retire.
+fn effect_head(ui: &mut Ui, name: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(strong(name, 12.5));
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            icon_button(ui, Icon::Close, &format!("Retirer : {name}")).clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
+// ---------------------------------------------------------------- calque
+
+fn layer(app: &mut App, ui: &mut Ui) {
+    let sw = app.doc.project.palette();
+    let mut l = app.doc.layer().unwrap().clone();
+    let before = l.clone();
+    let at = At { t: (app.scene_time() - l.start).max(0.0), rec: app.rec };
+    let mut act: Option<Act> = None;
+
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover());
+        icon(ui.painter(), r.shrink2(vec2(1.0, 4.0)), kind_icon(&l.kind), kind_color(&l.kind));
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            if icon_button(ui, Icon::Trash, "Supprimer (Suppr)").clicked() {
+                act = Some(Act::Delete);
+            }
+            if icon_button(ui, Icon::Copy, "Dupliquer (Ctrl+D)").clicked() {
+                act = Some(Act::Duplicate);
+            }
+            let e = TextEdit::singleline(&mut l.name)
+                .desired_width(ui.available_width() - 8.0)
+                .font(FontId::new(14.0, bold()))
+                .background_color(PANEL);
+            ui.add(e).on_hover_text("Nom du calque");
+        });
+    });
+    if l.locked {
+        ui.horizontal(|ui| {
+            ui.label(weak("Calque verrouillé"));
+            if ui.button("Déverrouiller").clicked() {
+                l.locked = false;
+            }
+        });
+    }
+    let free = !before.locked;
+    ui.add_enabled_ui(free, |ui| {
+        key_section(ui, &mut l, at, app.frame_len());
+        match &mut l.kind {
+            Kind::Text(t) => {
+                section(ui, "Texte", |ui| text(ui, t, &mut app.focus_text, &mut l.name));
+            }
+            Kind::Shape(s) => {
+                section(ui, "Forme", |ui| {
+                    choice(ui, "Type", &mut s.shape, &ShapeKind::ALL);
+                    apair(ui, "Taille", &mut s.size, at, ["L  ", "H  "], false);
+                    match s.shape {
+                        ShapeKind::Rect => {
+                            num(ui, "Coins ronds", &mut s.radius, 0.0..=200.0, 1.0, "");
+                            num(ui, "Biseau", &mut s.slant, -200.0..=200.0, 1.0, "");
+                        }
+                        ShapeKind::Polygon | ShapeKind::Star => {
+                            let mut n = s.sides as f32;
+                            let name = if s.shape == ShapeKind::Star { "Branches" } else { "Côtés" };
+                            if num(ui, name, &mut n, 3.0..=24.0, 1.0, "") {
+                                s.sides = n.round().clamp(3.0, 60.0) as u32;
+                            }
+                        }
+                        _ => {}
+                    }
+                    if matches!(s.shape, ShapeKind::Star | ShapeKind::Ring | ShapeKind::Cross | ShapeKind::Arrow) {
+                        let name = match s.shape {
+                            ShapeKind::Star | ShapeKind::Ring => "Creux",
+                            _ => "Épaisseur",
+                        };
+                        if num(ui, name, &mut s.inner, 2.0..=99.0, 100.0, " %") {
+                            s.inner = s.inner.clamp(0.02, 0.995);
+                        }
+                    }
+                    if s.shape == ShapeKind::Ring {
+                        anum(ui, "Tracé", &mut s.sweep, at, 0.0..=100.0, 100.0, " %");
+                    }
+                });
+            }
+            Kind::Image(i) => {
+                section(ui, "Photo", |ui| {
+                    let b = Button::new("Remplacer l'image…").min_size(vec2(ui.available_width(), 30.0));
+                    if ui.add(b).on_hover_text("La nouvelle image garde la place et les animations").clicked() {
+                        act = Some(Act::Replace);
+                    }
+                    apair(ui, "Taille", &mut i.size, at, ["L  ", "H  "], true);
+                    num(ui, "Coins ronds", &mut i.radius, 0.0..=300.0, 1.0, "");
+                    let k = &mut i.look;
+                    segmented(
+                        ui,
+                        &mut k.tone,
+                        &[
+                            (PhotoTone::Original, "Couleurs"),
+                            (PhotoTone::Mono, "Noir et blanc"),
+                            (PhotoTone::Duo, "Deux tons"),
+                        ],
+                    );
+                    if k.tone == PhotoTone::Duo {
+                        color_row(ui, "Ombres", &mut k.dark, &sw);
+                        color_row(ui, "Lumières", &mut k.light, &sw);
+                    }
+                    num(ui, "Contraste", &mut k.contrast, 0.0..=100.0, 100.0, " %");
+                    num(ui, "Trame", &mut k.halftone, 0.0..=100.0, 100.0, " %");
+                    if k.halftone > 0.0 {
+                        num(ui, "Points", &mut k.dot, 3.0..=40.0, 1.0, "");
+                        k.dot = k.dot.max(2.0);
+                    }
+                });
+            }
+            Kind::Globe(g) => {
+                section(ui, "Globe", |ui| {
+                    segmented(ui, &mut g.style, &[(GlobeStyle::Dots, "Points"), (GlobeStyle::Solid, "Plein")]);
+                    if num(ui, "Rayon", &mut g.radius, 20.0..=1200.0, 1.0, "") {
+                        g.radius = g.radius.max(5.0);
+                    }
+                    num(ui, "Rotation", &mut g.speed, -120.0..=120.0, 1.0, "°/s");
+                    num(ui, "Longitude", &mut g.longitude, -180.0..=180.0, 1.0, "°");
+                    num(ui, "Inclinaison", &mut g.latitude, -80.0..=80.0, 1.0, "°");
+                    color_row(ui, "Océan", &mut g.ocean, &sw);
+                    color_row(ui, "Grille", &mut g.grid, &sw);
+                });
+            }
+            Kind::Decor(d) => {
+                section(ui, "Décor", |ui| {
+                    choice(ui, "Type", &mut d.style, &DecorStyle::ALL);
+                    let mut n = d.count as f32;
+                    if num(ui, "Quantité", &mut n, 1.0..=200.0, 1.0, "") {
+                        d.count = n.round().clamp(1.0, 600.0) as u32;
+                    }
+                    if num(ui, "Taille", &mut d.scale, 10.0..=400.0, 100.0, " %") {
+                        d.scale = d.scale.max(0.05);
+                    }
+                    num(ui, "Vitesse", &mut d.speed, 0.0..=400.0, 100.0, " %");
+                    num(ui, "Angle", &mut d.angle, -180.0..=180.0, 1.0, "°");
+                    if ui.button("Autre disposition").clicked() {
+                        d.seed = d.seed.wrapping_add(1);
+                    }
+                });
+            }
+        }
+        if !matches!(l.kind, Kind::Image(_)) {
+            section(ui, "Couleur", |ui| fill(ui, &mut l.fill, at, &sw, "Vide"));
+        }
+        section(ui, "Animations", |ui| {
+            motions(ui, &mut l, &mut act);
+        });
+        section(ui, "Effets", |ui| effects(ui, &mut l, at, &sw, &mut act));
+        section(ui, "Position", |ui| place(ui, &mut l, at));
+    });
+
+    if l != before {
+        *app.doc.layer_mut().unwrap() = l;
+    }
+    match act {
+        None => {}
+        Some(Act::Delete) => app.doc.delete(),
+        Some(Act::Duplicate) => app.doc.duplicate(),
+        Some(Act::Replace) => app.ask_image(app.doc.sel),
+        Some(Act::Apply(d)) => app.drop_on(before.id, d),
+        Some(Act::See(a, b)) => app.preview(a, b),
+    }
+}
+
+fn text(ui: &mut Ui, t: &mut TextProps, focus: &mut bool, name: &mut String) {
+    let old = t.text.replace('\n', " ");
+    let e = TextEdit::multiline(&mut t.text).desired_rows(2).desired_width(f32::INFINITY).font(FontId::proportional(15.0));
+    let out = e.show(ui);
+    if out.response.changed() && *name == old {
+        // Le calque porte le nom de son texte tant qu'on ne l'a pas renommé.
+        *name = t.text.replace('\n', " ");
+    }
+    if std::mem::take(focus) {
+        out.response.request_focus();
+        let mut st = out.state;
+        let all = text::CCursorRange::two(text::CCursor::new(0), text::CCursor::new(t.text.chars().count()));
+        st.cursor.set_char_range(Some(all));
+        st.store(ui.ctx(), out.response.id);
+    }
+    ui.horizontal(|ui| {
+        label(ui, "Police", LABEL);
+        font_picker(ui, t);
+    });
+    if let Some(f) = fonts().families.iter().find(|f| f.name == t.font) {
+        let near = |w: u16| f.weights.iter().copied().min_by_key(|x| x.abs_diff(w)).unwrap_or(w);
+        let mut w = near(t.weight);
+        if f.weights.len() > 1 {
+            let list: Vec<(u16, &str)> = f.weights.iter().map(|w| (*w, weight(*w))).collect();
+            if choice(ui, "Graisse", &mut w, &list) {
+                t.weight = w;
+            }
+        }
+    }
+    if num(ui, "Taille", &mut t.size, 10.0..=700.0, 1.0, "") {
+        t.size = t.size.max(4.0);
+        // Un réglage voulu l'emporte sur la réduction automatique.
+        let w = motion_core::text::layout(&TextProps { fit: 0.0, ..t.clone() }).area.map_or(0.0, |a| a.w());
+        if t.fit > 0.0 && w > t.fit {
+            t.fit = w;
+        }
+    }
+    num(ui, "Espacement", &mut t.tracking, -120.0..=400.0, 1.0, "");
+    if t.text.contains('\n') {
+        num(ui, "Interligne", &mut t.line_height, 60.0..=200.0, 100.0, " %");
+    }
+    segmented(ui, &mut t.align, &[(TextAlign::Left, "Gauche"), (TextAlign::Center, "Centre"), (TextAlign::Right, "Droite")]);
+    switch(ui, "Majuscules", &mut t.caps);
+    let mut roll = t.ticker != 0.0;
+    if switch(ui, "Texte défilant", &mut roll) {
+        t.ticker = if roll { 190.0 } else { 0.0 };
+    }
+    if roll {
+        num(ui, "Vitesse", &mut t.ticker, 20.0..=800.0, 1.0, "");
+        t.ticker = t.ticker.max(1.0);
+        num(ui, "Largeur", &mut t.ticker_width, 100.0..=2200.0, 1.0, "");
+    }
+}
+
+fn weight(w: u16) -> &'static str {
+    match w {
+        0..=250 => "Très fin",
+        251..=349 => "Fin",
+        350..=449 => "Normal",
+        450..=549 => "Moyen",
+        550..=649 => "Demi-gras",
+        650..=749 => "Gras",
+        750..=849 => "Très gras",
+        _ => "Noir",
+    }
+}
+
+fn font_picker(ui: &mut Ui, t: &mut TextProps) {
+    let known = fonts().has(&t.font);
+    let shown = if known { t.font.clone() } else { format!("{} (absente)", t.font) };
+    let w = ui.available_width();
+    ComboBox::from_id_salt("police")
+        .width(w)
+        .height(320.0)
+        .selected_text(shown)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            let id = ui.scope_id().with("cherche");
+            let mut q = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+            ui.add(TextEdit::singleline(&mut q).hint_text("Chercher une police").desired_width(f32::INFINITY));
+            let low = q.to_lowercase();
+            ui.data_mut(|d| d.insert_temp(id, q));
+            let mut own = true;
+            for f in fonts().families.iter().filter(|f| f.name.to_lowercase().contains(&low)) {
+                if own && !f.embedded {
+                    ui.label(weak("Polices de ton ordinateur").small());
+                    own = false;
+                }
+                if ui.selectable_label(f.name == t.font, &f.name).clicked() {
+                    t.font = f.name.clone();
+                    ui.close();
+                }
+            }
+        });
+}
+
+fn place(ui: &mut Ui, l: &mut Layer, at: At) {
+    apair(ui, "Position", &mut l.pos, at, ["X  ", "Y  "], false);
+    // Une seule valeur suffit presque toujours : la largeur mène, la hauteur suit.
+    ui.horizontal(|ui| {
+        key_of(ui, &mut l.scale, at);
+        label(ui, "Échelle", LABEL - 23.0);
+        let old = l.scale.at(at.t);
+        let mut x = old.x;
+        if slider(ui, "Échelle", &mut x, 1.0..=300.0, 100.0, " %") {
+            let x = if x.abs() < 0.001 { 0.001 } else { x };
+            let r = if old.x.abs() < 1e-4 { 1.0 } else { old.y / old.x };
+            l.scale.set(at.t, v2(x, x * r), at.rec);
+        }
+    });
+    anum(ui, "Rotation", &mut l.rot, at, -180.0..=180.0, 1.0, "°");
+    anum(ui, "Opacité", &mut l.opacity, at, 0.0..=100.0, 100.0, " %");
+    anum(ui, "Bascule 3D", &mut l.tilt_x, at, -80.0..=80.0, 1.0, "°");
+    anum(ui, "Pivot 3D", &mut l.tilt_y, at, -80.0..=80.0, 1.0, "°");
+    choice(ui, "Fusion", &mut l.blend, &Blend::ALL);
+}
+
+fn motions(ui: &mut Ui, l: &mut Layer, act: &mut Option<Act>) {
+    let is_text = matches!(l.kind, Kind::Text(_));
+    let len = l.len() as f32;
+    let (start, end, rest) = (l.start, l.end, l.rest_time());
+    for exit in [false, true] {
+        let m = if exit { &mut l.exit } else { &mut l.enter };
+        let name = if exit { "Sortie" } else { "Entrée" };
+        ui.push_id(name, |ui| {
+            let mut see = None;
+            ui.horizontal(|ui| {
+                label(ui, name, LABEL - 34.0);
+                let now = m.map_or("Aucune", |m| m.preset.label());
+                let w = ui.available_width() - if m.is_some() { 68.0 } else { 0.0 };
+                ComboBox::from_id_salt("choix").width(w).height(380.0).selected_text(now).show_ui(ui, |ui| {
+                    if ui.selectable_label(m.is_none(), "Aucune").clicked() {
+                        *m = None;
+                    }
+                    for p in Preset::ALL {
+                        if ui.selectable_label(m.is_some_and(|m| m.preset == p), p.label()).clicked() {
+                            *act = Some(Act::Apply(if exit { Drag::Exit(p) } else { Drag::Enter(p) }));
+                        }
+                    }
+                });
+                if let Some(x) = m {
+                    if icon_button(ui, Icon::Play, "Voir l'animation").clicked() {
+                        see = Some(if exit { (end - x.dur as f64 - 0.3, end) } else { (start, rest + 0.35) });
+                    }
+                    if icon_button(ui, Icon::Close, &format!("Retirer : {name}")).clicked() {
+                        *m = None;
+                    }
+                }
+            });
+            if let Some((a, b)) = see {
+                *act = Some(Act::See(a, b));
+            }
+            let Some(m) = m else { return };
+            num(ui, "Durée", &mut m.dur, 0.1..=3.0, 1.0, " s");
+            m.dur = m.dur.clamp(0.05, len);
+            if !exit {
+                num(ui, "Attente", &mut m.delay, 0.0..=4.0, 1.0, " s");
+                m.delay = m.delay.clamp(0.0, (len - 0.05).max(0.0));
+            }
+            if is_text {
+                choice(ui, "Par", &mut m.unit, &Unit::ALL);
+                if m.unit != Unit::Whole {
+                    num(ui, "Cascade", &mut m.stagger, 0.0..=100.0, 100.0, " %");
+                    m.stagger = m.stagger.clamp(0.0, 1.0);
+                }
+            }
+            if m.preset.has_direction() {
+                segmented(ui, &mut m.dir, &Dir::ALL);
+            }
+            num(ui, "Ampleur", &mut m.amount, 10.0..=400.0, 100.0, " %");
+            m.amount = m.amount.max(0.0);
+            ui.add_space(4.0);
+        });
+    }
+    ui.push_id("boucle", |ui| {
+        ui.horizontal(|ui| {
+            label(ui, "Boucle", LABEL - 34.0);
+            let now = l.repeat.map_or("Aucune", |m| m.preset.label());
+            let w = ui.available_width() - if l.repeat.is_some() { 34.0 } else { 0.0 };
+            ComboBox::from_id_salt("choix").width(w).selected_text(now).show_ui(ui, |ui| {
+                if ui.selectable_label(l.repeat.is_none(), "Aucune").clicked() {
+                    l.repeat = None;
+                }
+                for p in LoopPreset::ALL {
+                    if ui.selectable_label(l.repeat.is_some_and(|m| m.preset == p), p.label()).clicked() {
+                        *act = Some(Act::Apply(Drag::Loop(p)));
+                    }
+                }
+            });
+            if l.repeat.is_some() && icon_button(ui, Icon::Close, "Retirer : Boucle").clicked() {
+                l.repeat = None;
+            }
+        });
+        if let Some(m) = &mut l.repeat {
+            num(ui, "Rythme", &mut m.speed, 0.02..=3.0, 1.0, " /s");
+            m.speed = m.speed.max(0.0);
+            num(ui, "Ampleur", &mut m.amount, 0.0..=400.0, 100.0, " %");
+        }
+    });
+    switch(ui, "Flou de vitesse", &mut l.motion_blur);
+}
+
+fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Act>) {
+    if let Some(s) = &mut l.shadow {
+        let off = effect_head(ui, "Ombre");
+        color_row(ui, "Couleur", &mut s.color, sw);
+        num(ui, "Flou", &mut s.blur, 0.0..=120.0, 1.0, "");
+        s.blur = s.blur.max(0.0);
+        num(ui, "Décalage X", &mut s.offset.x, -120.0..=120.0, 1.0, "");
+        num(ui, "Décalage Y", &mut s.offset.y, -120.0..=120.0, 1.0, "");
+        if off {
+            l.shadow = None;
+        }
+    }
+    if let Some(g) = &mut l.glow {
+        let off = effect_head(ui, "Lueur");
+        color_row(ui, "Couleur", &mut g.color, sw);
+        num(ui, "Étendue", &mut g.radius, 2.0..=250.0, 1.0, "");
+        g.radius = g.radius.max(0.0);
+        num(ui, "Force", &mut g.strength, 0.0..=200.0, 100.0, " %");
+        g.strength = g.strength.max(0.0);
+        if off {
+            l.glow = None;
+        }
+    }
+    if let Some(s) = &mut l.shine {
+        let off = effect_head(ui, "Reflet");
+        color_row(ui, "Couleur", &mut s.color, sw);
+        num(ui, "Départ", &mut s.delay, 0.0..=5.0, 1.0, " s");
+        num(ui, "Passage", &mut s.sweep, 0.2..=3.0, 1.0, " s");
+        s.sweep = s.sweep.max(0.05);
+        num(ui, "Tous les", &mut s.every, 0.5..=10.0, 1.0, " s");
+        s.every = s.every.max(0.1);
+        if off {
+            l.shine = None;
+        }
+    }
+    if let Some(s) = &mut l.stroke {
+        let off = effect_head(ui, "Contour");
+        color_row(ui, "Couleur", &mut s.color, sw);
+        num(ui, "Épaisseur", &mut s.width, 0.5..=40.0, 1.0, "");
+        s.width = s.width.max(0.1);
+        if off {
+            l.stroke = None;
+        }
+    }
+    if let Some(s) = &mut l.cutout {
+        let off = effect_head(ui, "Papier découpé");
+        color_row(ui, "Couleur", &mut s.color, sw);
+        num(ui, "Épaisseur", &mut s.width, 1.0..=60.0, 1.0, "");
+        s.width = s.width.clamp(0.5, 200.0);
+        if off {
+            l.cutout = None;
+        }
+    }
+    if let Some(e) = &mut l.extrude {
+        let off = effect_head(ui, "Relief 3D");
+        color_row(ui, "Couleur", &mut e.color, sw);
+        num(ui, "Profondeur", &mut e.depth, 5.0..=250.0, 1.0, "");
+        e.depth = e.depth.clamp(1.0, 600.0);
+        if off {
+            l.extrude = None;
+        }
+    }
+    if l.blur.animated() || l.blur.v > 0.0 {
+        let off = effect_head(ui, "Flou");
+        anum(ui, "Force", &mut l.blur, at, 0.0..=100.0, 1.0, "");
+        if off {
+            l.blur = 0.0.into();
+        }
+    }
+    let kind = l.kind.clone();
+    let has = |e: Effect| match e {
+        Effect::Shadow => l.shadow.is_some(),
+        Effect::Glow => l.glow.is_some(),
+        Effect::Shine => l.shine.is_some(),
+        Effect::Outline => l.stroke.is_some(),
+        Effect::Cutout => l.cutout.is_some(),
+        Effect::Relief => l.extrude.is_some(),
+        Effect::Blur => l.blur.animated() || l.blur.v > 0.0,
+        Effect::MotionBlur => l.motion_blur,
+        Effect::Gradient => matches!(l.fill.mode, FillMode::Linear | FillMode::Radial),
+        Effect::Print | Effect::Mono => false,
+    };
+    let b = Button::new("Ajouter un effet").min_size(vec2(ui.available_width(), 28.0));
+    let r = ui.add(b);
+    Popup::menu(&r).show(|ui| {
+        for (e, name) in Effect::ALL {
+            if e.suits(&kind) && !has(e) && ui.button(name).clicked() {
+                *act = Some(Act::Apply(Drag::Effect(e)));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// Accélération de l'image clé sur laquelle se trouve la tête de lecture.
+fn key_section(ui: &mut Ui, l: &mut Layer, at: At, frame: f64) {
+    let near = |p: Prop| l.key_times(p).into_iter().find(|t| (t - at.t).abs() < frame * 0.6).map(|t| (p, t));
+    let here: Vec<(Prop, f64)> = Prop::ALL.into_iter().filter_map(near).collect();
+    if here.is_empty() {
+        return;
+    }
+    let names: Vec<&str> = here.iter().map(|(p, _)| p.label()).collect();
+    section(ui, "Image clé", |ui| {
+        ui.label(weak(names.join(", ")).size(12.0));
+        let now = l.key_ease(here[0].0, here[0].1);
+        let cols = 5.0;
+        let w = ((ui.available_width() - 6.0 * (cols - 1.0)) / cols).floor();
+        for row in Ease::ALL.chunks(cols as usize) {
+            ui.horizontal(|ui| {
+                for e in row {
+                    if ease_tile(ui, *e, now == Some(*e), w) {
+                        for (p, t) in &here {
+                            l.set_key_ease(*p, *t, *e);
+                        }
+                    }
+                }
+            });
+        }
+        if ui.button("Retirer cette image clé").clicked() {
+            for (p, t) in &here {
+                l.remove_key(*p, *t);
+            }
+        }
+    });
+}
+
+fn ease_tile(ui: &mut Ui, e: Ease, on: bool, w: f32) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+    let bg = if on || resp.hovered() { HOVER } else { ui.visuals().extreme_bg_color };
+    ui.painter().rect_filled(r, 6, bg);
+    let q = r.shrink2(vec2(9.0, 11.0));
+    let pts = (0..=24)
+        .map(|i| {
+            let p = i as f32 / 24.0;
+            pos2(q.left() + q.width() * p, q.bottom() - q.height() * e.apply(p))
+        })
+        .collect();
+    let c = if on { LIME } else { Color32::from_gray(190) };
+    ui.painter_at(r).add(Shape::line(pts, Stroke::new(1.8, c)));
+    if on {
+        ui.painter().rect_stroke(r, 6, Stroke::new(1.5, LIME), StrokeKind::Inside);
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, e.label()));
+    resp.on_hover_text(e.label()).clicked()
+}
+
+// ---------------------------------------------------------------- scène
+
+fn scene(app: &mut App, ui: &mut Ui) {
+    let sw = app.doc.project.palette();
+    let i = app.doc.scene;
+    let n = app.doc.project.scenes.len();
+    let at = At { t: app.scene_time(), rec: app.rec };
+    ui.horizontal(|ui| {
+        let s = app.doc.scene_mut();
+        let e = TextEdit::singleline(&mut s.name)
+            .desired_width(ui.available_width() - 8.0)
+            .font(FontId::new(15.0, bold()))
+            .background_color(PANEL);
+        ui.add(e).on_hover_text("Nom de la scène");
+    });
+
+    // Tous les textes au même endroit : le moyen le plus rapide de personnaliser un modèle.
+    let texts: Vec<u64> =
+        app.doc.scene().layers.iter().filter(|l| l.text().is_some() && !l.locked).map(|l| l.id).collect();
+    if !texts.is_empty() {
+        section(ui, "Textes de la scène", |ui| {
+            for id in texts {
+                let l = app.doc.scene_mut().layer_mut(id).unwrap();
+                let Kind::Text(t) = &mut l.kind else { continue };
+                let old = t.text.replace('\n', " ");
+                let rows = t.text.lines().count().max(1);
+                let e = TextEdit::multiline(&mut t.text).id_salt(id).desired_rows(rows).desired_width(f32::INFINITY);
+                if ui.add(e).changed() && l.name == old {
+                    l.name = t.text.replace('\n', " ");
+                }
+            }
+        });
+    }
+    let photos: Vec<(u64, u64)> = app
+        .doc
+        .scene()
+        .layers
+        .iter()
+        .filter_map(|l| if let Kind::Image(p) = &l.kind { Some((l.id, p.asset)) } else { None })
+        .collect();
+    if !photos.is_empty() {
+        section(ui, "Photos de la scène", |ui| {
+            ui.label(weak("Clique sur une photo pour la remplacer par la tienne.").size(12.0));
+            ui.horizontal_wrapped(|ui| {
+                for (id, asset) in photos {
+                    photo_tile(app, ui, id, asset);
+                }
+            });
+        });
+    }
+    if !sw.is_empty() {
+        section(ui, "Couleurs du projet", |ui| {
+            ui.label(weak("Changer une couleur ici la change partout.").size(12.0));
+            let mut swap = None;
+            ui.horizontal_wrapped(|ui| {
+                // Les teintes translucides (ombres, voiles) se règlent sur leur calque.
+                for c in sw.iter().filter(|c| c.a == 255) {
+                    let mut x = *c;
+                    if color_button(ui, &mut x, &[], vec2(32.0, 32.0)) {
+                        swap = Some((*c, x));
+                    }
+                }
+            });
+            if let Some((a, b)) = swap {
+                app.doc.project.replace_color(a, b);
+            }
+        });
+    }
+    section(ui, "Fond", |ui| fill(ui, &mut app.doc.scene_mut().background, at, &sw, "Aucun"));
+    section(ui, "Rythme", |ui| {
+        let mut d = app.doc.scene().duration as f32;
+        if num(ui, "Durée", &mut d, 0.5..=15.0, 1.0, " s") {
+            app.doc.scene_mut().set_duration(d as f64);
+        }
+        num(ui, "Zoom lent", &mut app.doc.scene_mut().drift, -20.0..=20.0, 100.0, " %");
+    });
+    if i + 1 < n {
+        section(ui, "Transition vers la suivante", |ui| {
+            let r = timeline::transition_controls(app, ui, i);
+            let cut = app.doc.scene().transition.kind == TransitionKind::Cut;
+            if r || (!cut && ui.button("Voir la transition").clicked()) {
+                timeline::show_transition(app, i);
+            }
+        });
+    }
+    section(ui, "Projet", |ui| {
+        num(ui, "Grain papier", &mut app.doc.project.grain, 0.0..=100.0, 100.0, " %");
+        app.doc.project.grain = app.doc.project.grain.clamp(0.0, 1.0);
+        let (w, h) = (app.doc.project.width, app.doc.project.height);
+        ui.label(weak(format!("{w} × {h}, {:.1} s, {n} scènes", app.doc.project.duration())));
+    });
+}
+
+fn photo_tile(app: &mut App, ui: &mut Ui, id: u64, asset: u64) {
+    let (r, resp) = ui.allocate_exact_size(vec2(62.0, 62.0), Sense::click());
+    ui.painter().rect_filled(r, 7, if resp.hovered() { HOVER } else { CARD });
+    let Some(a) = app.doc.project.assets.get(&asset).cloned() else { return };
+    let (w, h) = (a.image.width() as f32, a.image.height() as f32);
+    let k = 52.0 / w.max(h);
+    // La vignette passe par le moteur de rendu, comme tout le reste.
+    let key = format!("photo:{:p}", std::sync::Arc::as_ptr(&a));
+    let t = app.thumbs.get(&app.engine, &key, || {
+        let mut p = motion_core::Project::empty("photo", w as u32, h as u32);
+        let mut s = motion_core::Scene::new(1, "photo", 1.0, Fill::none());
+        let kind = Kind::Image(motion_core::ImageProps {
+            asset: 1,
+            size: v2(w, h).into(),
+            radius: 0.0,
+            look: Default::default(),
+        });
+        let mut l = Layer::new(2, "photo", kind, 0.0, 1.0);
+        l.pos = v2(w / 2.0, h / 2.0).into();
+        s.layers.push(l);
+        p.scenes.push(s);
+        p.assets.insert(1, a.clone());
+        (std::sync::Arc::new(p), 0.0, (w * k * 2.0) as u32)
+    });
+    if let Some(t) = t {
+        let q = Rect::from_center_size(r.center(), vec2(w * k, h * k));
+        ui.painter().image(t.id(), q, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    if resp.hovered() {
+        ui.painter().rect_stroke(r, 7, Stroke::new(1.5, LIME), StrokeKind::Inside);
+    }
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Remplacer la photo"));
+    if resp.on_hover_text("Remplacer cette photo").clicked() {
+        app.ask_image(Some(id));
+    }
+}
