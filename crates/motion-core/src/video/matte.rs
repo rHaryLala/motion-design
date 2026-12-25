@@ -11,7 +11,7 @@ use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use rten::ThreadPool;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -355,37 +355,68 @@ impl Matte {
     }
 }
 
-/// Retire les petites taches sans lien avec le sujet : un reflet, un objet pris pour quelqu'un.
+/// Retire ce qui n'est pas le sujet : un reflet, un objet pris pour quelqu'un, même relié par un filet.
 fn drop_islands(m: &mut Mask) {
     const SEEN: u8 = 40;
-    let (w, n) = (m.w, m.data.len());
-    let mut group = vec![0u32; n];
-    let mut sizes = vec![0usize];
-    let mut todo = Vec::new();
-    for i in 0..n {
-        if m.data[i] < SEEN || group[i] != 0 {
+    const SURE: u8 = 230;
+    let (w, h) = (m.w, m.h);
+    let around = |i: usize| {
+        let x = i % w;
+        [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (i >= w, i.wrapping_sub(w)), (i + w < w * h, i + w)]
+            .into_iter()
+            .filter_map(|(ok, j)| ok.then_some(j))
+    };
+    // Les parties franches, amincies : les filets cèdent, chaque morceau garde son cœur.
+    let r = (w.min(h) / 170).max(1);
+    let solid: Vec<bool> = m.data.iter().map(|v| *v >= 128).collect();
+    let row: Vec<bool> = (0..w * h)
+        .map(|i| solid[i - (i % w).min(r)..=i + (w - 1 - i % w).min(r)].iter().all(|s| *s))
+        .collect();
+    let core: Vec<bool> =
+        (0..w * h).map(|i| ((i / w).saturating_sub(r)..=(i / w + r).min(h - 1)).all(|y| row[y * w + i % w])).collect();
+    let mut group = vec![0u32; w * h];
+    let mut count = 0;
+    let mut todo = VecDeque::new();
+    for i in 0..w * h {
+        if !core[i] || group[i] != 0 {
             continue;
         }
-        let id = sizes.len() as u32;
-        sizes.push(0);
-        group[i] = id;
-        todo.push(i);
-        while let Some(i) = todo.pop() {
-            sizes[id as usize] += 1;
-            let x = i % w;
-            let near = [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (i >= w, i.wrapping_sub(w)), (i + w < n, i + w)];
-            for (_, j) in near.into_iter().filter(|(ok, _)| *ok) {
-                if m.data[j] >= SEEN && group[j] == 0 {
-                    group[j] = id;
-                    todo.push(j);
+        count += 1;
+        group[i] = count;
+        let mut near = vec![i];
+        while let Some(i) = near.pop() {
+            todo.push_back(i);
+            for j in around(i).filter(|j| core[*j]) {
+                if group[j] == 0 {
+                    group[j] = count;
+                    near.push(j);
                 }
             }
         }
     }
-    // Une deuxième personne, même au loin, est bien plus grande que ça.
-    let least = sizes.iter().max().unwrap() / 60;
+    if count == 0 {
+        return;
+    }
+    // Les bords, les cheveux et les filets vont au morceau le plus proche.
+    while let Some(i) = todo.pop_front() {
+        for j in around(i) {
+            if m.data[j] > 0 && group[j] == 0 {
+                group[j] = group[i];
+                todo.push_back(j);
+            }
+        }
+    }
+    // Par morceau : sa surface, et la part dont le réseau est sûr.
+    let mut spots = vec![(0usize, 0usize); count as usize + 1];
+    for (v, g) in m.data.iter().zip(&group).filter(|(v, _)| **v >= SEEN) {
+        spots[*g as usize].0 += 1;
+        spots[*g as usize].1 += (*v > SURE) as usize;
+    }
+    // Une personne est sûre à plus de 85 %, même petite au loin ; un reflet, à 65 % au plus.
+    let main = spots[1..].iter().map(|s| s.0).max().unwrap_or(0);
+    let stays = |(size, sure): (usize, usize)| size * 3 > main || size * 60 > main && sure * 4 > size * 3;
     for (v, g) in m.data.iter_mut().zip(&group) {
-        if sizes[*g as usize] <= least && *g != 0 {
+        if *g == 0 || !stays(spots[*g as usize]) {
             *v = 0;
         }
     }
@@ -536,19 +567,33 @@ mod tests {
     #[test]
     fn small_islands_go_away_but_not_a_second_person() {
         let mut m = Mask { w: 100, h: 60, data: vec![0; 6000] };
-        let mut block = |x0: usize, y0: usize, w: usize, h: usize| {
-            (0..w * h).for_each(|i| m.data[(y0 + i / w) * 100 + x0 + i % w] = 200);
+        let mut block = |v: u8, x0: usize, y0: usize, w: usize, h: usize| {
+            (0..w * h).for_each(|i| m.data[(y0 + i / w) * 100 + x0 + i % w] = v);
         };
-        block(10, 10, 40, 50);
-        block(70, 30, 10, 20);
-        block(60, 2, 4, 4);
+        block(250, 10, 10, 40, 50);
+        block(250, 70, 30, 10, 20);
+        block(250, 60, 2, 4, 4);
+        // Un reflet : assez grand, mais jamais sûr.
+        block(180, 85, 5, 10, 20);
+        // Un filet le relie au sujet, et un voile l'entoure.
+        block(150, 50, 15, 35, 2);
+        block(20, 95, 5, 3, 20);
         // Un cheveu relié au sujet reste.
-        block(50, 20, 6, 1);
+        block(90, 50, 20, 6, 1);
         let before = m.data.clone();
         drop_islands(&mut m);
         let at = |x: usize, y: usize| m.data[y * 100 + x];
-        assert_eq!((at(61, 3), at(75, 40), at(55, 20), at(20, 20)), (0, 200, 200, 200));
-        assert_eq!(before.iter().zip(&m.data).filter(|(a, b)| a != b).count(), 16);
+        assert_eq!((at(61, 3), at(90, 10), at(80, 15), at(96, 10)), (0, 0, 0, 0));
+        assert_eq!((at(75, 40), at(55, 20), at(20, 20)), (250, 90, 250));
+        let same = |x0: usize, y0: usize, w: usize, h: usize| (0..w * h).all(|i| {
+            let i = (y0 + i / w) * 100 + x0 + i % w;
+            before[i] == m.data[i]
+        });
+        assert!(same(10, 10, 40, 50) && same(70, 30, 10, 20) && same(50, 20, 6, 1));
+        // Sans rien de franc, on ne touche à rien.
+        let mut faint = Mask { w: 20, h: 20, data: vec![60; 400] };
+        drop_islands(&mut faint);
+        assert_eq!(faint.data, [60; 400]);
         let mut none = Mask { w: 4, h: 4, data: vec![0; 16] };
         drop_islands(&mut none);
         assert_eq!(none.data, [0; 16]);
