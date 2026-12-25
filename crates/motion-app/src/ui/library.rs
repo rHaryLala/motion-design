@@ -7,7 +7,7 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::presets::{LoopPreset, Preset};
 use motion_core::{
-    Aspect, Color, DecorStyle, Fill, Kind, PhotoLook, Project, Scene, ShapeKind, templates,
+    Aspect, Color, DecorStyle, Fill, Kind, Pace, PhotoLook, Project, Ramp, Scene, ShapeKind, templates,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -155,7 +155,7 @@ fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
     let group_of = |e: Effect| match e {
         Effect::Print | Effect::Mono => 1,
-        Effect::Slow | Effect::Fast => 2,
+        e if e.paces() => 2,
         _ => 0,
     };
     for (i, title) in ["Pour tous les calques", "Pour les photos", "Pour les vidéos"].into_iter().enumerate() {
@@ -221,7 +221,7 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         let p = p.clone();
         app.thumbs.get(&app.engine, &format!("{key}:{w}"), || (p, still(item), w))
     };
-    let moves = !matches!(item, Drag::Effect(e) if e != Effect::Shine && e.speed().is_none())
+    let moves = !matches!(item, Drag::Effect(e) if e != Effect::Shine && !e.paces())
         && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Title | Element::Text));
     if resp.hovered() && moves {
         let n = (p.duration() * FPS) as usize;
@@ -261,11 +261,31 @@ fn still(item: Drag) -> f64 {
 }
 
 /// Une balle et sa traînée, serrée au ralenti, étirée en accéléré.
-fn pace(p: Project, speed: f64) -> Project {
+fn pace(p: Project, e: Effect) -> Project {
     let mut d = Doc::new(p, None);
     let (w, y) = (TILE.0 * 3.0, TILE.1 * 1.5);
-    let gap = if speed < 1.0 { 26.0 } else { 74.0 };
-    let turns = if speed < 1.0 { 1 } else { 3 };
+    let (left, right) = (-60.0, w + 60.0);
+    // À chaque instant, la place de la balle et l'écart entre deux traces.
+    let mut path: Vec<(f64, f32, f32)> = Vec::new();
+    match e {
+        Effect::Ramp(kind) => {
+            let ramp = Ramp { force: 0.6, ..Ramp::new(kind, 0.0, 3.0, None) };
+            let c = Pace { speed: 1.0, ramp: Some(ramp) }.course();
+            let (a, b) = (c.screen(0.0), c.screen(3.0));
+            for k in 0..=48 {
+                let u = c.file(a + (b - a) * k as f64 / 48.0);
+                let gap = 30.0 * c.speed(u) as f32 + 6.0;
+                path.push((DEMO * k as f64 / 48.0, left + (right - left) * (u / 3.0) as f32, gap));
+            }
+        }
+        Effect::Slow => path.extend([(0.0, w * 0.42, 26.0), (DEMO, w * 0.74, 26.0)]),
+        _ => {
+            let turn = DEMO / 3.0;
+            for t in [0.0, turn, 2.0 * turn] {
+                path.extend([(t, left, 74.0), (t + turn - 0.001, w + 360.0, 74.0)]);
+            }
+        }
+    }
     for i in (0..5).rev() {
         d.insert(Element::Shape(ShapeKind::Ellipse), None, 0.0);
         let l = d.layer_mut().unwrap();
@@ -275,14 +295,9 @@ fn pace(p: Project, speed: f64) -> Project {
         l.fill = Fill::solid(if i == 0 { Color::hex(0xD8F20A) } else { Color::hex(0xF4F4F6) });
         l.opacity = (if i == 0 { 1.0 } else { 0.42 - 0.08 * i as f32 }).into();
         (l.enter, l.exit) = (None, None);
-        let dx = i as f32 * gap;
-        let (from, to) = if turns == 1 { (w * 0.42, w * 0.74) } else { (-60.0, w + 360.0) };
-        let turn = DEMO / turns as f64;
-        for k in 0..turns {
-            for (t, x) in [(k as f64 * turn, from), ((k + 1) as f64 * turn - 0.001, to)] {
-                let v = motion_core::vec2(x - dx, y);
-                l.pos.keys.push(motion_core::Key { t, v, ease: motion_core::Ease::Linear });
-            }
+        for (t, x, gap) in &path {
+            let v = motion_core::vec2(x - i as f32 * gap, y);
+            l.pos.keys.push(motion_core::Key { t: *t, v, ease: motion_core::Ease::Linear });
         }
     }
     d.project
@@ -296,9 +311,9 @@ fn demo(item: Drag) -> Project {
     p.scenes.push(Scene::new(1, "demo", DEMO, back));
     p.next_id = 2;
     if let Drag::Effect(e) = item
-        && let Some(speed) = e.speed()
+        && e.paces()
     {
-        return pace(p, speed);
+        return pace(p, e);
     }
     let mut d = Doc::new(p, None);
     let photo = matches!(item, Drag::Effect(Effect::Print | Effect::Mono | Effect::Cutout));
@@ -341,7 +356,7 @@ fn demo(item: Drag) -> Project {
         }
     }
     if !fixed {
-        d.apply(id, item);
+        d.apply(id, item, 0.0);
     }
     let l = d.layer_mut().unwrap();
     if let Some(m) = &mut l.enter {

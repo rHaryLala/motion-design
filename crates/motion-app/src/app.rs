@@ -1,6 +1,6 @@
 //! État de l'application et enchaînement des écrans.
 
-use crate::doc::{Doc, Drag, Media};
+use crate::doc::{Doc, Drag, Effect, Media};
 use crate::engine::{Engine, preview_fps};
 use crate::sound::Player;
 use crate::theme::*;
@@ -248,7 +248,7 @@ impl App {
                 Kind::Image(i) if i.asset == *id => i.video,
                 _ => None,
             });
-            v.tune(&takes.map(|t| t.speed).collect::<Vec<_>>());
+            v.tune(&takes.map(|t| t.pace()).collect::<Vec<_>>());
         }
     }
 
@@ -560,10 +560,28 @@ impl App {
                 self.preview(end - d - 0.3, end);
             }
             Drag::Loop(_) => self.preview(rest, rest + 2.0),
-            Drag::Effect(crate::doc::Effect::Shine) => self.preview(rest, rest + 2.0),
+            Drag::Effect(Effect::Shine) => self.preview(rest, rest + 2.0),
+            Drag::Effect(Effect::Ramp(_)) => {
+                let Some((t, total)) = l.take().copied().zip(self.doc.video().map(|v| v.duration)) else { return };
+                let Some(r) = t.ramp else { return };
+                let (at, scene) = (start + t.when(r.at, total), self.doc.scene().duration);
+                self.show_film(r.at);
+                let (a, b) = (at - t.between(r.at - r.size, r.at) - 0.3, at + t.between(r.at, r.at + r.size) + 0.3);
+                if at < scene {
+                    self.preview(a.max(start), b.min(end));
+                }
+            }
             Drag::Effect(e) if e.speed().is_some() => self.preview(rest, rest + 2.5),
             _ => {}
         }
+    }
+
+    /// Affiche l'instant `u` de la vidéo choisie, ou l'image la plus proche que la scène montre.
+    pub fn show_film(&mut self, u: f64) {
+        let Some((l, v)) = self.doc.layer().zip(self.doc.video()) else { return };
+        let Some(t) = l.take() else { return };
+        let x = l.start + t.when(u, v.duration).clamp(0.0, (l.len() - self.frame_len()).max(0.0));
+        self.seek_in_scene(x);
     }
 
     fn advance(&mut self) {
@@ -589,7 +607,7 @@ impl App {
     /// Applique à un calque ce qui vient d'être déposé dessus (ou cliqué).
     pub fn drop_on(&mut self, id: u64, item: Drag) {
         self.doc.sel = Some(id);
-        match self.doc.apply(id, item) {
+        match self.doc.apply(id, item, self.scene_time()) {
             None => self.preview_drag(item),
             Some(why) => self.fail(why),
         }

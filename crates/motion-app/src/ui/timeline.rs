@@ -573,11 +573,17 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     let film = l.take().copied().zip(app.doc.scene().layer(id).and_then(|l| app.doc.video_of(l)).cloned());
     if let Some((k, v)) = &film {
         let seen = bar.shrink(2.0);
-        let (lead, total) = (k.from + k.skip, v.duration);
         // L'instant 0 du fichier est à gauche de la barre quand on a coupé le début.
-        let zero = bar.left() - (lead / k.speed) as f32 * ax.px;
-        film::strip(app, &p, v, seen, zero, k.speed / ax.px as f64, |t| k.source((t - lead) / k.speed, total));
+        let total = v.duration;
+        let (mean, lead) = (k.mean(total), k.between(0.0, k.from) + k.skip / k.speed);
+        let zero = bar.left() - lead as f32 * ax.px;
+        film::strip(app, &p, v, seen, zero, mean / ax.px as f64, |t| k.source(t / mean - lead, total));
         p.rect_filled(seen, 4, if l.visible { Color32::from_black_alpha(70) } else { Color32::from_black_alpha(190) });
+        if k.ramp.is_some() {
+            let c = k.pace().course();
+            let line = seen.intersect(p.clip_rect());
+            film::curve(&p, seen, line.x_range(), k, |x| c.speed(k.source(((x - bar.left()) / ax.px) as f64, total)));
+        }
         // Passé la fin du fichier, l'image est arrêtée.
         let end = ax.x(l.start + k.left(total));
         if !k.looped && end < seen.right() - 2.0 {

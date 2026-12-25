@@ -9,7 +9,7 @@ use motion_core::presets::{LoopPreset, Preset, Unit};
 use motion_core::text::fonts;
 use motion_core::{
     Align as TextAlign, Anim, Blend, Color, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, Kind,
-    Layer, PhotoTone, Prop, ShapeKind, TextProps, TransitionKind, vec2 as v2,
+    Layer, PhotoTone, Prop, Ramp, ShapeKind, TextProps, TransitionKind, vec2 as v2,
 };
 use std::ops::RangeInclusive;
 
@@ -27,6 +27,7 @@ enum Act {
     Find,
     FitScene,
     Speed(f64),
+    Ramp(Option<Ramp>),
     Delete,
     Duplicate,
     See(f64, f64),
@@ -283,6 +284,8 @@ fn layer(app: &mut App, ui: &mut Ui) {
             Some(film::Ask::Find) => act = Some(Act::Find),
             Some(film::Ask::FitScene) => act = Some(Act::FitScene),
             Some(film::Ask::Speed(x)) => act = Some(Act::Speed(x)),
+            Some(film::Ask::Ramp(r)) => act = Some(Act::Ramp(r)),
+            Some(film::Ask::Apply(d)) => act = Some(Act::Apply(d)),
         }
         match &mut l.kind {
             Kind::Text(t) => {
@@ -408,6 +411,12 @@ fn layer(app: &mut App, ui: &mut Ui) {
         }
         Some(Act::FitScene) => app.doc.fit_scene(),
         Some(Act::Speed(x)) => app.doc.set_speed(before.id, x),
+        Some(Act::Ramp(r)) => {
+            app.doc.set_ramp(before.id, r);
+            if let Some(r) = r {
+                app.show_film(r.at);
+            }
+        }
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
     }
@@ -697,7 +706,7 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::Gradient => matches!(l.fill.mode, FillMode::Linear | FillMode::Radial),
         Effect::Print | Effect::Mono => false,
         // La vitesse a sa place dans la section « Vidéo ».
-        Effect::Slow | Effect::Fast => true,
+        Effect::Slow | Effect::Fast | Effect::Ramp(_) => true,
     };
     let b = Button::new("Ajouter un effet").min_size(vec2(ui.available_width(), 28.0));
     let r = ui.add(b);

@@ -503,8 +503,17 @@ fn a_changing_speed_survives_trimming_splitting_and_looping() {
     // Choisir un autre passage emmène le mouvement.
     let mut t = Take { from: 0.5, ramp: Some(Ramp::new(RampKind::Action, 0.5, 1.5, None)), ..raw };
     let before = (t.between(0.5, 1.5), t.source(0.4, 9.0) - 0.5);
-    t.move_to(3.0);
+    t.move_to(3.0, 9.0);
     assert!((t.between(3.0, 4.0) - before.0).abs() < 1e-9 && (t.source(0.4, 9.0) - 3.0 - before.1).abs() < 1e-9);
+    assert!((t.when(3.7, 9.0) - t.between(3.0, 3.7)).abs() < 1e-9);
+    // Dans une boucle, il reste entre le début du passage et la fin de la vidéo.
+    let mut t = Take { from: 0.0, looped: true, ramp: Some(Ramp::new(RampKind::SlowEnd, 0.0, 9.0, None)), ..raw };
+    for from in [6.0, 8.5, 1.0] {
+        t.move_to(from, 9.0);
+        let at = t.ramp.unwrap().at;
+        assert!((from + 0.8 * (9.0 - from)..9.0).contains(&at), "{from} : {at}");
+        assert!((t.source(t.when(at, 9.0), 9.0) - at).abs() < 1e-6);
+    }
 }
 
 #[test]

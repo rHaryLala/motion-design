@@ -453,12 +453,28 @@ impl Take {
         (if self.looped { self.from } else { self.source(0.0, total) }, end)
     }
 
-    /// Montre un autre passage. Le mouvement le suit.
-    pub fn move_to(&mut self, from: f64) {
+    /// Montre un autre passage. Le mouvement le suit ; dans une boucle, qui va toujours jusqu'à la fin de la
+    /// vidéo, il garde sa place relative.
+    pub fn move_to(&mut self, from: f64, total: f64) {
         if let Some(r) = &mut self.ramp {
-            r.at += from - self.from;
+            let span = total - self.from;
+            r.at = match self.looped && span > 0.05 {
+                true => total - (total - r.at) * (total - from) / span,
+                false => r.at + from - self.from,
+            };
         }
         (self.from, self.skip) = (from, 0.0);
+    }
+
+    /// Temps écoulé depuis le début du calque quand l'instant `u` du fichier passe à l'écran.
+    pub fn when(&self, u: f64, total: f64) -> f64 {
+        let x = self.between(self.source(0.0, total), u);
+        if self.looped && total - self.from > 0.05 { x.rem_euclid(self.between(self.from, total)) } else { x }
+    }
+
+    /// Vitesse moyenne sur toute la vidéo.
+    pub fn mean(&self, total: f64) -> f64 {
+        if self.ramp.is_none() || total <= 0.0 { self.speed } else { total / self.between(0.0, total) }
     }
 
     /// Change la fin de vidéo sans changer l'image du début.

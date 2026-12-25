@@ -23,10 +23,11 @@ pub enum Effect {
     Mono,
     Slow,
     Fast,
+    Ramp(RampKind),
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 13] = [
+    pub const ALL: [(Effect, &'static str); 17] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -40,6 +41,10 @@ impl Effect {
         (Effect::Mono, "Noir et blanc"),
         (Effect::Slow, "Ralenti"),
         (Effect::Fast, "Accéléré"),
+        (Effect::Ramp(RampKind::Action), "Ralenti sur l'action"),
+        (Effect::Ramp(RampKind::SlowStart), "Départ lent"),
+        (Effect::Ramp(RampKind::SlowEnd), "Arrivée lente"),
+        (Effect::Ramp(RampKind::Pulses), "À-coups"),
     ];
 
     /// Vitesse donnée à une vidéo.
@@ -51,6 +56,11 @@ impl Effect {
         }
     }
 
+    /// Vrai si l'effet change l'allure d'une vidéo.
+    pub fn paces(self) -> bool {
+        matches!(self, Effect::Slow | Effect::Fast | Effect::Ramp(_))
+    }
+
     /// Certains effets ne concernent que les photos ou les vidéos, d'autres tout sauf les photos.
     pub fn suits(self, k: &Kind) -> bool {
         let photo = matches!(k, Kind::Image(_));
@@ -58,7 +68,7 @@ impl Effect {
             Effect::Print | Effect::Mono => photo,
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)),
-            Effect::Slow | Effect::Fast => matches!(k, Kind::Image(i) if i.video.is_some()),
+            Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
             _ => true,
         }
     }
@@ -285,7 +295,8 @@ impl Doc {
     // ------------------------------------------------------------ dépôts
 
     /// Applique une animation ou un effet à un calque. `None` si cela a marché, sinon l'explication.
-    pub fn apply(&mut self, id: u64, item: Drag) -> Option<&'static str> {
+    /// `now` : instant affiché, dans la scène.
+    pub fn apply(&mut self, id: u64, item: Drag, now: f64) -> Option<&'static str> {
         let accent = self.accent();
         let Some(l) = self.scene_mut().layer_mut(id) else { return Some("Ce calque n'existe plus") };
         if l.locked {
@@ -326,10 +337,11 @@ impl Doc {
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
                     Effect::Print | Effect::Mono => "Cet effet s'applique à une photo",
-                    Effect::Slow | Effect::Fast => "Cet effet s'applique à une vidéo",
+                    e if e.paces() => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
                 });
             }
+            Drag::Effect(Effect::Ramp(kind)) => self.add_ramp(id, kind, now),
             Drag::Effect(e) => match e.speed() {
                 Some(x) => self.set_speed(id, x),
                 None => effect(l, e, accent),
@@ -460,6 +472,7 @@ impl Doc {
             && let Some(Kind::Image(_)) = self.scene().layer(id).map(|l| &l.kind)
         {
             let (new, old) = (m.name(), self.media_of(self.scene().layer(id).unwrap()).map(|m| m.name()));
+            let total = if let Media::Video(v) = &m { v.duration } else { 0.0 };
             let (asset, video) = match m {
                 Media::Image(a) => {
                     let id = self.project.new_id();
@@ -473,10 +486,16 @@ impl Doc {
             if old.is_some_and(|n| n == l.name) {
                 l.name = new;
             }
+            let len = l.len();
             let Kind::Image(p) = &mut l.kind else { unreachable!() };
             p.asset = asset;
-            // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son.
-            p.video = video.then(|| Take { from: 0.0, skip: 0.0, ..p.video.unwrap_or_default() });
+            // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son et de vitesse.
+            p.video = video.then(|| {
+                let old = p.video.unwrap_or_default();
+                let to = if old.looped { total } else { total.min(len * old.speed) };
+                let ramp = old.ramp.map(|r| Ramp { force: r.force, ..Ramp::new(r.kind, 0.0, to, None) });
+                Take { from: 0.0, skip: 0.0, ramp, ..old }
+            });
             // Même encombrement que l'ancienne photo, aux proportions de la nouvelle.
             p.size.map(|s| {
                 let k = (s.x / iw).min(s.y / ih).max(s.x.max(s.y) / iw.max(ih) * 0.8);
@@ -556,6 +575,25 @@ impl Doc {
         if let Some(total) = total {
             self.scene_mut().set_speed(id, speed, total);
         }
+    }
+
+    /// Fait varier la vitesse d'une vidéo, ou la rend constante.
+    pub fn set_ramp(&mut self, id: u64, ramp: Option<Ramp>) {
+        let total = self.scene().layer(id).and_then(|l| self.video_of(l)).map(|v| v.duration);
+        if let Some(total) = total {
+            self.scene_mut().set_ramp(id, ramp, total);
+        }
+    }
+
+    /// Pose un mouvement sur le passage montré. L'image affichée à l'instant `now` devient l'action.
+    fn add_ramp(&mut self, id: u64, kind: RampKind, now: f64) {
+        let Some(l) = self.scene().layer(id) else { return };
+        let Some((t, total)) = l.take().zip(self.video_of(l).map(|v| v.duration)) else { return };
+        let (from, to) = t.passage(l.len(), total);
+        let seen = l.active_at(now).then(|| t.source(now - l.start, total));
+        let mut r = Ramp::new(kind, from, to, seen);
+        r.force = t.ramp.map_or(r.force, |old| old.force);
+        self.set_ramp(id, Some(r));
     }
 
     /// Dernier morceau de la vidéo choisie, et l'instant où la scène peut finir avec lui.
@@ -842,7 +880,7 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
     let dark = Color::BLACK;
     match e {
         // Toute la scène peut être concernée : voir `set_speed`.
-        Effect::Slow | Effect::Fast => {}
+        Effect::Slow | Effect::Fast | Effect::Ramp(_) => {}
         Effect::Shadow => {
             l.shadow = Some(Shadow { color: dark.alpha(130), offset: vec2(12.0, 18.0), blur: 26.0 });
         }
@@ -904,7 +942,7 @@ mod tests {
         let mut d = doc();
         let id = d.insert(Element::Title, None, 0.0);
         d.commit();
-        assert_eq!(d.apply(id, Drag::Enter(Preset::Blur)), None);
+        assert_eq!(d.apply(id, Drag::Enter(Preset::Blur), 0.0), None);
         d.commit();
         let m = d.layer().unwrap().enter.unwrap();
         assert_eq!((m.preset, m.unit), (Preset::Blur, Unit::Word));
@@ -918,10 +956,10 @@ mod tests {
     fn trying_another_entrance_keeps_the_chosen_timing() {
         let mut d = doc();
         let id = d.insert(Element::Title, None, 0.0);
-        d.apply(id, Drag::Enter(Preset::Blur));
+        d.apply(id, Drag::Enter(Preset::Blur), 0.0);
         let m = d.layer_mut().unwrap().enter.as_mut().unwrap();
         (m.dur, m.delay) = (1.7, 0.4);
-        d.apply(id, Drag::Enter(Preset::Pop));
+        d.apply(id, Drag::Enter(Preset::Pop), 0.0);
         let m = d.layer().unwrap().enter.unwrap();
         assert_eq!((m.preset, m.dur, m.delay), (Preset::Pop, 1.7, 0.4));
     }
@@ -930,11 +968,11 @@ mod tests {
     fn effects_refuse_layers_they_cannot_change() {
         let mut d = doc();
         let t = d.insert(Element::Title, None, 0.0);
-        assert!(d.apply(t, Drag::Effect(Effect::Print)).is_some());
+        assert!(d.apply(t, Drag::Effect(Effect::Print), 0.0).is_some());
         let p = d.insert(Element::Object(0), None, 0.0);
-        assert!(d.apply(p, Drag::Effect(Effect::Print)).is_none());
+        assert!(d.apply(p, Drag::Effect(Effect::Print), 0.0).is_none());
         d.layer_mut().unwrap().locked = true;
-        assert!(d.apply(p, Drag::Effect(Effect::Shadow)).is_some());
+        assert!(d.apply(p, Drag::Effect(Effect::Shadow), 0.0).is_some());
         assert!(d.layer().unwrap().shadow.is_none());
     }
 
@@ -944,7 +982,7 @@ mod tests {
             let mut d = doc();
             let id = d.insert(Element::Title, None, 0.0);
             let id = match e {
-                _ if e.speed().is_some() => d.import(Media::Video(video("ecran.mkv")), None, None, 0.0),
+                _ if e.paces() => d.import(Media::Video(video("ecran.mkv")), None, None, 0.0),
                 _ if e.suits(&d.layer().unwrap().kind) => id,
                 _ => d.insert(Element::Object(0), None, 0.0),
             };
@@ -952,7 +990,7 @@ mod tests {
                 i.look = PhotoLook::default();
             }
             d.commit();
-            assert_eq!(d.apply(id, Drag::Effect(e)), None, "{name}");
+            assert_eq!(d.apply(id, Drag::Effect(e), 0.0), None, "{name}");
             assert!(d.commit(), "{name} ne change rien");
         }
     }
@@ -1014,7 +1052,7 @@ mod tests {
     fn a_dark_text_glows_in_a_visible_colour() {
         let mut d = Doc::new((templates::ALL[1].build)(Aspect::Tall), None);
         let id = d.scene().layers.iter().find(|l| l.name == "raconter ton idée").unwrap().id;
-        assert_eq!(d.apply(id, Drag::Effect(Effect::Glow)), None);
+        assert_eq!(d.apply(id, Drag::Effect(Effect::Glow), 0.0), None);
         d.sel = Some(id);
         assert!(luma(d.layer().unwrap().glow.as_ref().unwrap().color) > 60.0);
     }
@@ -1023,7 +1061,7 @@ mod tests {
     fn replacing_a_photo_keeps_place_and_animation() {
         let mut d = doc();
         let id = d.insert(Element::Object(0), Some(vec2(400.0, 700.0)), 0.0);
-        d.apply(id, Drag::Enter(Preset::Pop));
+        d.apply(id, Drag::Enter(Preset::Pop), 0.0);
         let before = d.layer().unwrap().clone();
         assert_eq!(d.import(Media::Image(templates::object(2)), Some(id), None, 0.0), id);
         let l = d.layer().unwrap();
@@ -1083,7 +1121,7 @@ mod tests {
     fn a_photo_becomes_a_video_and_back() {
         let mut d = doc();
         let id = d.insert(Element::Object(0), Some(vec2(400.0, 700.0)), 0.0);
-        d.apply(id, Drag::Enter(Preset::Pop));
+        d.apply(id, Drag::Enter(Preset::Pop), 0.0);
         let before = d.layer().unwrap().clone();
         assert_eq!(d.import(Media::Video(video("images-b.mp4")), Some(id), None, 0.0), id);
         let l = d.layer().unwrap();
@@ -1119,13 +1157,13 @@ mod tests {
     fn slowing_a_video_down_then_fitting_the_scene() {
         let mut d = doc();
         let photo = d.insert(Element::Object(0), None, 0.0);
-        assert_eq!(d.apply(photo, Drag::Effect(Effect::Slow)), Some("Cet effet s'applique à une vidéo"));
+        assert_eq!(d.apply(photo, Drag::Effect(Effect::Slow), 0.0), Some("Cet effet s'applique à une vidéo"));
         let v = video("ecran.mkv");
         let id = d.import(Media::Video(v.clone()), None, None, 0.0);
         d.scene_mut().layer_mut(id).unwrap().end = 1.75;
         let scene = d.scene().duration;
         d.commit();
-        assert_eq!(d.apply(id, Drag::Effect(Effect::Slow)), None);
+        assert_eq!(d.apply(id, Drag::Effect(Effect::Slow), 0.0), None);
         assert_eq!((d.layer().unwrap().end, d.scene().duration), (3.5, scene));
         d.commit();
         // Couper, ralentir encore le premier morceau : la suite reste collée, la scène peut suivre.
@@ -1138,6 +1176,49 @@ mod tests {
         d.undo();
         d.undo();
         assert_eq!((bar(&d, id), d.scene().layer(id).unwrap().take().unwrap().speed), ((0.0, 1.75), 1.0));
+    }
+
+    #[test]
+    fn a_movement_lands_on_the_picture_on_screen_and_follows_the_video() {
+        let action = Drag::Effect(Effect::Ramp(RampKind::Action));
+        let mut d = doc();
+        let title = d.insert(Element::Title, None, 0.0);
+        assert_eq!(d.apply(title, action, 0.0), Some("Cet effet s'applique à une vidéo"));
+        let v = video("images-b.mp4");
+        let id = d.import(Media::Video(v.clone()), None, None, 0.0);
+        let l = d.scene_mut().layer_mut(id).unwrap();
+        (l.start, l.end, l.take_mut().unwrap().from) = (0.5, 2.0, 0.25);
+        d.commit();
+        let take = |d: &Doc| *d.layer().unwrap().take().unwrap();
+        let ramp = |d: &Doc| take(d).ramp.unwrap();
+        // 1,3 s dans la scène : 1,05 s du fichier. Hors de la barre : le milieu du passage.
+        assert_eq!(d.apply(id, action, 1.3), None);
+        assert!((ramp(&d).at - 1.05).abs() < 1e-9);
+        let (len, long) = (d.layer().unwrap().len(), v.duration);
+        let (a, b) = take(&d).passage(len, long);
+        assert!((a - 0.25).abs() < 1e-9 && (b - 1.75).abs() < 1e-9 && len > 1.6, "{a} {b} {len}");
+        // Tirer le repère et doser la force : une seule étape à annuler, le même passage.
+        for (at, force) in [(0.4, 0.5), (1.6, 0.5), (1.6, 0.9)] {
+            d.set_ramp(id, Some(Ramp { at, force, ..ramp(&d) }));
+        }
+        let (a, b) = take(&d).passage(d.layer().unwrap().len(), long);
+        assert!((a - 0.25).abs() < 1e-9 && (b - 1.75).abs() < 1e-9);
+        // Un autre mouvement garde la force, et l'image hors de la barre ne compte pas.
+        assert_eq!(d.apply(id, action, 0.1), None);
+        assert!((ramp(&d).at - 1.0).abs() < 1e-9 && ramp(&d).force == 0.9);
+        d.fit_scene();
+        let l = d.layer().unwrap().clone();
+        assert!((d.scene().duration - l.end).abs() < 1e-6);
+        // La vidéo ralentie autrement garde son mouvement, et la barre suit.
+        d.set_speed(id, 2.0);
+        assert!((d.layer().unwrap().len() * 2.0 - l.len()).abs() < 1e-6);
+        // Remplacée par une vidéo plus courte : le mouvement tombe dedans.
+        let short = video("rapide.mp4");
+        d.import(Media::Video(short.clone()), Some(id), None, 0.0);
+        let r = ramp(&d);
+        assert!(r.force == 0.9 && r.at > 0.1 && r.at < short.duration - 0.1, "{r:?}");
+        d.undo();
+        assert!(take(&d).ramp.is_none() && d.layer().unwrap().end == 2.0);
     }
 
     #[test]

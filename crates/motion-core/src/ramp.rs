@@ -66,6 +66,13 @@ impl Ramp {
         (mix(0.7, 0.1), mix(1.3, 3.0))
     }
 
+    /// Le ralenti à montrer dans le passage `from..to` : les à-coups en ont plusieurs.
+    pub fn shown_at(&self, from: f64, to: f64) -> f64 {
+        let first = self.at + ((from - self.at) / self.size).ceil() * self.size;
+        let near = self.kind != RampKind::Pulses || (from..=to).contains(&self.at) || first > to;
+        if near { self.at } else { first }
+    }
+
     pub(crate) fn sanitize(&mut self) {
         let ok = |v: f64, or: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
         self.at = ok(self.at, 0.0, -36_000.0, 36_000.0);
@@ -106,7 +113,7 @@ impl Pace {
             RampKind::SlowStart => Course::through(&[(at - 0.35 * size, lo), (at + 0.35 * size, hi)], None),
             RampKind::SlowEnd => Course::through(&[(at - 0.35 * size, hi), (at + 0.35 * size, lo)], None),
             RampKind::Pulses => {
-                let k = [(-0.5, hi), (-0.3, hi), (-0.1, lo), (0.1, lo), (0.3, hi), (0.5, hi)];
+                let k = [(-0.5, hi), (-0.22, hi), (-0.04, lo), (0.04, lo), (0.22, hi), (0.5, hi)];
                 Course::through(&k.map(|(x, v)| (at + x * size, v)), Some(size))
             }
         }
@@ -254,11 +261,14 @@ mod tests {
         let slow = (0..600).map(|i| c.speed(2.0 + i as f64 * 0.01) < 0.5).collect::<Vec<_>>();
         assert_eq!(slow.windows(2).filter(|w| !w[0] && w[1]).count(), 5);
         assert!(c.speed(r.at) < 0.3);
+        // Dans un autre morceau, le repère se pose sur un ralenti de ce morceau.
+        let at = r.shown_at(5.0, 7.0);
+        assert!((5.0..=7.0).contains(&at) && c.speed(at) < 0.3 && r.shown_at(2.0, 8.0) == r.at);
         // L'image affichée devient l'action, sauf tout au bord.
         assert_eq!(Ramp::new(RampKind::Action, 2.0, 8.0, Some(3.5)).at, 3.5);
         assert_eq!(Ramp::new(RampKind::Action, 2.0, 8.0, Some(2.1)).at, 5.0);
         // Un ralenti qui se regarde : entre une et quatre secondes de plus, pas une minute.
-        for (kind, _) in RampKind::ALL.into_iter().take(3) {
+        for (kind, _) in RampKind::ALL {
             let (_, _, c) = of(kind);
             let long = c.screen(8.0) - c.screen(2.0);
             assert!((3.5..8.0).contains(&long), "{kind:?} : {long}");

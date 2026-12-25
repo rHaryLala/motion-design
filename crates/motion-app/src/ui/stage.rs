@@ -114,8 +114,21 @@ pub fn photo_at(app: &App, at: Pos2) -> Option<u64> {
 
 /// Calque visé par la souris : le plus proche de nous, les fonds en dernier recours.
 fn hit(p: &Project, s: &Scene, lt: f64, at: P, margin: f32) -> Option<u64> {
+    hit_among(p, s, lt, at, margin, |_| true)
+}
+
+/// Calque visé par un dépôt : un effet réservé aux vidéos trouve celle qui est sous le titre.
+fn aimed(p: &Project, s: &Scene, lt: f64, at: P, margin: f32, item: Drag) -> Option<u64> {
+    let suited = match item {
+        Drag::Effect(e) => hit_among(p, s, lt, at, margin, |l| e.suits(&l.kind)),
+        _ => None,
+    };
+    suited.or_else(|| hit(p, s, lt, at, margin))
+}
+
+fn hit_among(p: &Project, s: &Scene, lt: f64, at: P, margin: f32, ok: impl Fn(&Layer) -> bool) -> Option<u64> {
     let mut back = None;
-    for l in s.layers.iter().rev().filter(|l| l.active_at(lt) && !l.locked) {
+    for l in s.layers.iter().rev().filter(|l| l.active_at(lt) && !l.locked && ok(l)) {
         if l.opacity.at(lt - l.start) < 0.02 {
             continue;
         }
@@ -209,7 +222,7 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
     };
     let lt = app.scene_time();
     let at_p = cam.from_screen(at);
-    let target = hit(&app.doc.project, app.doc.scene(), lt, at_p, 6.0 / cam.k);
+    let target = aimed(&app.doc.project, app.doc.scene(), lt, at_p, 6.0 / cam.k, item);
     if item.targets_layer() {
         match target.and_then(|id| app.doc.scene().layer(id)) {
             Some(l) => aim(app, cam, p, l, &l.name),
@@ -624,8 +637,8 @@ fn transport(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::{Doc, Element};
-    use motion_core::{Aspect, DecorStyle, Project, ShapeKind};
+    use crate::doc::{Doc, Effect, Element, Media};
+    use motion_core::{Aspect, DecorStyle, Project, RampKind, ShapeKind};
 
     #[test]
     fn screen_and_project_positions_are_inverse_of_each_other() {
@@ -648,6 +661,24 @@ mod tests {
         assert_eq!(at(600.0, 960.0), Some(b));
         assert_eq!(at(320.0, 960.0), Some(a));
         assert_eq!(at(50.0, 50.0), Some(bg));
+    }
+
+    #[test]
+    fn an_effect_finds_the_layer_it_suits_under_the_others() {
+        let mut d = Doc::new(Project::blank(Aspect::Tall), None);
+        d.scene_mut().layers.clear();
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../motion-core/tests/videos/images-b.mp4");
+        let v = std::sync::Arc::new(motion_core::Video::open(std::path::Path::new(file)).unwrap());
+        let film = d.import(Media::Video(v), None, None, 0.0);
+        let title = d.insert(Element::Title, Some(v2(540.0, 960.0)), 0.0);
+        let at = |d: &Doc, e| aimed(&d.project, d.scene(), 0.5, (540.0, 960.0), 0.0, Drag::Effect(e));
+        for e in [Effect::Ramp(RampKind::Action), Effect::Slow, Effect::Mono] {
+            assert_eq!(at(&d, e), Some(film));
+        }
+        assert_eq!(at(&d, Effect::Shadow), Some(title));
+        // Sans vidéo à cet endroit, le titre répond, et le refus dit pourquoi.
+        d.scene_mut().layers.retain(|l| l.id == title);
+        assert_eq!(at(&d, Effect::Slow), Some(title));
     }
 
     #[test]
