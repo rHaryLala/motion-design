@@ -9,8 +9,18 @@ prend en main sans formation. Les vidéos visées par l'utilisateur :
 - intro de journal du matin (« Morning News Intro ») ;
 - intro de flash info (« Intro Breaking News »).
 
-Les fichiers de référence sont sur le PC de l'utilisateur et n'ont pas pu être consultés :
-le style est déduit des titres et des codes habituels de ces genres.
+Ces trois fichiers sont sur le PC de l'utilisateur et n'ont pas pu être consultés : leur style
+est déduit des titres et des codes habituels de ces genres.
+
+**Référence principale, vue image par image** : un Reel vertical envoyé par l'utilisateur.
+
+- Une suite d'affiches de 1,5 à 2,5 s : papier crème, noir, vermillon, disque central,
+  photo détourée en noir et blanc tramé, petits signes graphiques, mot géant coupé en bas.
+- Typographie serrée : une ligne fine puis une ligne grasse, révélées mot par mot du flou au net.
+- Transition : tout le contenu file vers le haut ou la gauche en accélérant, avec un flou de
+  mouvement, pendant que le fond change de couleur en deux ou trois images.
+- L'éditeur visible à l'écran : sombre, accent jaune-vert, clips colorés par type, courbe
+  d'accélération, pastilles des couleurs du projet.
 
 ## Objectifs
 
@@ -23,7 +33,8 @@ le style est déduit des titres et des codes habituels de ces genres.
 
 ## Hors périmètre de la v1
 
-Son et musique, import de vidéo, vraie scène 3D avec caméra, plugins After Effects.
+Son et musique, import de vidéo, vraie scène 3D avec caméra, plugins After Effects, détourage
+automatique des photos (les images PNG transparentes sont acceptées), création par IA.
 
 ## Ce qui serait un échec
 
@@ -44,6 +55,10 @@ et Rust, sans se prononcer sur la technique.
 
 ## Fonctionnement
 
+- **Scènes :** la vidéo est une suite de scènes, comme des diapositives. On les ajoute depuis une
+  bibliothèque, on les duplique, on les réordonne. Chaque scène a son fond, sa durée, ses calques
+  et sa transition vers la suivante (coupe, fondu, balayage, volet, zoom).
+- **Photos :** noir et blanc, deux tons, trame d'imprimerie, contour de papier découpé.
 - **Accueil :** galerie de templates avec aperçu, choix du format (16:9, 9:16, 1:1).
 - **Écran principal :** calques à gauche, aperçu au centre, réglages à droite, timeline en bas.
 - **Panneau rapide :** sans sélection, il liste tous les textes et toutes les couleurs du projet.

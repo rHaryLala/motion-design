@@ -1,0 +1,286 @@
+//! Valeurs animées : une valeur fixe, ou une suite d'images clés.
+
+use serde::{Deserialize, Serialize};
+
+/// Deux images clés plus proches que cela sont considérées comme la même.
+pub const KEY_EPS: f64 = 1e-3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Ease {
+    Linear,
+    #[default]
+    Smooth,
+    In,
+    Out,
+    Snappy,
+    OutExpo,
+    Back,
+    Bounce,
+    Elastic,
+    Hold,
+}
+
+impl Ease {
+    pub const ALL: [Ease; 10] = [
+        Ease::Smooth,
+        Ease::Linear,
+        Ease::In,
+        Ease::Out,
+        Ease::Snappy,
+        Ease::OutExpo,
+        Ease::Back,
+        Ease::Bounce,
+        Ease::Elastic,
+        Ease::Hold,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Ease::Linear => "Constante",
+            Ease::Smooth => "Douce",
+            Ease::In => "Démarrage lent",
+            Ease::Out => "Arrivée lente",
+            Ease::Snappy => "Nerveuse",
+            Ease::OutExpo => "Freinage fort",
+            Ease::Back => "Dépassement",
+            Ease::Bounce => "Rebond",
+            Ease::Elastic => "Élastique",
+            Ease::Hold => "Saut (sans transition)",
+        }
+    }
+
+    /// Transforme une progression linéaire 0..1. Vaut toujours 0 en 0 et 1 en 1.
+    pub fn apply(self, p: f32) -> f32 {
+        let p = p.clamp(0.0, 1.0);
+        if p <= 0.0 {
+            return 0.0;
+        }
+        if p >= 1.0 {
+            return 1.0;
+        }
+        match self {
+            Ease::Linear => p,
+            Ease::Smooth => {
+                if p < 0.5 {
+                    4.0 * p * p * p
+                } else {
+                    1.0 - (-2.0 * p + 2.0).powi(3) / 2.0
+                }
+            }
+            Ease::In => p * p * p,
+            Ease::Out => 1.0 - (1.0 - p).powi(3),
+            Ease::Snappy => {
+                if p < 0.5 {
+                    2f32.powf(20.0 * p - 10.0) / 2.0
+                } else {
+                    (2.0 - 2f32.powf(-20.0 * p + 10.0)) / 2.0
+                }
+            }
+            Ease::OutExpo => 1.0 - 2f32.powf(-10.0 * p),
+            Ease::Back => {
+                let (c1, c3) = (1.70158, 2.70158);
+                1.0 + c3 * (p - 1.0).powi(3) + c1 * (p - 1.0).powi(2)
+            }
+            Ease::Bounce => {
+                let (n, d) = (7.5625, 2.75);
+                if p < 1.0 / d {
+                    n * p * p
+                } else if p < 2.0 / d {
+                    let p = p - 1.5 / d;
+                    n * p * p + 0.75
+                } else if p < 2.5 / d {
+                    let p = p - 2.25 / d;
+                    n * p * p + 0.9375
+                } else {
+                    let p = p - 2.625 / d;
+                    n * p * p + 0.984375
+                }
+            }
+            Ease::Elastic => {
+                let c = std::f32::consts::TAU / 3.0;
+                2f32.powf(-10.0 * p) * ((p * 10.0 - 0.75) * c).sin() + 1.0
+            }
+            Ease::Hold => 0.0,
+        }
+    }
+}
+
+pub trait Lerp: Clone + PartialEq {
+    fn lerp(&self, other: &Self, p: f32) -> Self;
+}
+
+impl Lerp for f32 {
+    fn lerp(&self, o: &f32, p: f32) -> f32 {
+        self + (o - self) * p
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Key<T> {
+    /// Secondes depuis le début du calque.
+    pub t: f64,
+    pub v: T,
+    /// Accélération vers l'image clé suivante.
+    #[serde(default)]
+    pub ease: Ease,
+}
+
+/// Une propriété qui peut être fixe (`keys` vide) ou animée.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Anim<T> {
+    pub v: T,
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<Key<T>>,
+}
+
+impl<T> From<T> for Anim<T> {
+    fn from(v: T) -> Self {
+        Anim { v, keys: Vec::new() }
+    }
+}
+
+impl<T: Lerp> Anim<T> {
+    pub fn animated(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    pub fn at(&self, t: f64) -> T {
+        let Some(first) = self.keys.first() else {
+            return self.v.clone();
+        };
+        if t <= first.t {
+            return first.v.clone();
+        }
+        for w in self.keys.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if t < b.t {
+                let p = ((t - a.t) / (b.t - a.t).max(1e-9)) as f32;
+                return a.v.lerp(&b.v, a.ease.apply(p));
+            }
+        }
+        self.keys.last().unwrap().v.clone()
+    }
+
+    pub fn key_index(&self, t: f64) -> Option<usize> {
+        self.keys.iter().position(|k| (k.t - t).abs() < KEY_EPS)
+    }
+
+    /// Pose ou remplace une image clé, en gardant l'ordre chronologique.
+    pub fn put_key(&mut self, t: f64, v: T) {
+        if let Some(i) = self.key_index(t) {
+            self.keys[i].v = v;
+        } else {
+            let i = self.keys.partition_point(|k| k.t < t);
+            // Une clé insérée entre deux autres reprend l'accélération du segment coupé.
+            let ease = if i > 0 { self.keys[i - 1].ease } else { Ease::default() };
+            self.keys.insert(i, Key { t, v, ease });
+        }
+    }
+
+    /// Modification depuis l'interface : change la valeur fixe, ou pose une image clé
+    /// si la propriété est déjà animée ou si l'enregistrement est actif.
+    pub fn set(&mut self, t: f64, v: T, record: bool) {
+        if self.animated() || record {
+            if !self.animated() && t > KEY_EPS {
+                // Première modification enregistrée : on garde l'état de départ.
+                self.keys.push(Key { t: 0.0, v: self.v.clone(), ease: Ease::default() });
+            }
+            self.put_key(t, v);
+        } else {
+            self.v = v;
+        }
+    }
+
+    /// Ajoute une image clé à cet instant, ou retire celle qui s'y trouve.
+    pub fn toggle_key(&mut self, t: f64) {
+        let now = self.at(t);
+        if let Some(i) = self.key_index(t) {
+            self.remove_key(i);
+        } else {
+            self.put_key(t, now);
+        }
+    }
+
+    pub fn remove_key(&mut self, i: usize) {
+        let k = self.keys.remove(i);
+        if self.keys.is_empty() {
+            self.v = k.v;
+        }
+    }
+
+    pub fn shift_keys(&mut self, dt: f64) {
+        for k in &mut self.keys {
+            k.t += dt;
+        }
+    }
+
+    pub fn map(&mut self, mut f: impl FnMut(&mut T)) {
+        f(&mut self.v);
+        for k in &mut self.keys {
+            f(&mut k.v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn easing_starts_at_zero_and_ends_at_one() {
+        for e in Ease::ALL {
+            assert_eq!(e.apply(0.0), 0.0, "{e:?}");
+            assert_eq!(e.apply(1.0), 1.0, "{e:?}");
+            // Pas de saut juste avant l'arrivée, sauf pour « Hold » dont c'est le rôle.
+            if e != Ease::Hold {
+                assert!((e.apply(0.999) - 1.0).abs() < 0.02, "{e:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn interpolates_between_keys_and_holds_outside() {
+        let mut a: Anim<f32> = 0.0.into();
+        a.put_key(1.0, 10.0);
+        a.put_key(3.0, 20.0);
+        a.keys[0].ease = Ease::Linear;
+        assert_eq!(a.at(0.0), 10.0);
+        assert_eq!(a.at(2.0), 15.0);
+        assert_eq!(a.at(9.0), 20.0);
+    }
+
+    #[test]
+    fn keys_stay_sorted_whatever_the_insertion_order() {
+        let mut a: Anim<f32> = 0.0.into();
+        for t in [3.0, 1.0, 2.0] {
+            a.put_key(t, t as f32);
+        }
+        assert_eq!(a.keys.iter().map(|k| k.t).collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn recording_a_change_keeps_the_starting_value() {
+        let mut a: Anim<f32> = 5.0.into();
+        a.set(2.0, 9.0, true);
+        assert_eq!(a.at(0.0), 5.0);
+        assert_eq!(a.at(2.0), 9.0);
+    }
+
+    #[test]
+    fn without_recording_a_change_is_global() {
+        let mut a: Anim<f32> = 5.0.into();
+        a.set(2.0, 9.0, false);
+        assert!(!a.animated());
+        assert_eq!(a.at(0.0), 9.0);
+    }
+
+    #[test]
+    fn removing_the_last_key_keeps_its_value() {
+        let mut a: Anim<f32> = 5.0.into();
+        a.toggle_key(1.0);
+        a.set(1.0, 7.0, false);
+        a.toggle_key(1.0);
+        assert!(!a.animated());
+        assert_eq!(a.at(0.0), 7.0);
+    }
+}

@@ -1,0 +1,1096 @@
+//! Le moteur de rendu : une image du projet à un instant donné, à n'importe quelle taille.
+//! L'aperçu et l'export passent par la même fonction.
+
+use crate::geom::{Box2, Proj, polygon};
+use crate::model::*;
+use crate::scene::{self, Geom, Item, Paint, View};
+use std::sync::{Arc, Mutex};
+use tiny_skia::{
+    BlendMode, FillRule, GradientStop, LinearGradient, Mask, Pixmap, PixmapPaint, Point,
+    RadialGradient, Rect, Shader, SpreadMode, Transform,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quality {
+    /// Lecture en temps réel : moins d'échantillons dans le flou de mouvement.
+    Draft,
+    Full,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub transparent: bool,
+    pub quality: Quality,
+}
+
+impl Options {
+    /// Taille de sortie donnée par sa largeur, en gardant les proportions du projet.
+    pub fn fit(p: &Project, width: u32) -> Options {
+        let height = (width as f64 * p.height as f64 / p.width as f64).round() as u32;
+        Options {
+            width: width.max(1),
+            height: height.max(1),
+            fps: p.fps as f64,
+            transparent: false,
+            quality: Quality::Full,
+        }
+    }
+}
+
+/// Part de l'intervalle entre deux images pendant laquelle l'obturateur est ouvert.
+const SHUTTER: f64 = 0.6;
+
+pub fn render(p: &Project, t: f64, o: &Options) -> Pixmap {
+    let mut dst = Pixmap::new(o.width.max(1), o.height.max(1)).expect("taille non nulle");
+    let Some((i, lt)) = p.locate(t) else { return dst };
+    let s = &p.scenes[i];
+    let next = p.scenes.get(i + 1);
+    let view = View::new(p, o.width as f32 / p.width as f32);
+    let cam = |lt: f64| View {
+        zoom: 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32,
+        ..view
+    };
+
+    let tr = &s.transition;
+    let dur = (tr.dur as f64).min(s.duration).max(1e-3);
+    let progress = |lt: f64| ((lt - (s.duration - dur)) / dur).clamp(0.0, 1.0) as f32;
+    let q = if next.is_some() && tr.kind != TransitionKind::Cut { progress(lt) } else { 0.0 };
+
+    if !o.transparent {
+        background(&mut dst, &s.background, lt);
+    }
+    match (next, tr.kind) {
+        (Some(n), kind) if q > 0.0 && kind != TransitionKind::Cut => {
+            let first = |alpha: f32, dst: &mut Pixmap, area: Option<Rect>| {
+                // Première image de la scène suivante, posée par-dessus.
+                let mut b = Pixmap::new(o.width, o.height).unwrap();
+                if !o.transparent {
+                    background(&mut b, &n.background, 0.0);
+                }
+                content(&mut b, p, n, 0.0, view, o);
+                match area {
+                    None => {
+                        let paint = PixmapPaint { opacity: alpha, ..Default::default() };
+                        dst.draw_pixmap(0, 0, b.as_ref(), &paint, Transform::identity(), None);
+                    }
+                    Some(r) => {
+                        let sh = tiny_skia::Pattern::new(
+                            b.as_ref(),
+                            SpreadMode::Pad,
+                            tiny_skia::FilterQuality::Nearest,
+                            1.0,
+                            Transform::identity(),
+                        );
+                        let paint = tiny_skia::Paint { shader: sh, ..Default::default() };
+                        dst.fill_rect(r, &paint, Transform::identity(), None);
+                    }
+                }
+            };
+            let d = tr.dir.vec();
+            match kind {
+                TransitionKind::Fade => {
+                    content(&mut dst, p, s, lt, cam(lt), o);
+                    first(crate::Ease::Smooth.apply(q), &mut dst, None);
+                }
+                TransitionKind::Whip => {
+                    first(smooth(q, 0.6, 1.0), &mut dst, None);
+                    let far = if d.x != 0.0 { view.w } else { view.h } * 1.15;
+                    // Départ franc puis accélération jusqu'à la sortie complète.
+                    let at = |q: f32| far * (0.12 * q + 0.88 * q.powf(3.2));
+                    let step = SHUTTER / o.fps;
+                    let len = (at(progress(lt + step)) - at(q)).max(0.0) * view.k;
+                    let cam = View { dx: d.x * at(q), dy: d.y * at(q), ..cam(lt) };
+                    smeared(&mut dst, p, s, lt, cam, o, (d.x * len, d.y * len));
+                }
+                TransitionKind::Zoom => {
+                    first(smooth(q, 0.45, 1.0), &mut dst, None);
+                    let z = |q: f32| 1.0 + 3.5 * q.powi(3);
+                    let step = (SHUTTER / o.fps) as f32 / dur as f32;
+                    let n = if o.quality == Quality::Full { 10 } else { 3 };
+                    let mut acc = Accum::new(o.width, o.height);
+                    for k in 0..n {
+                        let q = (q + step * k as f32 / n as f32).min(1.0);
+                        let base = cam(lt);
+                        let mut b = Pixmap::new(o.width, o.height).unwrap();
+                        content(&mut b, p, s, lt, View { zoom: base.zoom * z(q), ..base }, o);
+                        acc.add(&b);
+                    }
+                    let paint = PixmapPaint { opacity: 1.0 - smooth(q, 0.4, 1.0), ..Default::default() };
+                    dst.draw_pixmap(0, 0, acc.finish().as_ref(), &paint, Transform::identity(), None);
+                }
+                TransitionKind::Panel => {
+                    let e = crate::Ease::Snappy.apply(q);
+                    let push = View { dx: d.x * e * view.w * 0.25, dy: d.y * e * view.h * 0.25, ..cam(lt) };
+                    content(&mut dst, p, s, lt, push, o);
+                    let (w, h) = (o.width as f32, o.height as f32);
+                    let r = match tr.dir {
+                        Dir::Up => Rect::from_xywh(0.0, h * (1.0 - e), w, h * e),
+                        Dir::Down => Rect::from_xywh(0.0, 0.0, w, h * e),
+                        Dir::Left => Rect::from_xywh(w * (1.0 - e), 0.0, w * e, h),
+                        Dir::Right => Rect::from_xywh(0.0, 0.0, w * e, h),
+                    };
+                    if let Some(r) = r.filter(|r| r.width() > 0.5 && r.height() > 0.5) {
+                        first(1.0, &mut dst, Some(r));
+                    }
+                }
+                TransitionKind::Cut => unreachable!(),
+            }
+        }
+        _ => content(&mut dst, p, s, lt, cam(lt), o),
+    }
+    if p.grain > 0.0 && !o.transparent {
+        grain(&mut dst, p.grain, view.k);
+    }
+    dst
+}
+
+fn smooth(x: f32, a: f32, b: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn content(dst: &mut Pixmap, p: &Project, s: &Scene, lt: f64, view: View, o: &Options) {
+    for l in s.layers.iter().filter(|l| l.active_at(lt)) {
+        layer(dst, p, l, lt - l.start, view, o);
+    }
+}
+
+/// Toute la scène étirée le long d'un déplacement (balayage entre deux scènes).
+fn smeared(
+    dst: &mut Pixmap,
+    p: &Project,
+    s: &Scene,
+    lt: f64,
+    view: View,
+    o: &Options,
+    v: (f32, f32),
+) {
+    // On dessine un peu plus large que l'image : ce qui est au-delà du bord entre dans le flou.
+    let (px, py) = ((v.0.abs() / 2.0).ceil() as u32, (v.1.abs() / 2.0).ceil() as u32);
+    let Some(mut b) = Pixmap::new(o.width + 2 * px, o.height + 2 * py) else { return };
+    let shifted = View {
+        dx: view.dx + (px as f32 + v.0 / 2.0) / view.k,
+        dy: view.dy + (py as f32 + v.1 / 2.0) / view.k,
+        ..view
+    };
+    content(&mut b, p, s, lt, shifted, o);
+    streak(&mut b, v);
+    let paint = PixmapPaint::default();
+    dst.draw_pixmap(-(px as i32), -(py as i32), b.as_ref(), &paint, Transform::identity(), None);
+}
+
+// ---------------------------------------------------------------- calque
+
+fn blend_mode(b: Blend) -> BlendMode {
+    match b {
+        Blend::Normal => BlendMode::SourceOver,
+        Blend::Screen => BlendMode::Screen,
+        Blend::Add => BlendMode::Plus,
+        Blend::Multiply => BlendMode::Multiply,
+        Blend::Overlay => BlendMode::Overlay,
+    }
+}
+
+/// Étendue réellement visible d'un élément, en pixels de sortie.
+fn ink(it: &Item) -> Box2 {
+    let mut b = it.area.mapped(&it.proj).grow(it.blur * 3.0 + 1.5);
+    if let Some(c) = it.clip {
+        let mut k = Box2::EMPTY;
+        c.iter().for_each(|p| k.add(p.0, p.1));
+        b = Box2::new(b.x0.max(k.x0), b.y0.max(k.y0), b.x1.min(k.x1), b.y1.min(k.y1));
+    }
+    b
+}
+
+/// Rectangle entier qui couvre `b`, limité à la zone utile.
+fn region(b: Box2, limit: Box2) -> Option<(i32, i32, u32, u32)> {
+    let x0 = b.x0.max(limit.x0).floor();
+    let y0 = b.y0.max(limit.y0).floor();
+    let x1 = b.x1.min(limit.x1).ceil();
+    let y1 = b.y1.min(limit.y1).ceil();
+    if !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    Some((x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32))
+}
+
+fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, o: &Options) {
+    let opacity = l.opacity.at(t).clamp(0.0, 1.0);
+    if opacity <= 0.001 {
+        return;
+    }
+    let items = scene::build(p, l, t, view);
+    if items.is_empty() {
+        return;
+    }
+    let k = view.k * view.zoom;
+
+    // Flou de mouvement : on compare la position au début et à la fin de l'ouverture.
+    let mut sweep: Option<(f32, f32)> = None;
+    let mut samples: Vec<Vec<Item>> = Vec::new();
+    let fast = |m: &Option<crate::presets::Motion>| {
+        m.as_ref().is_some_and(|m| m.preset.wants_motion_blur())
+    };
+    if l.motion_blur || fast(&l.enter) || fast(&l.exit) {
+        let open = SHUTTER / o.fps;
+        let end = l.len() - 1e-4;
+        let later = scene::build(p, l, (t + open).min(end), view);
+        if later.len() == items.len() {
+            let (max, uniform) = travel(&items, &later);
+            if max > 1.5 {
+                let straight = uniform.filter(|v| v.0.abs() < 0.6 || v.1.abs() < 0.6);
+                if let Some(v) = straight.filter(|_| items.iter().all(|i| i.clip.is_none())) {
+                    sweep = Some(v);
+                } else {
+                    let cap = if o.quality == Quality::Full { 20.0 } else { 5.0 };
+                    let n = (max / 2.0).ceil().clamp(2.0, cap) as usize;
+                    samples = (1..n)
+                        .map(|i| {
+                            let t = (t + open * i as f64 / n as f64).min(end);
+                            scene::build(p, l, t, view)
+                        })
+                        .collect();
+                }
+            }
+        }
+    }
+
+    let blur = l.blur.at(t).max(0.0) * k;
+    let layered = l.stroke.is_some() || l.extrude.is_some() || matches!(l.kind, Kind::Globe(_));
+    let simple = samples.is_empty()
+        && sweep.is_none()
+        && blur < 0.3
+        && l.cutout.is_none()
+        && l.shadow.is_none()
+        && l.glow.is_none()
+        && l.shine.is_none()
+        && l.blend == Blend::Normal
+        && (opacity > 0.999 || !layered);
+    if simple {
+        for it in &items {
+            item(dst, (0.0, 0.0), it, opacity);
+        }
+        return;
+    }
+
+    // Sinon, le calque est dessiné à part, traité, puis posé sur l'image.
+    let mut area = Box2::EMPTY;
+    for it in items.iter().chain(samples.iter().flatten()) {
+        area = area.union(&ink(it));
+    }
+    let sheen = area;
+    let mut pad = blur * 1.6 + 1.0;
+    if let Some(v) = sweep {
+        pad += v.0.abs().max(v.1.abs());
+    }
+    if let Some(c) = &l.cutout {
+        pad += c.width * k + 1.0;
+    }
+    // Les effets débordent du calque ; ce qui est hors image peut aussi y revenir par le flou.
+    let (dw, dh) = (dst.width() as f32, dst.height() as f32);
+    let far = l.shadow.as_ref().map_or(0.0, |s| (s.blur * 1.6 + s.offset.x.abs().max(s.offset.y.abs())) * k);
+    let far = far.max(l.glow.as_ref().map_or(0.0, |g| g.radius * 1.6 * k));
+    let limit = Box2::new(0.0, 0.0, dw, dh).grow(pad + far);
+    let Some((x, y, w, h)) = region(area.grow(pad), limit) else { return };
+    let Some(mut pm) = Pixmap::new(w, h) else { return };
+    let off = (x as f32, y as f32);
+    if samples.is_empty() {
+        for it in &items {
+            item(&mut pm, off, it, 1.0);
+        }
+    } else {
+        let mut acc = Accum::new(w, h);
+        for set in std::iter::once(&items).chain(&samples) {
+            let mut b = Pixmap::new(w, h).unwrap();
+            for it in set {
+                item(&mut b, off, it, 1.0);
+            }
+            acc.add(&b);
+        }
+        pm = acc.finish();
+    }
+    if let Some(s) = &l.shine {
+        shine(&mut pm, s, t as f32, sheen.x0 - off.0, sheen.x1 - off.0, sheen.h());
+    }
+    if let Some(c) = &l.cutout {
+        cutout(&mut pm, c.width * k, c.color);
+    }
+    if let Some(v) = sweep {
+        // Le flou est centré : on avance d'une demi-longueur pour rester sur la trajectoire.
+        streak(&mut pm, v);
+    }
+    if blur >= 0.3 {
+        blur_pixmap(&mut pm, blur);
+    }
+
+    let id = Transform::identity();
+    let mut halo = |radius: f32, color: Color, dx: f32, dy: f32, alpha: f32| {
+        let m = (radius * 1.6).ceil() as i32 + 1;
+        let Some(mut s) = Pixmap::new(w + 2 * m as u32, h + 2 * m as u32) else { return };
+        let one = PixmapPaint::default();
+        s.draw_pixmap(m, m, pm.as_ref(), &one, id, None);
+        tint(&mut s, color);
+        blur_pixmap(&mut s, radius);
+        let paint = PixmapPaint { opacity: (alpha * opacity).clamp(0.0, 1.0), ..Default::default() };
+        dst.draw_pixmap(x - m + dx.round() as i32, y - m + dy.round() as i32, s.as_ref(), &paint, id, None);
+        if alpha > 1.0 {
+            let more = PixmapPaint { opacity: ((alpha - 1.0) * opacity).min(1.0), ..paint };
+            dst.draw_pixmap(x - m + dx.round() as i32, y - m + dy.round() as i32, s.as_ref(), &more, id, None);
+        }
+    };
+    if let Some(s) = &l.shadow {
+        halo(s.blur * k, s.color, s.offset.x * k, s.offset.y * k, 1.0);
+    }
+    if let Some(g) = &l.glow {
+        halo(g.radius * k, g.color, 0.0, 0.0, g.strength);
+    }
+    let paint = PixmapPaint { opacity, blend_mode: blend_mode(l.blend), ..Default::default() };
+    dst.draw_pixmap(x, y, pm.as_ref(), &paint, id, None);
+}
+
+/// Plus grand déplacement entre deux instants, et déplacement commun s'il est le même partout.
+fn travel(a: &[Item], b: &[Item]) -> (f32, Option<(f32, f32)>) {
+    let mut max = 0f32;
+    let mut same: Option<(f32, f32)> = None;
+    let mut uniform = true;
+    for (i, j) in a.iter().zip(b) {
+        for (c, d) in i.area.corners().into_iter().zip(j.area.corners()) {
+            let (p, q) = (i.proj.map(c.0, c.1), j.proj.map(d.0, d.1));
+            let v = (q.0 - p.0, q.1 - p.1);
+            max = max.max(v.0.hypot(v.1));
+            let r = *same.get_or_insert(v);
+            uniform &= (v.0 - r.0).abs() < 0.7 && (v.1 - r.1).abs() < 0.7;
+        }
+    }
+    (max, same.filter(|_| uniform))
+}
+
+// ---------------------------------------------------------------- élément
+
+fn item(dst: &mut Pixmap, off: (f32, f32), it: &Item, alpha: f32) {
+    let alpha = alpha * it.alpha;
+    if it.clip.is_none() && it.blur < 0.4 {
+        raw(dst, &it.proj.shifted(-off.0, -off.1), it, alpha);
+        return;
+    }
+    let b = ink(it);
+    let b = Box2::new(b.x0 - off.0, b.y0 - off.1, b.x1 - off.0, b.y1 - off.1);
+    let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32).grow(it.blur * 2.0);
+    let Some((x, y, w, h)) = region(b, limit) else { return };
+    let Some(mut pm) = Pixmap::new(w, h) else { return };
+    let o = (off.0 + x as f32, off.1 + y as f32);
+    raw(&mut pm, &it.proj.shifted(-o.0, -o.1), it, 1.0);
+    if it.blur >= 0.4 {
+        blur_pixmap(&mut pm, it.blur);
+    }
+    if let (Some(c), Some(mut m)) = (it.clip, Mask::new(w, h)) {
+        if let Some(path) = polygon(&c.map(|p| (p.0 - o.0, p.1 - o.1))) {
+            m.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        }
+        pm.apply_mask(&m);
+    }
+    let paint = PixmapPaint { opacity: alpha, ..Default::default() };
+    dst.draw_pixmap(x, y, pm.as_ref(), &paint, Transform::identity(), None);
+}
+
+fn sk(c: Color, alpha: f32) -> tiny_skia::Color {
+    let f = |v: u8| v as f32 / 255.0;
+    tiny_skia::Color::from_rgba(f(c.r), f(c.g), f(c.b), (f(c.a) * alpha).clamp(0.0, 1.0)).unwrap()
+}
+
+fn shader(p: &Paint, proj: &Proj, alpha: f32) -> Shader<'static> {
+    let stops = |s: &[(f32, Color)]| -> Vec<GradientStop> {
+        s.iter().map(|(t, c)| GradientStop::new(*t, sk(*c, alpha))).collect()
+    };
+    let last = |s: &[(f32, Color)]| Shader::SolidColor(sk(s.last().map_or(Color::CLEAR, |s| s.1), alpha));
+    match p {
+        Paint::Solid(c) => Shader::SolidColor(sk(*c, alpha)),
+        Paint::Linear { a, b, stops: s } => {
+            let ts = proj.affine_near((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            let (a, b) = (Point::from_xy(a.0, a.1), Point::from_xy(b.0, b.1));
+            LinearGradient::new(a, b, stops(s), SpreadMode::Pad, ts).unwrap_or_else(|| last(s))
+        }
+        Paint::Radial { c, r, stops: s } => {
+            let ts = proj.affine_near(c.0, c.1);
+            let c = Point::from_xy(c.0, c.1);
+            RadialGradient::new(c, 0.0, c, *r, stops(s), SpreadMode::Pad, ts)
+                .unwrap_or_else(|| last(s))
+        }
+    }
+}
+
+fn raw(dst: &mut Pixmap, proj: &Proj, it: &Item, alpha: f32) {
+    match &it.geom {
+        Geom::Path(path, even_odd) => {
+            let Some(path) = proj.path(path) else { return };
+            let paint = tiny_skia::Paint {
+                shader: shader(&it.paint, proj, alpha),
+                anti_alias: true,
+                ..Default::default()
+            };
+            let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
+            dst.fill_path(&path, &paint, rule, Transform::identity(), None);
+        }
+        Geom::Image { asset, radius, look } => photo(dst, proj, asset, it.area, *radius, look, alpha),
+    }
+}
+
+/// Dessine une image, en perspective s'il le faut, avec son traitement d'affiche.
+fn photo(
+    dst: &mut Pixmap,
+    proj: &Proj,
+    asset: &Asset,
+    area: Box2,
+    radius: f32,
+    look: &PhotoLook,
+    alpha: f32,
+) {
+    let Some(inv) = proj.inverse() else { return };
+    let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32);
+    let Some((x0, y0, w, h)) = region(area.mapped(proj).grow(1.0), limit) else { return };
+    let (cx, cy) = area.center();
+    let scale = proj.scale_near(cx, cy).max(1e-4);
+    let img = asset.level(scale * area.w() / asset.image.width() as f32);
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let src = img.data();
+    let texel = |x: i32, y: i32| -> [f32; 4] {
+        let x = x.clamp(0, img.width() as i32 - 1) as usize;
+        let y = y.clamp(0, img.height() as i32 - 1) as usize;
+        let i = (y * img.width() as usize + x) * 4;
+        [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
+    };
+    let radius = radius.clamp(0.0, area.w().min(area.h()) / 2.0);
+    let (hw, hh) = (area.w() / 2.0, area.h() / 2.0);
+    let rgb = |c: Color| [c.r as f32, c.g as f32, c.b as f32];
+    let (dark, light) = (rgb(look.dark), rgb(look.light));
+    let treated = look.tone != PhotoTone::Original || look.contrast != 0.0 || look.halftone > 0.0;
+    // La trame devient invisible, puis moirée, quand ses points sont plus petits qu'un pixel.
+    let cell = look.dot.max(2.0);
+    let ht = look.halftone.clamp(0.0, 1.0) * smooth(cell * scale, 1.6, 3.2);
+    let freq = std::f32::consts::TAU / cell * std::f32::consts::FRAC_1_SQRT_2;
+    let soft = (1.4 / (cell * scale)).clamp(0.05, 0.5);
+    let stride = dst.width() as usize * 4;
+    let data = dst.data_mut();
+    for py in y0..y0 + h as i32 {
+        let row = &mut data[py as usize * stride..][x0 as usize * 4..(x0 as usize + w as usize) * 4];
+        for (i, d) in row.chunks_exact_mut(4).enumerate() {
+            let (x, y) = Proj::unmap(&inv, x0 as f32 + i as f32 + 0.5, py as f32 + 0.5);
+            // Distance au bord du rectangle arrondi, pour un contour lisse.
+            let (ex, ey) = ((x - cx).abs() - hw + radius, (y - cy).abs() - hh + radius);
+            let dist = ex.max(ey).min(0.0) + ex.max(0.0).hypot(ey.max(0.0)) - radius;
+            let cover = (0.5 - dist * scale).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                continue;
+            }
+            let u = (x - area.x0) / area.w() * iw - 0.5;
+            let v = (y - area.y0) / area.h() * ih - 0.5;
+            let (fu, fv) = (u.floor(), v.floor());
+            let (ax, ay) = (u - fu, v - fv);
+            let (iu, iv) = (fu as i32, fv as i32);
+            let (a, b, c, e) =
+                (texel(iu, iv), texel(iu + 1, iv), texel(iu, iv + 1), texel(iu + 1, iv + 1));
+            let mut px: [f32; 4] = std::array::from_fn(|n| {
+                let top = a[n] + (b[n] - a[n]) * ax;
+                let bottom = c[n] + (e[n] - c[n]) * ax;
+                top + (bottom - top) * ay
+            });
+            if px[3] <= 0.2 {
+                continue;
+            }
+            if treated {
+                let un = 1.0 / px[3];
+                let col: [f32; 3] = std::array::from_fn(|n| (px[n] * un).min(1.0));
+                let mut lum = 0.299 * col[0] + 0.587 * col[1] + 0.114 * col[2];
+                let gain = 1.0 + look.contrast * 1.6;
+                lum = ((lum - 0.5) * gain + 0.5).clamp(0.0, 1.0);
+                let mut screen = 1.0;
+                if ht > 0.0 {
+                    let (p, q) = ((x + y) * freq, (x - y) * freq);
+                    let level = 0.5 + 0.25 * (p.cos() + q.cos());
+                    screen = smooth(lum, level - soft, level + soft);
+                }
+                let out: [f32; 3] = match look.tone {
+                    PhotoTone::Original => std::array::from_fn(|n| {
+                        let c = ((col[n] - 0.5) * gain + 0.5).clamp(0.0, 1.0);
+                        c * (1.0 - ht * 0.6 * (1.0 - screen)) * 255.0
+                    }),
+                    PhotoTone::Mono => {
+                        let l = lum + (screen - lum) * ht;
+                        [l * 255.0; 3]
+                    }
+                    PhotoTone::Duo => {
+                        let l = lum + (screen - lum) * ht;
+                        std::array::from_fn(|n| dark[n] + (light[n] - dark[n]) * l)
+                    }
+                };
+                for n in 0..3 {
+                    px[n] = out[n] * px[3] / 255.0;
+                }
+            }
+            let m = cover * alpha;
+            let keep = 1.0 - px[3] * m / 255.0;
+            for n in 0..4 {
+                d[n] = (px[n] * m + d[n] as f32 * keep + 0.5).min(255.0) as u8;
+            }
+            // Le format prémultiplié interdit une couleur plus forte que l'opacité.
+            for n in 0..3 {
+                d[n] = d[n].min(d[3]);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- effets
+
+/// Remplace les couleurs par une seule, en gardant la silhouette.
+fn tint(pm: &mut Pixmap, c: Color) {
+    let a = c.a as u32;
+    let k = [c.r as u32, c.g as u32, c.b as u32];
+    for d in pm.data_mut().chunks_exact_mut(4) {
+        let m = d[3] as u32 * a / 255;
+        for n in 0..3 {
+            d[n] = (k[n] * m / 255) as u8;
+        }
+        d[3] = m as u8;
+    }
+}
+
+fn shine(pm: &mut Pixmap, s: &Shine, t: f32, x0: f32, x1: f32, h: f32) {
+    let t = t - s.delay;
+    if t < 0.0 {
+        return;
+    }
+    let sweep = s.sweep.max(0.05);
+    let c = t % s.every.max(sweep);
+    if c >= sweep {
+        return;
+    }
+    let w = (x1 - x0).max(1.0);
+    let half = (w * s.width).max(2.0);
+    let e = crate::Ease::Smooth.apply(c / sweep);
+    let x = x0 - half - h * 0.4 + (w + 2.0 * half + h * 0.8) * e;
+    let y = pm.height() as f32 / 2.0;
+    let (dx, dy) = (half * 0.94, half * 0.34);
+    let stops = vec![
+        GradientStop::new(0.0, sk(s.color.alpha(0), 1.0)),
+        GradientStop::new(0.5, sk(s.color, 1.0)),
+        GradientStop::new(1.0, sk(s.color.alpha(0), 1.0)),
+    ];
+    let (a, b) = (Point::from_xy(x - dx, y - dy), Point::from_xy(x + dx, y + dy));
+    let Some(sh) = LinearGradient::new(a, b, stops, SpreadMode::Pad, Transform::identity()) else {
+        return;
+    };
+    let paint = tiny_skia::Paint { shader: sh, blend_mode: BlendMode::SourceAtop, ..Default::default() };
+    if let Some(r) = Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32) {
+        pm.fill_rect(r, &paint, Transform::identity(), None);
+    }
+}
+
+/// Élargit la silhouette d'une bordure unie, comme une photo découpée aux ciseaux.
+fn cutout(pm: &mut Pixmap, width: f32, c: Color) {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    // Vecteur vers le point plein le plus proche, propagé en deux passes.
+    const FAR: (i16, i16) = (8000, 8000);
+    let mut near: Vec<(i16, i16)> =
+        pm.data().chunks_exact(4).map(|p| if p[3] > 127 { (0, 0) } else { FAR }).collect();
+    let len = |v: (i16, i16)| v.0 as i32 * v.0 as i32 + v.1 as i32 * v.1 as i32;
+    let mut relax = |i: usize, j: usize, dx: i16, dy: i16| {
+        let o = near[j];
+        if o == FAR {
+            return;
+        }
+        let v = (o.0 + dx, o.1 + dy);
+        if len(v) < len(near[i]) {
+            near[i] = v;
+        }
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if x > 0 {
+                relax(i, i - 1, -1, 0);
+            }
+            if y > 0 {
+                relax(i, i - w, 0, -1);
+                if x > 0 {
+                    relax(i, i - w - 1, -1, -1);
+                }
+                if x + 1 < w {
+                    relax(i, i - w + 1, 1, -1);
+                }
+            }
+        }
+        for x in (0..w.saturating_sub(1)).rev() {
+            relax(y * w + x, y * w + x + 1, 1, 0);
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let i = y * w + x;
+            if x + 1 < w {
+                relax(i, i + 1, 1, 0);
+            }
+            if y + 1 < h {
+                relax(i, i + w, 0, 1);
+                if x > 0 {
+                    relax(i, i + w - 1, -1, 1);
+                }
+                if x + 1 < w {
+                    relax(i, i + w + 1, 1, 1);
+                }
+            }
+        }
+        for x in 1..w {
+            relax(y * w + x, y * w + x - 1, -1, 0);
+        }
+    }
+    let k = [c.r as f32, c.g as f32, c.b as f32, 255.0];
+    let alpha = c.a as f32 / 255.0;
+    for (d, v) in pm.data_mut().chunks_exact_mut(4).zip(&near) {
+        if d[3] == 255 || *v == FAR {
+            continue;
+        }
+        let cover = (width + 0.5 - (len(*v) as f32).sqrt()).clamp(0.0, 1.0) * alpha;
+        let under = cover * (255 - d[3]) as f32 / 255.0;
+        for n in 0..4 {
+            d[n] = (d[n] as f32 + k[n] * under + 0.5).min(255.0) as u8;
+        }
+        for n in 0..3 {
+            d[n] = d[n].min(d[3]);
+        }
+    }
+}
+
+/// Moyenne de plusieurs images, pour le flou de mouvement.
+struct Accum {
+    sum: Vec<u16>,
+    n: u16,
+    w: u32,
+    h: u32,
+}
+
+impl Accum {
+    fn new(w: u32, h: u32) -> Accum {
+        Accum { sum: vec![0; w as usize * h as usize * 4], n: 0, w, h }
+    }
+    fn add(&mut self, p: &Pixmap) {
+        for (s, v) in self.sum.iter_mut().zip(p.data()) {
+            *s += *v as u16;
+        }
+        self.n += 1;
+    }
+    fn finish(self) -> Pixmap {
+        let mut out = Pixmap::new(self.w, self.h).unwrap();
+        let n = self.n.max(1);
+        for (d, s) in out.data_mut().iter_mut().zip(&self.sum) {
+            *d = ((s + n / 2) / n) as u8;
+        }
+        out
+    }
+}
+
+type Px = [f32; 4];
+
+/// Moyenne glissante sur une ligne. `half` peut être fractionnaire : le flou grandit sans à-coups.
+fn box_line(src: &[Px], dst: &mut [Px], half: f32) {
+    let n = src.len() as i32;
+    let h = half.floor() as i32;
+    let f = half - h as f32;
+    let k = 1.0 / (2.0 * half + 1.0);
+    let at = |i: i32| if i >= 0 && i < n { src[i as usize] } else { [0.0; 4] };
+    let mut sum = [0.0f32; 4];
+    for i in 0..=h.min(n - 1) {
+        let p = at(i);
+        for c in 0..4 {
+            sum[c] += p[c];
+        }
+    }
+    for i in 0..n {
+        let (a, b) = (at(i - h - 1), at(i + h + 1));
+        for c in 0..4 {
+            dst[i as usize][c] = (sum[c] + f * (a[c] + b[c])) * k;
+            // Fenêtre suivante.
+            sum[c] += b[c];
+        }
+        let out = at(i - h);
+        for c in 0..4 {
+            sum[c] -= out[c];
+        }
+    }
+}
+
+/// Applique `passes` moyennes glissantes à chaque ligne et écrit le résultat tourné de 90°.
+fn lines_transposed(src: &[u8], w: usize, h: usize, half: f32, passes: u32) -> Vec<u8> {
+    let mut out = vec![0u8; src.len()];
+    let mut a = vec![[0.0f32; 4]; w];
+    let mut b = a.clone();
+    for y in 0..h {
+        let row = &src[y * w * 4..(y + 1) * w * 4];
+        for (d, s) in a.iter_mut().zip(row.chunks_exact(4)) {
+            *d = [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32];
+        }
+        if half > 0.0 {
+            for _ in 0..passes {
+                box_line(&a, &mut b, half);
+                std::mem::swap(&mut a, &mut b);
+            }
+        }
+        for (x, p) in a.iter().enumerate() {
+            let i = (x * h + y) * 4;
+            for c in 0..4 {
+                out[i + c] = (p[c] + 0.5) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn blur_xy(pm: &mut Pixmap, hx: f32, hy: f32, passes: u32) {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let turned = lines_transposed(pm.data(), w, h, hx, passes);
+    let back = lines_transposed(&turned, h, w, hy, passes);
+    pm.data_mut().copy_from_slice(&back);
+}
+
+/// Traînée le long d'un déplacement horizontal ou vertical.
+fn streak(pm: &mut Pixmap, v: (f32, f32)) {
+    blur_xy(pm, v.0.abs() / 2.0, v.1.abs() / 2.0, 1);
+}
+
+/// Flou doux. Les grands rayons sont calculés sur une image réduite : même aspect, bien plus vite.
+pub fn blur_pixmap(pm: &mut Pixmap, radius: f32) {
+    if radius < 0.3 {
+        return;
+    }
+    let mut f = 1u32;
+    while radius / f as f32 > 9.0 && pm.width().min(pm.height()) / f > 8 {
+        f *= 2;
+    }
+    if f == 1 {
+        blur_xy(pm, radius / 2.0, radius / 2.0, 3);
+        return;
+    }
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let fu = f as usize;
+    // Bord compris : la dernière case peut dépasser l'image, elle compte alors du vide.
+    let (sw, sh) = (w.div_ceil(fu), h.div_ceil(fu));
+    let Some(mut small) = Pixmap::new(sw as u32, sh as u32) else { return };
+    {
+        let src = pm.data();
+        let area = (fu * fu) as u32;
+        let mut sums = vec![[0u32; 4]; sw];
+        for (sy, out) in small.data_mut().chunks_exact_mut(sw * 4).enumerate() {
+            sums.fill([0; 4]);
+            for y in sy * fu..((sy + 1) * fu).min(h) {
+                for (x, p) in src[y * w * 4..(y + 1) * w * 4].chunks_exact(4).enumerate() {
+                    let s = &mut sums[x / fu];
+                    for c in 0..4 {
+                        s[c] += p[c] as u32;
+                    }
+                }
+            }
+            for (d, s) in out.chunks_exact_mut(4).zip(&sums) {
+                for c in 0..4 {
+                    d[c] = ((s[c] + area / 2) / area) as u8;
+                }
+            }
+        }
+    }
+    let r = radius / f as f32;
+    blur_xy(&mut small, r / 2.0, r / 2.0, 3);
+    let s = small.data();
+    let k = 1.0 / f as f32;
+    // Agrandissement bilinéaire.
+    let cols: Vec<(usize, usize, f32)> = (0..w)
+        .map(|x| {
+            let u = ((x as f32 + 0.5) * k - 0.5).max(0.0);
+            let i = (u as usize).min(sw - 1);
+            (i * 4, (i + 1).min(sw - 1) * 4, u - i as f32)
+        })
+        .collect();
+    for (y, row) in pm.data_mut().chunks_exact_mut(w * 4).enumerate() {
+        let v = ((y as f32 + 0.5) * k - 0.5).max(0.0);
+        let j = (v as usize).min(sh - 1);
+        let fy = v - j as f32;
+        let r0 = &s[j * sw * 4..][..sw * 4];
+        let r1 = &s[(j + 1).min(sh - 1) * sw * 4..][..sw * 4];
+        for (d, &(a, b, fx)) in row.chunks_exact_mut(4).zip(&cols) {
+            for c in 0..4 {
+                let top = r0[a + c] as f32 * (1.0 - fx) + r0[b + c] as f32 * fx;
+                let bottom = r1[a + c] as f32 * (1.0 - fx) + r1[b + c] as f32 * fx;
+                d[c] = (top + (bottom - top) * fy + 0.5) as u8;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- fond et grain
+
+/// Bruit fixe et réparti, entre -0,5 et 0,5 : évite les bandes dans les dégradés sombres.
+fn noise(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 13;
+    (h & 0xFFFF) as f32 / 65535.0 - 0.5
+}
+
+type BackKey = (FillMode, Color, Color, u32, u32, u32);
+static BACKS: Mutex<Vec<(BackKey, Arc<Pixmap>)>> = Mutex::new(Vec::new());
+
+fn background(dst: &mut Pixmap, f: &Fill, t: f64) {
+    let (c1, c2) = (f.c1.at(t), f.c2.at(t));
+    let (w, h) = (dst.width(), dst.height());
+    match f.mode {
+        FillMode::None => {}
+        FillMode::Solid => dst.fill(sk(c1, 1.0)),
+        FillMode::Linear | FillMode::Radial => {
+            let key = (f.mode, c1, c2, f.angle.to_bits(), w, h);
+            let hit = BACKS.lock().unwrap().iter().find(|e| e.0 == key).map(|e| e.1.clone());
+            let pm = hit.unwrap_or_else(|| {
+                let pm = Arc::new(gradient(f.mode, c1, c2, f.angle, w, h));
+                let mut m = BACKS.lock().unwrap();
+                if m.len() >= 6 {
+                    m.remove(0);
+                }
+                m.push((key, pm.clone()));
+                pm
+            });
+            dst.data_mut().copy_from_slice(pm.data());
+        }
+    }
+}
+
+fn gradient(mode: FillMode, c1: Color, c2: Color, angle: f32, w: u32, h: u32) -> Pixmap {
+    let mut pm = Pixmap::new(w, h).unwrap();
+    let f = |c: Color| {
+        let a = c.a as f32 / 255.0;
+        [c.r as f32 * a, c.g as f32 * a, c.b as f32 * a, c.a as f32]
+    };
+    let (a, b) = (f(c1), f(c2));
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let (s, c) = angle.to_radians().sin_cos();
+    let len = w as f32 * c.abs() + h as f32 * s.abs();
+    let radius = cx.hypot(cy);
+    for (y, row) in pm.data_mut().chunks_exact_mut(w as usize * 4).enumerate() {
+        let dy = y as f32 + 0.5 - cy;
+        for (x, d) in row.chunks_exact_mut(4).enumerate() {
+            let dx = x as f32 + 0.5 - cx;
+            let t = if mode == FillMode::Linear {
+                (dx * c + dy * s) / len + 0.5
+            } else {
+                dx.hypot(dy) / radius
+            };
+            let t = t.clamp(0.0, 1.0);
+            let n = noise(x as u32, y as u32);
+            d[3] = (a[3] + (b[3] - a[3]) * t + 0.5) as u8;
+            for i in 0..3 {
+                d[i] = ((a[i] + (b[i] - a[i]) * t + n + 0.5).max(0.0) as u8).min(d[3]);
+            }
+        }
+    }
+    pm
+}
+
+/// Grain de papier : fixe, de la même taille apparente quelle que soit la définition.
+fn grain(pm: &mut Pixmap, amount: f32, k: f32) {
+    let w = pm.width() as usize;
+    let cell = (k * 1.25).max(1.0);
+    let amp = amount * 34.0;
+    let cols: Vec<u32> = (0..w).map(|x| (x as f32 / cell) as u32).collect();
+    for (y, row) in pm.data_mut().chunks_exact_mut(w * 4).enumerate() {
+        let v = (y as f32 / cell) as u32;
+        for (d, &u) in row.chunks_exact_mut(4).zip(&cols) {
+            // Un bruit fin et un bruit plus large : l'aspect d'un papier plutôt que d'un écran.
+            let n = noise(u, v) * 0.7 + noise(u / 3 + 7919, v / 3) * 0.3;
+            let n = n * amp;
+            for c in 0..3 {
+                d[c] = (d[c] as f32 + n + 0.5).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::{Motion, Preset, Unit};
+
+    fn project(layers: Vec<Layer>) -> Project {
+        let mut p = Project::blank(Aspect::Square);
+        p.next_id = 100;
+        p.scenes[0].background = Fill::solid(Color::BLACK);
+        p.scenes[0].layers = layers;
+        p
+    }
+
+    fn rect(w: f32, h: f32, c: Color) -> Layer {
+        let kind = Kind::Shape(ShapeProps::new(ShapeKind::Rect, w, h));
+        let mut l = Layer::new(1, "r", kind, 0.0, 5.0);
+        l.pos = vec2(540.0, 540.0).into();
+        l.fill = Fill::solid(c);
+        l
+    }
+
+    fn px(pm: &Pixmap, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * pm.width() + x) * 4) as usize;
+        pm.data()[i..i + 4].try_into().unwrap()
+    }
+
+    fn shot(p: &Project, t: f64, w: u32) -> Pixmap {
+        render(p, t, &Options::fit(p, w))
+    }
+
+    #[test]
+    fn draws_a_shape_where_it_should_be() {
+        let p = project(vec![rect(400.0, 200.0, Color::hex(0xFF3A0A))]);
+        let pm = shot(&p, 1.0, 1080);
+        assert_eq!(px(&pm, 540, 540), [255, 58, 10, 255]);
+        assert_eq!(px(&pm, 345, 445), [255, 58, 10, 255]);
+        assert_eq!(px(&pm, 335, 540), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn same_picture_at_every_size() {
+        let mut l = rect(300.0, 300.0, Color::WHITE);
+        l.rot = 30.0.into();
+        l.tilt_y = 40.0.into();
+        let p = project(vec![l]);
+        let (small, big) = (shot(&p, 1.0, 270), shot(&p, 1.0, 2160));
+        for (x, y) in [(135, 135), (100, 150), (170, 120), (20, 20), (90, 90)] {
+            let (a, b) = (px(&small, x, y)[0], px(&big, x * 8 + 4, y * 8 + 4)[0]);
+            assert!((a as i32 - b as i32).abs() < 40, "({x},{y}) {a} {b}");
+        }
+    }
+
+    #[test]
+    fn rendering_is_repeatable() {
+        let mut p = project(vec![rect(300.0, 300.0, Color::WHITE)]);
+        p.grain = 0.5;
+        p.scenes[0].background = Fill::radial(Color::hex(0x333344), Color::BLACK);
+        assert_eq!(shot(&p, 1.0, 200).data(), shot(&p, 1.0, 200).data());
+    }
+
+    #[test]
+    fn layers_only_show_during_their_time() {
+        let mut l = rect(300.0, 300.0, Color::WHITE);
+        (l.start, l.end) = (1.0, 2.0);
+        let p = project(vec![l]);
+        assert_eq!(px(&shot(&p, 0.5, 108), 54, 54)[0], 0);
+        assert_eq!(px(&shot(&p, 1.5, 108), 54, 54)[0], 255);
+        assert_eq!(px(&shot(&p, 2.0, 108), 54, 54)[0], 0);
+    }
+
+    #[test]
+    fn transparent_export_keeps_an_empty_background() {
+        let p = project(vec![rect(300.0, 300.0, Color::WHITE)]);
+        let o = Options { transparent: true, ..Options::fit(&p, 108) };
+        let pm = render(&p, 1.0, &o);
+        assert_eq!(px(&pm, 5, 5), [0; 4]);
+        assert_eq!(px(&pm, 54, 54), [255; 4]);
+    }
+
+    #[test]
+    fn whip_transition_empties_the_scene_then_shows_the_next() {
+        let mut p = project(vec![rect(300.0, 300.0, Color::WHITE)]);
+        let mut n = p.clone_scene(0);
+        n.background = Fill::solid(Color::hex(0xFF0000));
+        n.layers.clear();
+        p.scenes.push(n);
+        assert_eq!(px(&shot(&p, 4.0, 108), 54, 54), [255; 4]);
+        // Juste avant la coupe, le contenu est sorti et le fond a changé.
+        let end = px(&shot(&p, 4.999, 108), 54, 54);
+        assert!(end[0] > 245 && end[1] < 10, "{end:?}");
+        assert_eq!(px(&shot(&p, 5.0, 108), 54, 54), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn every_transition_starts_on_the_old_scene_and_ends_on_the_new_one() {
+        for (kind, name) in TransitionKind::ALL {
+            for (dir, _) in Dir::ALL {
+                let mut p = project(vec![]);
+                let mut n = p.clone_scene(0);
+                n.background = Fill::solid(Color::WHITE);
+                p.scenes.push(n);
+                p.scenes[0].transition = Transition { kind, dir, dur: 0.5 };
+                assert_eq!(px(&shot(&p, 4.4, 54), 27, 27)[0], 0, "{name}");
+                assert_eq!(px(&shot(&p, 5.0, 54), 27, 27)[0], 255, "{name}");
+                if kind != TransitionKind::Cut {
+                    assert!(px(&shot(&p, 4.999, 54), 27, 27)[0] > 235, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blur_spreads_light_without_losing_much_of_it() {
+        for r in [2.0, 7.5, 40.0] {
+            let mut pm = Pixmap::new(300, 300).unwrap();
+            let c = tiny_skia::Paint { shader: Shader::SolidColor(tiny_skia::Color::WHITE), ..Default::default() };
+            pm.fill_rect(Rect::from_xywh(120.0, 120.0, 60.0, 60.0).unwrap(), &c, Transform::identity(), None);
+            let sum = |p: &Pixmap| p.data().iter().map(|v| *v as f64).sum::<f64>();
+            let before = sum(&pm);
+            blur_pixmap(&mut pm, r);
+            let after = sum(&pm);
+            assert!((after / before - 1.0).abs() < 0.05, "rayon {r} : {before} -> {after}");
+            assert!(px(&pm, 117, 150)[3] > 0);
+        }
+    }
+
+    #[test]
+    fn cutout_adds_a_border_of_the_right_width() {
+        let mut l = rect(200.0, 200.0, Color::hex(0xFF0000));
+        l.cutout = Some(Stroke { color: Color::WHITE, width: 20.0 });
+        let pm = shot(&project(vec![l]), 1.0, 1080);
+        assert_eq!(px(&pm, 540, 540), [255, 0, 0, 255]);
+        assert_eq!(px(&pm, 430, 540), [255; 4]);
+        assert_eq!(px(&pm, 415, 540), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn photo_duotone_uses_the_two_chosen_colors() {
+        let mut src = Pixmap::new(64, 32).unwrap();
+        for (i, d) in src.data_mut().chunks_exact_mut(4).enumerate() {
+            let v = if i % 64 < 32 { 0 } else { 255 };
+            d.copy_from_slice(&[v, v, v, 255]);
+        }
+        let asset = Asset::decode("t.png", src.encode_png().unwrap()).unwrap();
+        let look = PhotoLook {
+            tone: PhotoTone::Duo,
+            dark: Color::hex(0x102030),
+            light: Color::hex(0xF0E0C0),
+            ..Default::default()
+        };
+        let kind = Kind::Image(ImageProps { asset: 9, size: vec2(800.0, 400.0).into(), radius: 0.0, look });
+        let mut l = Layer::new(1, "photo", kind, 0.0, 5.0);
+        l.pos = vec2(540.0, 540.0).into();
+        let mut p = project(vec![l]);
+        p.assets.insert(9, Arc::new(asset));
+        let pm = shot(&p, 1.0, 1080);
+        assert_eq!(px(&pm, 300, 540), [0x10, 0x20, 0x30, 255]);
+        assert_eq!(px(&pm, 800, 540), [0xF0, 0xE0, 0xC0, 255]);
+        assert_eq!(px(&pm, 100, 540), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn words_appear_one_after_another() {
+        let mut l = Layer::new(1, "t", Kind::Text(TextProps::new("MMM MMM", "Inter Tight", 900, 200.0)), 0.0, 5.0);
+        l.pos = vec2(540.0, 540.0).into();
+        l.enter = Some(Motion::new(Preset::Blur, 1.0).by(Unit::Word, 0.9));
+        let p = project(vec![l]);
+        let ink = |t: f64| {
+            let pm = shot(&p, t, 540);
+            let side = |a: u32, b: u32| {
+                (a..b).map(|x| (200..340).map(|y| px(&pm, x, y)[0] as u32).sum::<u32>()).sum::<u32>()
+            };
+            (side(0, 265), side(275, 540))
+        };
+        let (left, right) = ink(0.4);
+        assert!(left > 100_000 && right < 1000, "{left} {right}");
+        let (left, right) = ink(2.0);
+        assert!(left > 100_000 && right > 100_000, "{left} {right}");
+    }
+}

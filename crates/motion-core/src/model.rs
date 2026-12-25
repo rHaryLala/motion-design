@@ -1,0 +1,1444 @@
+//! Le projet et ses calques, tels qu'ils sont enregistrés dans un fichier `.motion`.
+
+use crate::anim::{Anim, Lerp};
+use crate::presets::{LoopMotion, Motion};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+pub const FORMAT_VERSION: u32 = 1;
+
+// ---------------------------------------------------------------- couleurs
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Color {
+    pub const WHITE: Color = Color::hex(0xFFFFFF);
+    pub const BLACK: Color = Color::hex(0x000000);
+    pub const CLEAR: Color = Color { r: 0, g: 0, b: 0, a: 0 };
+
+    pub const fn hex(rgb: u32) -> Color {
+        Color { r: (rgb >> 16) as u8, g: (rgb >> 8) as u8, b: rgb as u8, a: 255 }
+    }
+
+    pub const fn alpha(self, a: u8) -> Color {
+        Color { a, ..self }
+    }
+
+    /// Assombrit (< 1) ou éclaircit (> 1) sans toucher à l'opacité.
+    pub fn shade(self, k: f32) -> Color {
+        let f = |c: u8| {
+            if k <= 1.0 {
+                (c as f32 * k) as u8
+            } else {
+                (c as f32 + (255.0 - c as f32) * (k - 1.0).min(1.0)) as u8
+            }
+        };
+        Color { r: f(self.r), g: f(self.g), b: f(self.b), a: self.a }
+    }
+
+    pub fn to_hex(self) -> String {
+        if self.a == 255 {
+            format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+        } else {
+            format!("#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a)
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Color> {
+        let s = s.trim().trim_start_matches('#');
+        if !s.is_ascii() {
+            return None;
+        }
+        let n = u32::from_str_radix(s, 16).ok()?;
+        match s.len() {
+            6 => Some(Color::hex(n)),
+            8 => Some(Color::hex(n >> 8).alpha(n as u8)),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for Color {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Color::parse(&s).ok_or_else(|| serde::de::Error::custom(format!("couleur invalide : {s}")))
+    }
+}
+
+impl Lerp for Color {
+    fn lerp(&self, o: &Color, p: f32) -> Color {
+        let f = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * p).round().clamp(0.0, 255.0) as u8;
+        Color { r: f(self.r, o.r), g: f(self.g, o.g), b: f(self.b, o.b), a: f(self.a, o.a) }
+    }
+}
+
+// ---------------------------------------------------------------- vecteurs
+
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+pub const fn vec2(x: f32, y: f32) -> Vec2 {
+    Vec2 { x, y }
+}
+
+impl Lerp for Vec2 {
+    fn lerp(&self, o: &Vec2, p: f32) -> Vec2 {
+        vec2(self.x.lerp(&o.x, p), self.y.lerp(&o.y, p))
+    }
+}
+
+// ---------------------------------------------------------------- apparence
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FillMode {
+    None,
+    Solid,
+    Linear,
+    Radial,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fill {
+    pub mode: FillMode,
+    pub c1: Anim<Color>,
+    pub c2: Anim<Color>,
+    /// Degrés, 0 = de gauche à droite, 90 = de haut en bas.
+    pub angle: f32,
+}
+
+impl Fill {
+    pub fn solid(c: Color) -> Fill {
+        Fill { mode: FillMode::Solid, c1: c.into(), c2: c.shade(0.5).into(), angle: 90.0 }
+    }
+    pub fn linear(a: Color, b: Color, angle: f32) -> Fill {
+        Fill { mode: FillMode::Linear, c1: a.into(), c2: b.into(), angle }
+    }
+    pub fn radial(inner: Color, outer: Color) -> Fill {
+        Fill { mode: FillMode::Radial, c1: inner.into(), c2: outer.into(), angle: 0.0 }
+    }
+    pub fn none() -> Fill {
+        Fill { mode: FillMode::None, ..Fill::solid(Color::WHITE) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stroke {
+    pub color: Color,
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shadow {
+    pub color: Color,
+    pub offset: Vec2,
+    pub blur: f32,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Shadow { color: Color::BLACK.alpha(140), offset: vec2(0.0, 12.0), blur: 24.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Glow {
+    pub color: Color,
+    pub radius: f32,
+    /// 0..2
+    pub strength: f32,
+}
+
+impl Default for Glow {
+    fn default() -> Self {
+        Glow { color: Color::hex(0x4DA3FF), radius: 40.0, strength: 1.0 }
+    }
+}
+
+/// Reflet lumineux qui traverse le calque.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shine {
+    pub color: Color,
+    /// Premier passage, en secondes depuis le début du calque.
+    pub delay: f32,
+    /// Durée d'un passage.
+    pub sweep: f32,
+    /// Temps entre deux passages.
+    pub every: f32,
+    /// Largeur de la bande, en part de la largeur du calque.
+    pub width: f32,
+}
+
+impl Default for Shine {
+    fn default() -> Self {
+        Shine { color: Color::WHITE.alpha(200), delay: 1.0, sweep: 0.8, every: 3.0, width: 0.25 }
+    }
+}
+
+/// Épaisseur 3D : le calque est extrudé vers l'arrière.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Extrude {
+    pub depth: f32,
+    pub color: Color,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Blend {
+    #[default]
+    Normal,
+    Screen,
+    Add,
+    Multiply,
+    Overlay,
+}
+
+impl Blend {
+    pub const ALL: [(Blend, &'static str); 5] = [
+        (Blend::Normal, "Normal"),
+        (Blend::Screen, "Éclaircir"),
+        (Blend::Add, "Lumière"),
+        (Blend::Multiply, "Assombrir"),
+        (Blend::Overlay, "Incruster"),
+    ];
+}
+
+// ---------------------------------------------------------------- contenus
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextProps {
+    pub text: String,
+    pub font: String,
+    pub weight: u16,
+    #[serde(default)]
+    pub italic: bool,
+    pub size: f32,
+    /// Espacement des lettres, en millièmes de la taille.
+    #[serde(default)]
+    pub tracking: f32,
+    pub line_height: f32,
+    pub align: Align,
+    #[serde(default)]
+    pub caps: bool,
+    /// Bandeau défilant : pixels par seconde, 0 = texte fixe.
+    #[serde(default)]
+    pub ticker: f32,
+    /// Largeur visible du bandeau.
+    #[serde(default)]
+    pub ticker_width: f32,
+}
+
+impl TextProps {
+    pub fn new(text: &str, font: &str, weight: u16, size: f32) -> TextProps {
+        TextProps {
+            text: text.into(),
+            font: font.into(),
+            weight,
+            italic: false,
+            size,
+            tracking: 0.0,
+            line_height: 1.1,
+            align: Align::Center,
+            caps: false,
+            ticker: 0.0,
+            ticker_width: 1200.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShapeKind {
+    Rect,
+    Ellipse,
+    Triangle,
+    Polygon,
+    Star,
+    Ring,
+    Arrow,
+    Line,
+    Cross,
+}
+
+impl ShapeKind {
+    pub const ALL: [(ShapeKind, &'static str); 9] = [
+        (ShapeKind::Rect, "Rectangle"),
+        (ShapeKind::Ellipse, "Cercle"),
+        (ShapeKind::Triangle, "Triangle"),
+        (ShapeKind::Polygon, "Polygone"),
+        (ShapeKind::Star, "Étoile"),
+        (ShapeKind::Ring, "Anneau"),
+        (ShapeKind::Arrow, "Flèche"),
+        (ShapeKind::Line, "Ligne"),
+        (ShapeKind::Cross, "Croix"),
+    ];
+    pub fn label(self) -> &'static str {
+        Self::ALL.iter().find(|(k, _)| *k == self).unwrap().1
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShapeProps {
+    pub shape: ShapeKind,
+    pub size: Anim<Vec2>,
+    /// Rayon des coins (rectangle).
+    #[serde(default)]
+    pub radius: f32,
+    /// Biseau horizontal en pixels (rectangle) : les bords penchés des habillages news.
+    #[serde(default)]
+    pub slant: f32,
+    /// Nombre de côtés ou de branches.
+    #[serde(default = "five")]
+    pub sides: u32,
+    /// Étoile et anneau : taille intérieure, 0..1.
+    #[serde(default = "half")]
+    pub inner: f32,
+    /// Anneau : portion dessinée, 0..1.
+    #[serde(default = "full")]
+    pub sweep: Anim<f32>,
+}
+
+fn five() -> u32 {
+    5
+}
+fn half() -> f32 {
+    0.5
+}
+fn full() -> Anim<f32> {
+    1.0.into()
+}
+
+impl ShapeProps {
+    pub fn new(shape: ShapeKind, w: f32, h: f32) -> ShapeProps {
+        ShapeProps {
+            shape,
+            size: vec2(w, h).into(),
+            radius: 0.0,
+            slant: 0.0,
+            sides: 5,
+            inner: 0.5,
+            sweep: 1.0.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImageProps {
+    pub asset: u64,
+    pub size: Anim<Vec2>,
+    #[serde(default)]
+    pub radius: f32,
+    #[serde(default)]
+    pub look: PhotoLook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PhotoTone {
+    #[default]
+    Original,
+    Mono,
+    Duo,
+}
+
+/// Traitement d'image façon affiche imprimée.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhotoLook {
+    pub tone: PhotoTone,
+    /// Couleur des ombres et des lumières (deux tons).
+    pub dark: Color,
+    pub light: Color,
+    /// 0 = inchangé, 1 = très contrasté.
+    pub contrast: f32,
+    /// Force de la trame de points, 0..1.
+    pub halftone: f32,
+    /// Écart entre deux points de trame, en pixels.
+    pub dot: f32,
+}
+
+impl Default for PhotoLook {
+    fn default() -> Self {
+        PhotoLook {
+            tone: PhotoTone::Original,
+            dark: Color::hex(0x141210),
+            light: Color::hex(0xF3E6C8),
+            contrast: 0.0,
+            halftone: 0.0,
+            dot: 7.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GlobeStyle {
+    Dots,
+    Solid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GlobeProps {
+    pub style: GlobeStyle,
+    pub radius: f32,
+    /// Degrés par seconde.
+    pub speed: f32,
+    /// Longitude face à nous au début.
+    pub longitude: f32,
+    /// Inclinaison vers nous, en degrés.
+    pub latitude: f32,
+    pub ocean: Color,
+    pub grid: Color,
+    /// Taille des points, 1 = normal.
+    pub dot: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DecorStyle {
+    Particles,
+    Streaks,
+    Stripes,
+    Grid,
+    Rays,
+    Blobs,
+}
+
+impl DecorStyle {
+    pub const ALL: [(DecorStyle, &'static str); 6] = [
+        (DecorStyle::Blobs, "Dégradé vivant"),
+        (DecorStyle::Particles, "Particules"),
+        (DecorStyle::Streaks, "Faisceaux"),
+        (DecorStyle::Stripes, "Bandes"),
+        (DecorStyle::Grid, "Grille"),
+        (DecorStyle::Rays, "Rayons"),
+    ];
+    pub fn label(self) -> &'static str {
+        Self::ALL.iter().find(|(k, _)| *k == self).unwrap().1
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecorProps {
+    pub style: DecorStyle,
+    pub size: Vec2,
+    pub count: u32,
+    /// Taille de chaque élément, 1 = normal.
+    pub scale: f32,
+    /// Vitesse, 1 = normal, 0 = immobile.
+    pub speed: f32,
+    /// Inclinaison en degrés.
+    pub angle: f32,
+    pub seed: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Kind {
+    Text(TextProps),
+    Shape(ShapeProps),
+    Image(ImageProps),
+    Globe(GlobeProps),
+    Decor(DecorProps),
+}
+
+// ---------------------------------------------------------------- calque
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layer {
+    pub id: u64,
+    pub name: String,
+    pub kind: Kind,
+    #[serde(default = "yes")]
+    pub visible: bool,
+    #[serde(default)]
+    pub locked: bool,
+    pub start: f64,
+    pub end: f64,
+
+    pub pos: Anim<Vec2>,
+    /// 1 = 100 %.
+    pub scale: Anim<Vec2>,
+    pub rot: Anim<f32>,
+    /// Inclinaison 3D autour de l'axe horizontal, en degrés.
+    pub tilt_x: Anim<f32>,
+    /// Inclinaison 3D autour de l'axe vertical, en degrés.
+    pub tilt_y: Anim<f32>,
+    pub opacity: Anim<f32>,
+    pub blur: Anim<f32>,
+
+    pub fill: Fill,
+    #[serde(default)]
+    pub stroke: Option<Stroke>,
+    #[serde(default)]
+    pub extrude: Option<Extrude>,
+    /// Contour façon papier découpé, autour de la silhouette entière.
+    #[serde(default)]
+    pub cutout: Option<Stroke>,
+    #[serde(default)]
+    pub shadow: Option<Shadow>,
+    #[serde(default)]
+    pub glow: Option<Glow>,
+    #[serde(default)]
+    pub shine: Option<Shine>,
+    #[serde(default)]
+    pub blend: Blend,
+
+    #[serde(default)]
+    pub enter: Option<Motion>,
+    #[serde(default)]
+    pub repeat: Option<LoopMotion>,
+    #[serde(default)]
+    pub exit: Option<Motion>,
+    #[serde(default)]
+    pub motion_blur: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Les propriétés animables, pour les parcourir sans connaître leur type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Prop {
+    Pos,
+    Scale,
+    Rot,
+    TiltX,
+    TiltY,
+    Opacity,
+    Blur,
+    Color1,
+    Color2,
+    Size,
+    Sweep,
+}
+
+impl Prop {
+    pub const ALL: [Prop; 11] = [
+        Prop::Pos,
+        Prop::Size,
+        Prop::Scale,
+        Prop::Rot,
+        Prop::TiltX,
+        Prop::TiltY,
+        Prop::Opacity,
+        Prop::Blur,
+        Prop::Color1,
+        Prop::Color2,
+        Prop::Sweep,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Prop::Pos => "Position",
+            Prop::Scale => "Échelle",
+            Prop::Rot => "Rotation",
+            Prop::TiltX => "Bascule avant",
+            Prop::TiltY => "Bascule côté",
+            Prop::Opacity => "Opacité",
+            Prop::Blur => "Flou",
+            Prop::Color1 => "Couleur",
+            Prop::Color2 => "Couleur 2",
+            Prop::Size => "Taille",
+            Prop::Sweep => "Portion",
+        }
+    }
+}
+
+/// Applique la même opération à l'image clé d'une propriété, quel que soit son type.
+macro_rules! with_prop {
+    ($layer:expr, $prop:expr, $a:ident => $body:expr, $none:expr) => {
+        match $prop {
+            Prop::Pos => { let $a = $layer.pos; $body }
+            Prop::Scale => { let $a = $layer.scale; $body }
+            Prop::Rot => { let $a = $layer.rot; $body }
+            Prop::TiltX => { let $a = $layer.tilt_x; $body }
+            Prop::TiltY => { let $a = $layer.tilt_y; $body }
+            Prop::Opacity => { let $a = $layer.opacity; $body }
+            Prop::Blur => { let $a = $layer.blur; $body }
+            Prop::Color1 => { let $a = $layer.c1; $body }
+            Prop::Color2 => { let $a = $layer.c2; $body }
+            Prop::Size => match $layer.size { Some($a) => $body, None => $none },
+            Prop::Sweep => match $layer.sweep { Some($a) => $body, None => $none },
+        }
+    };
+}
+
+struct PropsRef<'a> {
+    pos: &'a Anim<Vec2>,
+    scale: &'a Anim<Vec2>,
+    rot: &'a Anim<f32>,
+    tilt_x: &'a Anim<f32>,
+    tilt_y: &'a Anim<f32>,
+    opacity: &'a Anim<f32>,
+    blur: &'a Anim<f32>,
+    c1: &'a Anim<Color>,
+    c2: &'a Anim<Color>,
+    size: Option<&'a Anim<Vec2>>,
+    sweep: Option<&'a Anim<f32>>,
+}
+
+struct PropsMut<'a> {
+    pos: &'a mut Anim<Vec2>,
+    scale: &'a mut Anim<Vec2>,
+    rot: &'a mut Anim<f32>,
+    tilt_x: &'a mut Anim<f32>,
+    tilt_y: &'a mut Anim<f32>,
+    opacity: &'a mut Anim<f32>,
+    blur: &'a mut Anim<f32>,
+    c1: &'a mut Anim<Color>,
+    c2: &'a mut Anim<Color>,
+    size: Option<&'a mut Anim<Vec2>>,
+    sweep: Option<&'a mut Anim<f32>>,
+}
+
+impl Layer {
+    pub fn new(id: u64, name: &str, kind: Kind, start: f64, end: f64) -> Layer {
+        Layer {
+            id,
+            name: name.into(),
+            kind,
+            visible: true,
+            locked: false,
+            start,
+            end,
+            pos: vec2(0.0, 0.0).into(),
+            scale: vec2(1.0, 1.0).into(),
+            rot: 0.0.into(),
+            tilt_x: 0.0.into(),
+            tilt_y: 0.0.into(),
+            opacity: 1.0.into(),
+            blur: 0.0.into(),
+            fill: Fill::solid(Color::WHITE),
+            stroke: None,
+            extrude: None,
+            cutout: None,
+            shadow: None,
+            glow: None,
+            shine: None,
+            blend: Blend::Normal,
+            enter: None,
+            repeat: None,
+            exit: None,
+            motion_blur: false,
+        }
+    }
+
+    pub fn len(&self) -> f64 {
+        self.end - self.start
+    }
+
+    pub fn active_at(&self, t: f64) -> bool {
+        self.visible && t >= self.start - 1e-9 && t < self.end - 1e-9
+    }
+
+    pub fn text(&self) -> Option<&TextProps> {
+        match &self.kind {
+            Kind::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn props(&self) -> PropsRef<'_> {
+        let (size, sweep) = match &self.kind {
+            Kind::Shape(s) => (Some(&s.size), Some(&s.sweep)),
+            Kind::Image(i) => (Some(&i.size), None),
+            _ => (None, None),
+        };
+        PropsRef {
+            pos: &self.pos,
+            scale: &self.scale,
+            rot: &self.rot,
+            tilt_x: &self.tilt_x,
+            tilt_y: &self.tilt_y,
+            opacity: &self.opacity,
+            blur: &self.blur,
+            c1: &self.fill.c1,
+            c2: &self.fill.c2,
+            size,
+            sweep,
+        }
+    }
+
+    fn props_mut(&mut self) -> PropsMut<'_> {
+        let (size, sweep) = match &mut self.kind {
+            Kind::Shape(s) => (Some(&mut s.size), Some(&mut s.sweep)),
+            Kind::Image(i) => (Some(&mut i.size), None),
+            _ => (None, None),
+        };
+        PropsMut {
+            pos: &mut self.pos,
+            scale: &mut self.scale,
+            rot: &mut self.rot,
+            tilt_x: &mut self.tilt_x,
+            tilt_y: &mut self.tilt_y,
+            opacity: &mut self.opacity,
+            blur: &mut self.blur,
+            c1: &mut self.fill.c1,
+            c2: &mut self.fill.c2,
+            size,
+            sweep,
+        }
+    }
+
+    /// Instants (relatifs au calque) des images clés d'une propriété.
+    pub fn key_times(&self, prop: Prop) -> Vec<f64> {
+        let p = self.props();
+        with_prop!(p, prop, a => a.keys.iter().map(|k| k.t).collect(), Vec::new())
+    }
+
+    pub fn animated_props(&self) -> Vec<Prop> {
+        Prop::ALL.into_iter().filter(|p| !self.key_times(*p).is_empty()).collect()
+    }
+
+    /// Déplace les images clés choisies d'une même propriété, puis les remet en ordre.
+    pub fn move_key(&mut self, prop: Prop, from: f64, to: f64) {
+        let p = self.props_mut();
+        with_prop!(p, prop, a => {
+            if let Some(i) = a.key_index(from) {
+                let mut k = a.keys.remove(i);
+                if let Some(j) = a.key_index(to) {
+                    a.keys.remove(j);
+                }
+                k.t = to;
+                let j = a.keys.partition_point(|o| o.t < to);
+                a.keys.insert(j, k);
+            }
+        }, ())
+    }
+
+    pub fn remove_key(&mut self, prop: Prop, t: f64) {
+        let p = self.props_mut();
+        with_prop!(p, prop, a => {
+            if let Some(i) = a.key_index(t) {
+                a.remove_key(i);
+            }
+        }, ())
+    }
+
+    pub fn key_ease(&self, prop: Prop, t: f64) -> Option<crate::Ease> {
+        let p = self.props();
+        with_prop!(p, prop, a => a.key_index(t).map(|i| a.keys[i].ease), None)
+    }
+
+    pub fn set_key_ease(&mut self, prop: Prop, t: f64, ease: crate::Ease) {
+        let p = self.props_mut();
+        with_prop!(p, prop, a => {
+            if let Some(i) = a.key_index(t) {
+                a.keys[i].ease = ease;
+            }
+        }, ())
+    }
+
+    pub fn shift_keys(&mut self, dt: f64) {
+        for prop in Prop::ALL {
+            let p = self.props_mut();
+            with_prop!(p, prop, a => a.shift_keys(dt), ())
+        }
+    }
+
+    /// Rogne le début en laissant les images clés à la même place dans la vidéo.
+    pub fn trim_start(&mut self, start: f64) {
+        let dt = self.start - start;
+        self.start = start;
+        self.shift_keys(dt);
+    }
+
+    /// Coupe le calque en deux à l'instant `t` de la vidéo ; renvoie la seconde moitié.
+    pub fn split(&mut self, t: f64, new_id: u64) -> Option<Layer> {
+        if t <= self.start + 0.05 || t >= self.end - 0.05 {
+            return None;
+        }
+        let mut b = self.clone();
+        b.id = new_id;
+        b.trim_start(t);
+        b.enter = None;
+        self.end = t;
+        self.exit = None;
+        Some(b)
+    }
+
+    /// Visite toutes les couleurs visibles du calque.
+    pub fn for_each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
+        let has_fill = !matches!(self.kind, Kind::Image(_)) && self.fill.mode != FillMode::None;
+        if has_fill {
+            self.fill.c1.map(&mut *f);
+            if matches!(self.fill.mode, FillMode::Linear | FillMode::Radial) {
+                self.fill.c2.map(&mut *f);
+            }
+        }
+        if let Some(s) = &mut self.stroke {
+            f(&mut s.color);
+        }
+        if let Some(e) = &mut self.extrude {
+            f(&mut e.color);
+        }
+        if let Some(c) = &mut self.cutout {
+            f(&mut c.color);
+        }
+        if let Some(g) = &mut self.glow {
+            f(&mut g.color);
+        }
+        match &mut self.kind {
+            Kind::Globe(g) => {
+                f(&mut g.ocean);
+                f(&mut g.grid);
+            }
+            Kind::Image(i) if i.look.tone == PhotoTone::Duo => {
+                f(&mut i.look.dark);
+                f(&mut i.look.light);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- images importées
+
+/// Une image importée, gardée telle quelle dans le projet pour qu'il reste déplaçable.
+#[derive(Debug)]
+pub struct Asset {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub image: tiny_skia::Pixmap,
+    /// Versions réduites de moitié en moitié, pour rester net une fois rétréci.
+    mips: std::sync::OnceLock<Vec<tiny_skia::Pixmap>>,
+}
+
+impl Asset {
+    pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Asset, String> {
+        let img = image::load_from_memory(&bytes)
+            .map_err(|e| format!("Image illisible ({name}) : {e}"))?
+            .into_rgba8();
+        let (w, h) = img.dimensions();
+        let mut pm = tiny_skia::Pixmap::new(w, h).ok_or("Image vide")?;
+        for (d, s) in pm.data_mut().chunks_exact_mut(4).zip(img.as_raw().chunks_exact(4)) {
+            let a = s[3] as u16;
+            for c in 0..3 {
+                d[c] = ((s[c] as u16 * a + 127) / 255) as u8;
+            }
+            d[3] = s[3];
+        }
+        Ok(Asset { name: name.into(), bytes, image: pm, mips: Default::default() })
+    }
+
+    /// Niveau le plus réduit qui garde au moins un pixel source par pixel affiché.
+    /// `scale` : pixels affichés par pixel d'image.
+    pub fn level(&self, scale: f32) -> &tiny_skia::Pixmap {
+        let mips = self.mips.get_or_init(|| {
+            let mut out: Vec<tiny_skia::Pixmap> = Vec::new();
+            while let Some(m) = halve(out.last().unwrap_or(&self.image)) {
+                out.push(m);
+            }
+            out
+        });
+        let n = (1.0 / scale.max(1e-4)).log2().floor() as i32;
+        if n <= 0 { &self.image } else { mips.get(n as usize - 1).or(mips.last()).unwrap_or(&self.image) }
+    }
+}
+
+fn halve(p: &tiny_skia::Pixmap) -> Option<tiny_skia::Pixmap> {
+    let (w, h) = (p.width() as usize, p.height() as usize);
+    let (nw, nh) = (w / 2, h / 2);
+    if nw < 8 || nh < 8 {
+        return None;
+    }
+    let mut out = tiny_skia::Pixmap::new(nw as u32, nh as u32)?;
+    let src = p.data();
+    for (y, row) in out.data_mut().chunks_exact_mut(nw * 4).enumerate() {
+        for x in 0..nw {
+            for c in 0..4 {
+                let i = (y * 2 * w + x * 2) * 4 + c;
+                let s = src[i] as u16 + src[i + 4] as u16;
+                let s = s + src[i + w * 4] as u16 + src[i + w * 4 + 4] as u16;
+                row[x * 4 + c] = ((s + 2) / 4) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
+#[derive(Serialize, Deserialize)]
+struct AssetFile {
+    name: String,
+    data: String,
+}
+
+fn save_assets<S: Serializer>(m: &BTreeMap<u64, Arc<Asset>>, s: S) -> Result<S::Ok, S::Error> {
+    use base64::Engine;
+    s.collect_map(m.iter().map(|(id, a)| {
+        let data = base64::engine::general_purpose::STANDARD.encode(&a.bytes);
+        (id, AssetFile { name: a.name.clone(), data })
+    }))
+}
+
+fn load_assets<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, Arc<Asset>>, D::Error> {
+    use base64::Engine;
+    use serde::de::Error;
+    let raw = BTreeMap::<u64, AssetFile>::deserialize(d)?;
+    raw.into_iter()
+        .map(|(id, a)| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&a.data)
+                .map_err(D::Error::custom)?;
+            Ok((id, Arc::new(Asset::decode(&a.name, bytes).map_err(D::Error::custom)?)))
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- scènes
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Dir {
+    #[default]
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Dir {
+    pub const ALL: [(Dir, &'static str); 4] = [
+        (Dir::Up, "Haut"),
+        (Dir::Down, "Bas"),
+        (Dir::Left, "Gauche"),
+        (Dir::Right, "Droite"),
+    ];
+    /// Sens du mouvement, y vers le bas.
+    pub fn vec(self) -> Vec2 {
+        match self {
+            Dir::Up => vec2(0.0, -1.0),
+            Dir::Down => vec2(0.0, 1.0),
+            Dir::Left => vec2(-1.0, 0.0),
+            Dir::Right => vec2(1.0, 0.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TransitionKind {
+    Cut,
+    Fade,
+    #[default]
+    Whip,
+    Panel,
+    Zoom,
+}
+
+impl TransitionKind {
+    pub const ALL: [(TransitionKind, &'static str); 5] = [
+        (TransitionKind::Whip, "Balayage"),
+        (TransitionKind::Panel, "Volet"),
+        (TransitionKind::Zoom, "Zoom"),
+        (TransitionKind::Fade, "Fondu"),
+        (TransitionKind::Cut, "Coupe"),
+    ];
+}
+
+/// Passage à la scène suivante. Il occupe la fin de la scène, sans changer sa durée.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Transition {
+    pub kind: TransitionKind,
+    pub dir: Dir,
+    pub dur: f32,
+}
+
+impl Default for Transition {
+    fn default() -> Self {
+        Transition { kind: TransitionKind::Whip, dir: Dir::Up, dur: 0.35 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    pub id: u64,
+    pub name: String,
+    pub duration: f64,
+    pub background: Fill,
+    /// Du plus lointain au plus proche. Les temps sont relatifs au début de la scène.
+    pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub transition: Transition,
+    /// Avancée lente de la caméra sur toute la scène : 0.05 = 5 % plus grand à la fin.
+    #[serde(default)]
+    pub drift: f32,
+}
+
+impl Scene {
+    pub fn new(id: u64, name: &str, duration: f64, background: Fill) -> Scene {
+        Scene {
+            id,
+            name: name.into(),
+            duration,
+            background,
+            layers: Vec::new(),
+            transition: Transition::default(),
+            drift: 0.0,
+        }
+    }
+
+    pub fn layer(&self, id: u64) -> Option<&Layer> {
+        self.layers.iter().find(|l| l.id == id)
+    }
+
+    pub fn layer_mut(&mut self, id: u64) -> Option<&mut Layer> {
+        self.layers.iter_mut().find(|l| l.id == id)
+    }
+
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        self.layers.iter().position(|l| l.id == id)
+    }
+
+    /// Change la durée ; les calques qui allaient jusqu'au bout suivent.
+    pub fn set_duration(&mut self, d: f64) {
+        let old = self.duration;
+        self.duration = d.max(MIN_SCENE);
+        for l in &mut self.layers {
+            if (l.end - old).abs() < 1e-3 {
+                l.end = self.duration.max(l.start + 0.1);
+            }
+        }
+    }
+
+    pub fn for_each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
+        if self.background.mode != FillMode::None {
+            self.background.c1.map(&mut *f);
+            if self.background.mode != FillMode::Solid {
+                self.background.c2.map(&mut *f);
+            }
+        }
+        for l in &mut self.layers {
+            l.for_each_color(f);
+        }
+    }
+}
+
+pub const MIN_SCENE: f64 = 0.2;
+
+// ---------------------------------------------------------------- projet
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub version: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub scenes: Vec<Scene>,
+    /// Grain de papier sur toute l'image, 0..1.
+    #[serde(default)]
+    pub grain: f32,
+    #[serde(default, serialize_with = "save_assets", deserialize_with = "load_assets")]
+    pub assets: BTreeMap<u64, Arc<Asset>>,
+    pub next_id: u64,
+}
+
+impl PartialEq for Project {
+    fn eq(&self, o: &Project) -> bool {
+        self.name == o.name
+            && (self.width, self.height, self.fps) == (o.width, o.height, o.fps)
+            && self.grain == o.grain
+            && self.scenes == o.scenes
+            && self.next_id == o.next_id
+            && self.assets.keys().eq(o.assets.keys())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aspect {
+    Wide,
+    Tall,
+    Square,
+}
+
+impl Aspect {
+    pub const ALL: [(Aspect, &'static str); 3] = [
+        (Aspect::Tall, "9:16  Reels, TikTok"),
+        (Aspect::Wide, "16:9  YouTube, TV"),
+        (Aspect::Square, "1:1  Carré"),
+    ];
+    pub fn size(self) -> (u32, u32) {
+        match self {
+            Aspect::Wide => (1920, 1080),
+            Aspect::Tall => (1080, 1920),
+            Aspect::Square => (1080, 1080),
+        }
+    }
+}
+
+impl Project {
+    /// Un projet vide, sans aucune scène.
+    pub fn empty(name: &str, width: u32, height: u32) -> Project {
+        Project {
+            version: FORMAT_VERSION,
+            name: name.into(),
+            width,
+            height,
+            fps: 30,
+            scenes: Vec::new(),
+            grain: 0.0,
+            assets: BTreeMap::new(),
+            next_id: 1,
+        }
+    }
+
+    /// Une page blanche prête à l'emploi : une scène de cinq secondes.
+    pub fn blank(aspect: Aspect) -> Project {
+        let (w, h) = aspect.size();
+        let mut p = Project::empty("Sans titre", w, h);
+        let id = p.new_id();
+        p.scenes.push(Scene::new(id, "Scène 1", 5.0, Fill::solid(Color::hex(0xF1E3C6))));
+        p
+    }
+
+    pub fn new_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.scenes.iter().map(|s| s.duration).sum()
+    }
+
+    pub fn frame_count(&self, fps: u32) -> u32 {
+        ((self.duration() * fps as f64).round() as u32).max(1)
+    }
+
+    pub fn scene_start(&self, i: usize) -> f64 {
+        self.scenes[..i].iter().map(|s| s.duration).sum()
+    }
+
+    /// Scène affichée à l'instant `t` de la vidéo, et temps écoulé dans cette scène.
+    pub fn locate(&self, t: f64) -> Option<(usize, f64)> {
+        let mut start = 0.0;
+        for (i, s) in self.scenes.iter().enumerate() {
+            if t < start + s.duration - 1e-9 || i + 1 == self.scenes.len() {
+                return Some((i, (t - start).clamp(0.0, s.duration)));
+            }
+            start += s.duration;
+        }
+        None
+    }
+
+    /// Copie une scène avec de nouveaux identifiants, prête à être insérée.
+    pub fn clone_scene(&mut self, i: usize) -> Scene {
+        let mut s = self.scenes[i].clone();
+        s.id = self.new_id();
+        for l in &mut s.layers {
+            l.id = self.new_id();
+        }
+        s
+    }
+
+    /// Ajoute les scènes d'un autre projet après la scène `after`, adaptées au format.
+    pub fn insert_from(&mut self, mut other: Project, at: usize) -> usize {
+        other.set_size(self.width, self.height);
+        let mut asset_ids = BTreeMap::new();
+        for (id, a) in std::mem::take(&mut other.assets) {
+            let new = self.new_id();
+            self.assets.insert(new, a);
+            asset_ids.insert(id, new);
+        }
+        let n = other.scenes.len();
+        for (k, mut s) in other.scenes.into_iter().enumerate() {
+            s.id = self.new_id();
+            for l in &mut s.layers {
+                l.id = self.new_id();
+                if let Kind::Image(i) = &mut l.kind {
+                    i.asset = asset_ids.get(&i.asset).copied().unwrap_or(0);
+                }
+            }
+            self.scenes.insert((at + k).min(self.scenes.len()), s);
+        }
+        n
+    }
+
+    /// Couleurs du projet, sans doublon, de la plus utilisée à la moins utilisée.
+    pub fn palette(&self) -> Vec<Color> {
+        let mut seen: Vec<(Color, usize)> = Vec::new();
+        for s in &self.scenes {
+            s.clone().for_each_color(&mut |c| match seen.iter_mut().find(|(o, _)| o == c) {
+                Some(e) => e.1 += 1,
+                None => seen.push((*c, 1)),
+            });
+        }
+        seen.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        seen.into_iter().map(|(c, _)| c).collect()
+    }
+
+    /// Remplace une couleur partout où elle est utilisée.
+    pub fn replace_color(&mut self, from: Color, to: Color) {
+        for s in &mut self.scenes {
+            s.for_each_color(&mut |c| {
+                if *c == from {
+                    *c = to;
+                }
+            });
+        }
+    }
+
+    /// Change le format en gardant le contenu centré et entièrement visible.
+    pub fn set_size(&mut self, w: u32, h: u32) {
+        let (ow, oh) = (self.width as f32, self.height as f32);
+        let (nw, nh) = (w as f32, h as f32);
+        if (ow, oh) == (nw, nh) {
+            return;
+        }
+        let k = (nw / ow).min(nh / oh);
+        for l in self.scenes.iter_mut().flat_map(|s| &mut s.layers) {
+            // Les éléments plein cadre continuent de couvrir tout le cadre.
+            let covers = |z: Vec2| z.x >= ow * 0.98 && z.y >= oh * 0.98;
+            let full = match &l.kind {
+                Kind::Decor(d) => covers(d.size),
+                Kind::Shape(s) => covers(s.size.v),
+                Kind::Image(i) => covers(i.size.v),
+                _ => false,
+            };
+            l.pos.map(|p| {
+                *p = vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0)
+            });
+            if full {
+                let stretch = |z: Vec2| vec2(z.x * nw / ow, z.y * nh / oh);
+                match &mut l.kind {
+                    Kind::Decor(d) => d.size = stretch(d.size),
+                    Kind::Shape(s) => s.size.map(|z| *z = stretch(*z)),
+                    Kind::Image(i) => {
+                        let cover = (nw / ow).max(nh / oh);
+                        i.size.map(|z| *z = vec2(z.x * cover, z.y * cover));
+                    }
+                    _ => {}
+                }
+            } else {
+                l.scale.map(|s| *s = vec2(s.x * k, s.y * k));
+            }
+        }
+        (self.width, self.height) = (w, h);
+    }
+
+    /// Retire les images qui ne sont plus utilisées nulle part.
+    pub fn drop_unused_assets(&mut self) {
+        let used: Vec<u64> = self
+            .scenes
+            .iter()
+            .flat_map(|s| &s.layers)
+            .filter_map(|l| match &l.kind {
+                Kind::Image(i) => Some(i.asset),
+                _ => None,
+            })
+            .collect();
+        self.assets.retain(|id, _| used.contains(id));
+    }
+
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| e.to_string())
+    }
+
+    pub fn from_json(s: &str) -> Result<Project, String> {
+        #[derive(Deserialize)]
+        struct Head {
+            version: u32,
+        }
+        let bad = |e: serde_json::Error| format!("Fichier projet illisible : {e}");
+        if serde_json::from_str::<Head>(s).map_err(bad)?.version > FORMAT_VERSION {
+            return Err("Ce projet vient d'une version plus récente du logiciel.".into());
+        }
+        let mut p: Project = serde_json::from_str(s).map_err(bad)?;
+        p.sanitize();
+        Ok(p)
+    }
+
+    /// Un fichier modifié à la main ou abîmé ne doit jamais faire planter le rendu.
+    fn sanitize(&mut self) {
+        self.width = self.width.clamp(16, 7680) & !1;
+        self.height = self.height.clamp(16, 7680) & !1;
+        self.fps = self.fps.clamp(1, 120);
+        if self.scenes.is_empty() {
+            let id = self.new_id();
+            self.scenes.push(Scene::new(id, "Scène 1", 5.0, Fill::solid(Color::WHITE)));
+        }
+        for s in &mut self.scenes {
+            s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
+        }
+        let ids = self.scenes.iter().flat_map(|s| s.layers.iter().map(|l| l.id).chain([s.id]));
+        let max = ids.chain(self.assets.keys().copied()).max();
+        self.next_id = self.next_id.max(max.unwrap_or(0) + 1);
+    }
+
+    /// Écrit d'abord à côté puis renomme : une coupure ne détruit jamais l'ancien fichier.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let tmp = path.with_extension("motion.tmp");
+        std::fs::write(&tmp, self.to_json()?)
+            .and_then(|_| std::fs::rename(&tmp, path))
+            .map_err(|e| format!("Enregistrement impossible : {e}"))
+    }
+
+    pub fn load(path: &Path) -> Result<Project, String> {
+        let s = std::fs::read_to_string(path).map_err(|e| format!("Ouverture impossible : {e}"))?;
+        Project::from_json(&s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_layer(id: u64) -> Layer {
+        let kind = Kind::Text(TextProps::new("Été à Tana", "Inter", 400, 80.0));
+        Layer::new(id, "Titre", kind, 1.0, 5.0)
+    }
+
+    fn project(layers: Vec<Layer>) -> Project {
+        let mut p = Project::blank(Aspect::Wide);
+        p.next_id = 100;
+        p.scenes[0].layers = layers;
+        p
+    }
+
+    #[test]
+    fn color_hex_round_trip() {
+        for c in [Color::hex(0x12AB9F), Color::hex(0xFF0000).alpha(40)] {
+            assert_eq!(Color::parse(&c.to_hex()), Some(c));
+        }
+        assert_eq!(Color::parse("#12"), None);
+        assert_eq!(Color::parse("éé"), None);
+    }
+
+    #[test]
+    fn project_file_round_trip_with_image() {
+        let mut l = text_layer(1);
+        l.pos.put_key(0.5, vec2(3.0, 4.0));
+        let mut p = project(vec![l]);
+        let png = tiny_skia::Pixmap::new(3, 2).unwrap().encode_png().unwrap();
+        let id = p.new_id();
+        p.assets.insert(id, Arc::new(Asset::decode("logo.png", png.clone()).unwrap()));
+        let q = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(p, q);
+        assert_eq!(q.assets[&id].bytes, png);
+        assert_eq!(q.assets[&id].image.width(), 3);
+    }
+
+    #[test]
+    fn newer_or_broken_files_are_refused_with_a_message() {
+        let mut p = project(vec![]);
+        p.version = 99;
+        assert!(Project::from_json(&p.to_json().unwrap()).unwrap_err().contains("plus récente"));
+        assert!(Project::from_json("{").is_err());
+    }
+
+    #[test]
+    fn locates_the_scene_shown_at_a_given_time() {
+        let mut p = project(vec![]);
+        p.scenes[0].duration = 2.0;
+        let mut second = p.clone_scene(0);
+        second.duration = 3.0;
+        p.scenes.push(second);
+        assert_eq!(p.duration(), 5.0);
+        assert_eq!(p.locate(1.0), Some((0, 1.0)));
+        assert_eq!(p.locate(2.0), Some((1, 0.0)));
+        assert_eq!(p.locate(99.0), Some((1, 3.0)));
+    }
+
+    #[test]
+    fn cloned_scene_gets_fresh_ids() {
+        let mut p = project(vec![text_layer(1)]);
+        let s = p.clone_scene(0);
+        assert_ne!(s.id, p.scenes[0].id);
+        assert_ne!(s.layers[0].id, 1);
+    }
+
+    #[test]
+    fn inserted_scenes_bring_their_images_without_id_clash() {
+        let img = |asset| {
+            let size = vec2(10.0, 10.0).into();
+            Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default() })
+        };
+        let png = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
+        let mut p = project(vec![Layer::new(1, "a", img(2), 0.0, 5.0)]);
+        p.assets.insert(2, Arc::new(Asset::decode("a", png.clone()).unwrap()));
+        let mut o = project(vec![Layer::new(1, "b", img(2), 0.0, 5.0)]);
+        o.assets.insert(2, Arc::new(Asset::decode("b", png).unwrap()));
+        p.insert_from(o, 1);
+        let Kind::Image(i) = &p.scenes[1].layers[0].kind else { panic!() };
+        assert_eq!(p.assets[&i.asset].name, "b");
+        assert_eq!(p.assets[&2].name, "a");
+    }
+
+    #[test]
+    fn lengthening_a_scene_stretches_only_full_length_layers() {
+        let mut short = text_layer(1);
+        short.end = 3.0;
+        let mut p = project(vec![short, text_layer(2)]);
+        p.scenes[0].set_duration(8.0);
+        assert_eq!(p.scenes[0].layers[0].end, 3.0);
+        assert_eq!(p.scenes[0].layers[1].end, 8.0);
+    }
+
+    #[test]
+    fn trimming_the_start_keeps_keys_in_place_in_the_video() {
+        let mut l = text_layer(1);
+        l.opacity.put_key(2.0, 0.5); // à 3 s dans la scène
+        l.trim_start(2.0);
+        assert_eq!(l.start + l.key_times(Prop::Opacity)[0], 3.0);
+    }
+
+    #[test]
+    fn splitting_gives_two_adjacent_halves() {
+        let mut l = text_layer(1);
+        l.rot.put_key(3.0, 90.0);
+        let b = l.split(2.5, 2).unwrap();
+        assert_eq!((l.start, l.end, b.start, b.end), (1.0, 2.5, 2.5, 5.0));
+        assert_eq!(b.start + b.key_times(Prop::Rot)[0], 4.0);
+        assert!(l.split(1.0, 3).is_none());
+    }
+
+    #[test]
+    fn replacing_a_color_changes_it_everywhere() {
+        let red = Color::hex(0xD0021B);
+        let mut l = text_layer(1);
+        l.fill = Fill::solid(red);
+        let mut p = project(vec![l]);
+        p.scenes[0].background = Fill::linear(red, Color::BLACK, 0.0);
+        assert_eq!(p.palette()[0], red);
+        p.replace_color(red, Color::WHITE);
+        assert!(!p.palette().contains(&red));
+        assert_eq!(p.scenes[0].background.c1.v, Color::WHITE);
+    }
+
+    #[test]
+    fn changing_format_keeps_content_centered() {
+        let mut l = text_layer(1);
+        l.pos = vec2(960.0, 540.0).into();
+        let mut p = project(vec![l]);
+        p.set_size(1080, 1920);
+        let l = &p.scenes[0].layers[0];
+        assert_eq!(l.pos.v, vec2(540.0, 960.0));
+        assert!(l.scale.v.x < 1.0);
+    }
+
+    #[test]
+    fn moving_a_key_past_another_keeps_order() {
+        let mut l = text_layer(1);
+        for t in [0.0, 1.0, 2.0] {
+            l.opacity.put_key(t, t as f32);
+        }
+        l.move_key(Prop::Opacity, 0.0, 1.5);
+        assert_eq!(l.key_times(Prop::Opacity), [1.0, 1.5, 2.0]);
+        assert_eq!(l.opacity.at(1.5), 0.0);
+    }
+}

@@ -1,0 +1,715 @@
+//! Traduit un calque à un instant donné en une liste d'éléments à dessiner.
+
+use crate::geom::{Box2, M3, Proj, polygon, trim};
+use crate::globe;
+use crate::model::*;
+use crate::presets::*;
+use crate::text::{LAYOUTS, Layout};
+use std::sync::Arc;
+use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Transform};
+
+pub type Pt = (f32, f32);
+
+#[derive(Clone, Debug)]
+pub enum Paint {
+    Solid(Color),
+    Linear { a: Pt, b: Pt, stops: Vec<(f32, Color)> },
+    Radial { c: Pt, r: f32, stops: Vec<(f32, Color)> },
+}
+
+#[derive(Clone)]
+pub enum Geom {
+    Path(Arc<Path>, bool),
+    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook },
+}
+
+#[derive(Clone)]
+pub struct Item {
+    pub geom: Geom,
+    pub paint: Paint,
+    pub proj: Proj,
+    /// Étendue dans le plan du calque.
+    pub area: Box2,
+    pub alpha: f32,
+    /// Flou en pixels de sortie.
+    pub blur: f32,
+    /// Zone visible, en pixels de sortie.
+    pub clip: Option<[Pt; 4]>,
+}
+
+/// Cadrage : passage des pixels du projet à ceux de l'image rendue, et caméra de la scène.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    /// Pixels de sortie par pixel de projet.
+    pub k: f32,
+    pub w: f32,
+    pub h: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub zoom: f32,
+}
+
+impl View {
+    pub fn new(p: &Project, k: f32) -> View {
+        let (w, h) = (p.width as f32, p.height as f32);
+        View { k, w, h, dx: 0.0, dy: 0.0, zoom: 1.0 }
+    }
+
+    fn focal(&self) -> f32 {
+        self.w.max(self.h) * 1.1
+    }
+
+    fn proj(&self, m: &M3, depth: f32, pos: Vec2) -> Proj {
+        let x = (pos.x - self.w / 2.0) * self.zoom + self.w / 2.0 + self.dx;
+        let y = (pos.y - self.h / 2.0) * self.zoom + self.h / 2.0 + self.dy;
+        Proj::new(m, depth, self.focal(), self.k * self.zoom, x * self.k, y * self.k)
+    }
+}
+
+/// Étendue du contenu d'un calque dans son propre plan, à l'instant `t` du calque.
+pub fn content_area(l: &Layer, t: f64) -> Box2 {
+    match &l.kind {
+        Kind::Text(p) if p.ticker != 0.0 => ticker_area(p),
+        Kind::Text(p) => LAYOUTS.get(p).area.unwrap_or(Box2::centered(1.0, 1.0)),
+        Kind::Shape(s) => {
+            let z = s.size.at(t);
+            Box2::centered(z.x.abs().max(1.0), z.y.abs().max(1.0))
+        }
+        Kind::Image(i) => {
+            let z = i.size.at(t);
+            Box2::centered(z.x.abs().max(1.0), z.y.abs().max(1.0))
+        }
+        Kind::Globe(g) => Box2::centered(g.radius * 2.0, g.radius * 2.0),
+        Kind::Decor(d) => Box2::centered(d.size.x, d.size.y),
+    }
+}
+
+fn ticker_area(p: &TextProps) -> Box2 {
+    Box2::centered(p.ticker_width.max(10.0), p.size * 1.3)
+}
+
+fn layer_matrix(l: &Layer, t: f64) -> M3 {
+    let s = l.scale.at(t);
+    M3::rotate(l.tilt_x.at(t), l.tilt_y.at(t), l.rot.at(t)).after(&M3::scale(s.x, s.y))
+}
+
+/// Projection d'un calque hors animations toutes prêtes : sert à le sélectionner et le manipuler.
+pub fn layer_proj(p: &Project, l: &Layer, t: f64) -> Proj {
+    View::new(p, 1.0).proj(&layer_matrix(l, t), 0.0, l.pos.at(t))
+}
+
+/// Transformation 3D d'un élément autour de son centre.
+fn fx_matrix(fx: &Fx, c: Pt) -> M3 {
+    let x = c.0 * (1.0 + fx.spread) + fx.dx;
+    let y = c.1 + fx.dy;
+    M3::translate(x, y, 0.0)
+        .after(&M3::rotate(fx.rx, fx.ry, fx.rz))
+        .after(&M3::scale(fx.sx, fx.sy))
+        .after(&M3::translate(-c.0, -c.1, 0.0))
+}
+
+/// Un morceau de calque animable séparément, avant animation.
+struct Bit {
+    path: Arc<Path>,
+    even_odd: bool,
+    area: Box2,
+    /// Numéro du morceau pour chaque découpage : tout, ligne, mot, lettre.
+    idx: [usize; 4],
+    frame: Box2,
+}
+
+fn unit_slot(u: Unit) -> usize {
+    match u {
+        Unit::Whole => 0,
+        Unit::Line => 1,
+        Unit::Word => 2,
+        Unit::Letter => 3,
+    }
+}
+
+struct Ctx<'a> {
+    l: &'a Layer,
+    t: f64,
+    view: View,
+    base: M3,
+    pos: Vec2,
+    area: Box2,
+    counts: [usize; 4],
+    step: f32,
+}
+
+/// Éléments du calque `l`, `t` secondes après son début, du plus lointain au plus proche.
+pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
+    let area = content_area(l, t);
+    let mut base = layer_matrix(l, t);
+    let step = match &l.kind {
+        Kind::Text(p) => p.size * 0.9,
+        _ => (area.w().min(area.h()) * 0.5).clamp(40.0, 320.0),
+    };
+    if let Some(r) = l.repeat.as_ref().filter(|r| r.preset != LoopPreset::Wave) {
+        let fx = loop_fx(r, t as f32, 0, step);
+        base = base.after(&fx_matrix(&fx, area.center()));
+    }
+    let mut c = Ctx { l, t, view, base, pos: l.pos.at(t), area, counts: [1; 4], step };
+    let mut out = Vec::new();
+    match &l.kind {
+        Kind::Text(tp) => {
+            let lay = LAYOUTS.get(tp);
+            let bits = if tp.ticker != 0.0 { ticker_bits(tp, &lay, t) } else { text_bits(l, &lay, t) };
+            c.counts = [1, lay.frames.len().max(1), lay.words.len().max(1), lay.letters.len().max(1)];
+            for b in &bits {
+                vector(&c, b, tp.ticker != 0.0, &mut out);
+            }
+        }
+        Kind::Shape(s) => {
+            if let Some(path) = shape_path(s, t) {
+                let full_ring = s.shape == ShapeKind::Ring;
+                let b = Bit { path, even_odd: full_ring, area, idx: [0; 4], frame: area };
+                vector(&c, &b, false, &mut out);
+            }
+        }
+        Kind::Image(i) => {
+            if let Some(asset) = p.assets.get(&i.asset) {
+                let fx = fx_at(&c, &[0; 4], area, area);
+                let geom =
+                    Geom::Image { asset: asset.clone(), radius: i.radius, look: i.look.clone() };
+                push(&c, geom, Paint::Solid(Color::WHITE), area, area, area, &fx, 0.0, &mut out);
+            }
+        }
+        Kind::Globe(g) => globe_items(&c, g, &mut out),
+        Kind::Decor(d) => decor_items(&c, d, &mut out),
+    }
+    out
+}
+
+/// Découpage le plus fin demandé par les animations en cours.
+fn active_unit(l: &Layer, t: f64) -> Unit {
+    let mut u = Unit::Whole;
+    let mut want = |v: Unit| {
+        if unit_slot(v) > unit_slot(u) {
+            u = v;
+        }
+    };
+    if let Some(m) = &l.enter {
+        if t < (m.delay + m.dur) as f64 {
+            want(m.unit);
+        }
+    }
+    if let Some(m) = &l.exit {
+        if t > l.len() - m.dur as f64 {
+            want(m.unit);
+        }
+    }
+    if l.repeat.as_ref().is_some_and(|r| r.preset == LoopPreset::Wave) {
+        want(Unit::Letter);
+    }
+    u
+}
+
+fn text_bits(l: &Layer, lay: &Layout, t: f64) -> Vec<Bit> {
+    let u = active_unit(l, t);
+    let area = lay.area.unwrap_or(Box2::centered(1.0, 1.0));
+    lay.pieces(u)
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            // Une lettre appartient au mot dont la boîte contient son centre.
+            let word = match u {
+                Unit::Letter => {
+                    let x = p.area.center().0;
+                    let same = |w: &crate::text::Piece| w.line == p.line && w.area.x1 >= x;
+                    lay.words.iter().position(same).unwrap_or(0)
+                }
+                Unit::Word => i,
+                _ => 0,
+            };
+            let frame = if u == Unit::Whole { area } else { lay.frames[p.line] };
+            Bit {
+                path: p.path.clone(),
+                even_odd: false,
+                area: p.area,
+                idx: [0, p.line, word, if u == Unit::Letter { i } else { 0 }],
+                frame: if u == Unit::Whole && lay.frames.len() == 1 { lay.frames[0] } else { frame },
+            }
+        })
+        .collect()
+}
+
+/// Bandeau défilant : le même texte répété, qui glisse vers la gauche.
+fn ticker_bits(p: &TextProps, lay: &Layout, t: f64) -> Vec<Bit> {
+    let (Some(w), Some(a)) = (lay.whole.first(), lay.area) else { return vec![] };
+    let frame = ticker_area(p);
+    let pitch = a.w() + p.size * 1.2;
+    let off = (t * p.ticker as f64).rem_euclid(pitch as f64) as f32;
+    let mut out = Vec::new();
+    let mut x = frame.x0 - off;
+    while x < frame.x1 {
+        let shift = Transform::from_translate(x - a.x0, 0.0);
+        if let Some(path) = (*w.path).clone().transform(shift) {
+            let area = Box2::new(x, a.y0, x + a.w(), a.y1);
+            out.push(Bit { path: Arc::new(path), even_odd: false, area, idx: [0; 4], frame });
+        }
+        x += pitch;
+    }
+    out
+}
+
+fn fx_at(c: &Ctx, idx: &[usize; 4], area: Box2, frame: Box2) -> Fx {
+    let l = c.l;
+    let t = c.t as f32;
+    let len = l.len() as f32;
+    let mut fx = Fx::default();
+    let ext = |dir: Dir| Extent {
+        w: area.w(),
+        h: area.h(),
+        step: c.step,
+        frame_w: frame.w(),
+        frame_h: frame.h(),
+        screen: if matches!(dir, Dir::Up | Dir::Down) { c.view.h } else { c.view.w } * 1.15,
+    };
+    if let Some(m) = &l.enter {
+        let s = unit_slot(m.unit);
+        let p = m.progress(t - m.delay, idx[s], c.counts[s]);
+        fx = fx.and(preset_fx(m, p, ext(m.dir), false));
+    }
+    if let Some(m) = &l.exit {
+        let s = unit_slot(m.unit);
+        let p = 1.0 - m.progress(t - (len - m.dur), idx[s], c.counts[s]);
+        fx = fx.and(preset_fx(m, p, ext(m.dir), true));
+    }
+    if let Some(r) = l.repeat.as_ref().filter(|r| r.preset == LoopPreset::Wave) {
+        fx = fx.and(loop_fx(r, t, idx[3], c.step));
+    }
+    fx
+}
+
+/// Ajoute un élément : matrices, visibilité et cadre de dévoilement.
+#[allow(clippy::too_many_arguments)]
+fn push(
+    c: &Ctx,
+    geom: Geom,
+    paint: Paint,
+    area: Box2,
+    pivot: Box2,
+    frame: Box2,
+    fx: &Fx,
+    depth: f32,
+    out: &mut Vec<Item>,
+) {
+    if fx.alpha <= 0.001 {
+        return;
+    }
+    let m = c.base.after(&fx_matrix(fx, pivot.center()));
+    let clip = fx.clip.and_then(|clip| {
+        let b = match clip {
+            Clip::Frame => frame,
+            Clip::Part { from, amount } => {
+                let g = Box2::new(pivot.x0, frame.y0, pivot.x1, frame.y1).grow(2.0);
+                match from {
+                    Dir::Left => Box2 { x1: g.x0 + g.w() * amount, ..g },
+                    Dir::Right => Box2 { x0: g.x1 - g.w() * amount, ..g },
+                    Dir::Up => Box2 { y1: g.y0 + g.h() * amount, ..g },
+                    Dir::Down => Box2 { y0: g.y1 - g.h() * amount, ..g },
+                }
+            }
+        };
+        let q = c.view.proj(&c.base, 0.0, c.pos);
+        Some(b.corners().map(|(x, y)| q.map(x, y)))
+    });
+    out.push(Item {
+        geom,
+        paint,
+        proj: c.view.proj(&m, depth, c.pos),
+        area,
+        alpha: fx.alpha,
+        blur: fx.blur * c.view.k * c.view.zoom,
+        clip,
+    });
+}
+
+/// Couleur ou dégradé du calque, étalé sur toute sa surface.
+pub fn fill_paint(f: &Fill, t: f64, area: Box2) -> Option<Paint> {
+    let (c1, c2) = (f.c1.at(t), f.c2.at(t));
+    let (cx, cy) = area.center();
+    match f.mode {
+        FillMode::None => None,
+        FillMode::Solid => Some(Paint::Solid(c1)),
+        FillMode::Linear => {
+            let (s, c) = f.angle.to_radians().sin_cos();
+            let r = (area.w() * c.abs() + area.h() * s.abs()) / 2.0;
+            Some(Paint::Linear {
+                a: (cx - c * r, cy - s * r),
+                b: (cx + c * r, cy + s * r),
+                stops: vec![(0.0, c1), (1.0, c2)],
+            })
+        }
+        FillMode::Radial => {
+            let r = area.w().hypot(area.h()) / 2.0;
+            Some(Paint::Radial { c: (cx, cy), r, stops: vec![(0.0, c1), (1.0, c2)] })
+        }
+    }
+}
+
+/// Dessine un tracé avec tout ce que porte le calque : épaisseur, remplissage, contour.
+fn vector(c: &Ctx, b: &Bit, clip_frame: bool, out: &mut Vec<Item>) {
+    let l = c.l;
+    let mut fx = fx_at(c, &b.idx, b.area, b.frame);
+    if clip_frame && fx.clip.is_none() {
+        fx.clip = Some(Clip::Frame);
+    }
+    let geom = Geom::Path(b.path.clone(), b.even_odd);
+    let ink = Box2::of_path(&b.path);
+    let drawing = fx.draw < 1.0;
+    let mut put = |g: Geom, paint: Paint, area: Box2, fx: &Fx, depth: f32| {
+        push(c, g, paint, area, b.area, b.frame, fx, depth, out)
+    };
+
+    if let Some(e) = l.extrude.as_ref().filter(|e| e.depth > 0.0 && !drawing) {
+        let n = ((e.depth * c.view.k / 1.5).ceil() as usize).clamp(2, 40);
+        for i in (1..=n).rev() {
+            let far = i as f32 / n as f32;
+            let paint = Paint::Solid(e.color.shade(1.0 - 0.45 * far));
+            put(geom.clone(), paint, ink, &fx, e.depth * far);
+        }
+    }
+    let mut fill_fx = fx;
+    if drawing {
+        fill_fx.alpha *= ((fx.draw - 0.65) / 0.35).max(0.0);
+    }
+    if let Some(p) = fill_paint(&l.fill, c.t, c.area) {
+        put(geom, p, ink, &fill_fx, 0.0);
+    }
+    // L'effet de tracé dessine un contour même si le calque n'en a pas.
+    let own = l.stroke.as_ref().filter(|s| s.width > 0.0).map(|s| (s.color, s.width));
+    let auto = || (l.fill.c1.at(c.t), (c.area.h() * 0.012).clamp(1.5, 8.0));
+    if let Some((color, width)) = own.or_else(|| drawing.then(auto)) {
+        let src = if drawing { trim(&b.path, fx.draw).map(Arc::new) } else { Some(b.path.clone()) };
+        if let Some(path) = src.and_then(|p| outline(&p, width, c.view.k * c.view.zoom)) {
+            let area = Box2::of_path(&path);
+            put(Geom::Path(Arc::new(path), false), Paint::Solid(color), area, &fx, 0.0);
+        }
+    }
+}
+
+fn outline(p: &Path, width: f32, scale: f32) -> Option<Path> {
+    let s = tiny_skia::Stroke {
+        width,
+        line_cap: LineCap::Butt,
+        line_join: LineJoin::Miter,
+        miter_limit: 4.0,
+        ..Default::default()
+    };
+    p.stroke(&s, scale.max(0.1))
+}
+
+// ---------------------------------------------------------------- formes
+
+/// Polygone aux coins arrondis. Un quart de cercle exact pour un angle droit.
+fn rounded(pts: &[Pt], r: f32) -> Option<Path> {
+    if r <= 0.05 {
+        return polygon(pts);
+    }
+    let n = pts.len();
+    let mut b = PathBuilder::new();
+    for i in 0..n {
+        let (p, q, s) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let to = |o: Pt| {
+            let (dx, dy) = (o.0 - q.0, o.1 - q.1);
+            let l = dx.hypot(dy).max(1e-3);
+            (dx / l, dy / l, l)
+        };
+        let (a, c) = (to(p), to(s));
+        let r = r.min(a.2 / 2.0).min(c.2 / 2.0);
+        let start = (q.0 + a.0 * r, q.1 + a.1 * r);
+        let end = (q.0 + c.0 * r, q.1 + c.1 * r);
+        const K: f32 = 0.5523;
+        if i == 0 {
+            b.move_to(start.0, start.1);
+        } else {
+            b.line_to(start.0, start.1);
+        }
+        let near = |p: Pt| (p.0 + (q.0 - p.0) * K, p.1 + (q.1 - p.1) * K);
+        let (u, v) = (near(start), near(end));
+        b.cubic_to(u.0, u.1, v.0, v.1, end.0, end.1);
+    }
+    b.close();
+    b.finish()
+}
+
+pub fn shape_path(s: &ShapeProps, t: f64) -> Option<Arc<Path>> {
+    use std::f32::consts::TAU;
+    let z = s.size.at(t);
+    let (w, h) = (z.x.abs().max(0.01) / 2.0, z.y.abs().max(0.01) / 2.0);
+    let around = |n: u32, f: &dyn Fn(u32) -> f32| -> Vec<Pt> {
+        (0..n)
+            .map(|i| {
+                let a = TAU * i as f32 / n as f32 - TAU / 4.0;
+                (a.cos() * w * f(i), a.sin() * h * f(i))
+            })
+            .collect()
+    };
+    let path = match s.shape {
+        ShapeKind::Rect => {
+            let d = s.slant / 2.0;
+            rounded(&[(-w + d, -h), (w + d, -h), (w - d, h), (-w - d, h)], s.radius)
+        }
+        ShapeKind::Ellipse => {
+            PathBuilder::from_oval(tiny_skia::Rect::from_ltrb(-w, -h, w, h)?)
+        }
+        ShapeKind::Triangle => rounded(&[(0.0, -h), (w, h), (-w, h)], s.radius),
+        ShapeKind::Polygon => rounded(&around(s.sides.clamp(3, 24), &|_| 1.0), s.radius),
+        ShapeKind::Star => {
+            let inner = s.inner.clamp(0.05, 1.0);
+            let f = |i: u32| if i % 2 == 0 { 1.0 } else { inner };
+            rounded(&around(s.sides.clamp(3, 24) * 2, &f), s.radius)
+        }
+        ShapeKind::Ring => {
+            let sweep = s.sweep.at(t).clamp(0.0, 1.0);
+            if sweep <= 0.0 {
+                return None;
+            }
+            let k = s.inner.clamp(0.0, 0.995);
+            let n = 128;
+            let at = |i: i32, f: f32| {
+                let a = TAU * sweep * i as f32 / n as f32 - TAU / 4.0;
+                (a.cos() * w * f, a.sin() * h * f)
+            };
+            if sweep >= 0.9999 {
+                let mut b = PathBuilder::new();
+                b.push_oval(tiny_skia::Rect::from_ltrb(-w, -h, w, h)?);
+                if k > 0.0 {
+                    b.push_oval(tiny_skia::Rect::from_ltrb(-w * k, -h * k, w * k, h * k)?);
+                }
+                b.finish()
+            } else {
+                let mut pts: Vec<Pt> = (0..=n).map(|i| at(i, 1.0)).collect();
+                pts.extend((0..=n).rev().map(|i| at(i, k)));
+                polygon(&pts)
+            }
+        }
+        ShapeKind::Arrow => {
+            let head = (h * 1.2).min(w);
+            let b = h * 0.42;
+            polygon(&[
+                (-w, -b),
+                (w - head, -b),
+                (w - head, -h),
+                (w, 0.0),
+                (w - head, h),
+                (w - head, b),
+                (-w, b),
+            ])
+        }
+        ShapeKind::Line => rounded(&[(-w, -h), (w, -h), (w, h), (-w, h)], s.radius.min(h)),
+        ShapeKind::Cross => {
+            // Un plus tourné de 45°, d'épaisseur réglable.
+            let a = s.inner.clamp(0.05, 0.9) * 0.5;
+            let r = std::f32::consts::FRAC_1_SQRT_2;
+            let plus: [Pt; 12] = [
+                (-a, -1.0),
+                (a, -1.0),
+                (a, -a),
+                (1.0, -a),
+                (1.0, a),
+                (a, a),
+                (a, 1.0),
+                (-a, 1.0),
+                (-a, a),
+                (-1.0, a),
+                (-1.0, -a),
+                (-a, -a),
+            ];
+            let k = 1.0 / (r * (1.0 + a));
+            polygon(&plus.map(|(x, y)| ((x - y) * r * k * w, (x + y) * r * k * h)))
+        }
+    };
+    path.map(Arc::new)
+}
+
+// ---------------------------------------------------------------- globe
+
+fn globe_items(c: &Ctx, g: &GlobeProps, out: &mut Vec<Item>) {
+    let fx = fx_at(c, &[0; 4], c.area, c.area);
+    let r = g.radius;
+    let v = globe::View::new(g.longitude + (c.t as f32) * g.speed, g.latitude);
+    let put = |path: Option<Path>, paint: Paint, out: &mut Vec<Item>| {
+        if let Some(p) = path {
+            let area = Box2::of_path(&p);
+            let geom = Geom::Path(Arc::new(p), false);
+            push(c, geom, paint, area, c.area, c.area, &fx, 0.0, out);
+        }
+    };
+    if g.ocean.a > 0 {
+        // Lumière en haut à gauche, bord assombri : le disque devient une boule.
+        let stops = vec![
+            (0.0, g.ocean.shade(1.25)),
+            (0.55, g.ocean),
+            (1.0, g.ocean.shade(0.35)),
+        ];
+        let paint = Paint::Radial { c: (-r * 0.3, -r * 0.35), r: r * 1.35, stops };
+        put(PathBuilder::from_circle(0.0, 0.0, r), paint, out);
+    }
+    if g.grid.a > 0 {
+        let line = globe::grid(v, r).and_then(|p| outline(&p, (r * 0.004).max(0.8), c.view.k));
+        put(line, Paint::Solid(g.grid), out);
+    }
+    if let Some(paint) = fill_paint(&c.l.fill, c.t, c.area) {
+        let land = match g.style {
+            GlobeStyle::Dots => globe::land_dots(v, r, g.dot),
+            GlobeStyle::Solid => globe::land_shapes(v, r),
+        };
+        put(land, paint, out);
+    }
+    if g.style == GlobeStyle::Solid && g.ocean.a > 0 {
+        let dark = Color::BLACK;
+        let stops = vec![(0.0, dark.alpha(0)), (0.6, dark.alpha(0)), (1.0, dark.alpha(150))];
+        let paint = Paint::Radial { c: (-r * 0.3, -r * 0.35), r: r * 1.35, stops };
+        put(PathBuilder::from_circle(0.0, 0.0, r), paint, out);
+    }
+    if g.grid.a > 0 {
+        let rim = PathBuilder::from_circle(0.0, 0.0, r)
+            .and_then(|p| outline(&p, (r * 0.01).max(1.0), c.view.k));
+        put(rim, Paint::Solid(g.grid), out);
+    }
+}
+
+// ---------------------------------------------------------------- décors
+
+/// Hasard reproductible : le même projet donne toujours la même image.
+fn rnd(seed: u32, i: u32, j: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B1) ^ i.wrapping_mul(0x85EB_CA77) ^ j.wrapping_mul(0xC2B2_AE3D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^= x >> 15;
+    (x >> 8) as f32 / (1u32 << 24) as f32
+}
+
+fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
+    use std::f32::consts::TAU;
+    let fx = {
+        let mut f = fx_at(c, &[0; 4], c.area, c.area);
+        // Un décor plus petit que l'image reste dans son cadre.
+        if f.clip.is_none() && (d.size.x < c.view.w * 0.98 || d.size.y < c.view.h * 0.98) {
+            f.clip = Some(Clip::Frame);
+        }
+        f
+    };
+    let (w, h) = (d.size.x, d.size.y);
+    let (c1, c2) = (c.l.fill.c1.at(c.t), c.l.fill.c2.at(c.t));
+    let two = c.l.fill.mode != FillMode::Solid;
+    let t = c.t as f32 * d.speed;
+    let u = w.min(h) / 1080.0;
+    let mut put = |path: Option<Path>, paint: Paint, alpha: f32| {
+        if let Some(p) = path {
+            let area = Box2::of_path(&p);
+            let mut f = fx;
+            f.alpha *= alpha;
+            push(c, Geom::Path(Arc::new(p), false), paint, area, c.area, c.area, &f, 0.0, out);
+        }
+    };
+    let pick = |i: u32| if two && i % 2 == 1 { c2 } else { c1 };
+    let spin = |x: f32, y: f32| {
+        let (s, co) = d.angle.to_radians().sin_cos();
+        (x * co - y * s, x * s + y * co)
+    };
+    let diag = w.hypot(h);
+    let n = d.count.min(400);
+    match d.style {
+        DecorStyle::Particles => {
+            for i in 0..n {
+                let r = |j| rnd(d.seed, i, j);
+                let size = (3.0 + 16.0 * r(0) * r(0)) * d.scale * u;
+                let depth = 0.4 + r(1);
+                let y = (r(3) - t * 0.05 * depth).rem_euclid(1.0) * 1.1 - 0.55;
+                let x = r(2) - 0.5 + (t * 0.3 * depth + r(4) * TAU).sin() * 0.03;
+                let tw = 0.55 + 0.45 * (t * (0.8 + r(5)) + r(6) * TAU).sin();
+                let (x, y) = (x * w, y * h);
+                let col = pick(i);
+                let stops = vec![(0.0, col), (0.35, col), (1.0, col.alpha(0))];
+                let paint = Paint::Radial { c: (x, y), r: size, stops };
+                put(PathBuilder::from_circle(x, y, size), paint, tw);
+            }
+        }
+        DecorStyle::Streaks => {
+            for i in 0..n {
+                let r = |j| rnd(d.seed, i, j);
+                let len = diag * (0.15 + 0.35 * r(0));
+                let th = (1.5 + 9.0 * r(1) * r(1)) * d.scale * u;
+                let x = (r(2) + t * (0.12 + 0.35 * r(3))).rem_euclid(1.0) * (diag + 2.0 * len)
+                    - diag / 2.0
+                    - len;
+                let y = (r(4) - 0.5) * diag;
+                let col = pick(i);
+                let corners =
+                    [(x, y - th), (x + len, y - th), (x + len, y + th), (x, y + th)].map(|p| spin(p.0, p.1));
+                let stops = vec![(0.0, col.alpha(0)), (0.7, col), (1.0, col.alpha(0))];
+                let paint = Paint::Linear { a: spin(x, y), b: spin(x + len, y), stops };
+                put(polygon(&corners), paint, 0.35 + 0.65 * r(5));
+            }
+        }
+        DecorStyle::Stripes => {
+            let n = n.max(1);
+            let pitch = diag * 1.2 / n as f32;
+            let half = pitch * 0.25 * d.scale;
+            for i in 0..n {
+                let x = (i as f32 + t * 0.4).rem_euclid(n as f32) * pitch - diag * 0.6;
+                let y = diag;
+                let pts = [(x - half, -y), (x + half, -y), (x + half, y), (x - half, y)];
+                put(polygon(&pts.map(|p| spin(p.0, p.1))), Paint::Solid(pick(i)), 1.0);
+            }
+        }
+        DecorStyle::Grid => {
+            let gap = (diag / n.max(2) as f32).max(8.0);
+            let half = 0.8 * d.scale * u;
+            let off = (t * 20.0 * u).rem_euclid(gap);
+            let mut b = PathBuilder::new();
+            let m = (diag / gap / 2.0).ceil() as i32 + 1;
+            for i in -m..=m {
+                let p = i as f32 * gap + off;
+                let e = diag / 2.0 + gap;
+                for pts in [
+                    [(p - half, -e), (p + half, -e), (p + half, e), (p - half, e)],
+                    [(-e, p - half), (e, p - half), (e, p + half), (-e, p + half)],
+                ] {
+                    for (k, q) in pts.map(|q| spin(q.0, q.1)).into_iter().enumerate() {
+                        if k == 0 { b.move_to(q.0, q.1) } else { b.line_to(q.0, q.1) }
+                    }
+                    b.close();
+                }
+            }
+            put(b.finish(), Paint::Solid(c1), 1.0);
+        }
+        DecorStyle::Rays => {
+            let n = n.max(1);
+            let r = diag * 0.62;
+            let half = TAU / n as f32 * 0.25 * d.scale;
+            let mut b = PathBuilder::new();
+            for i in 0..n {
+                let a = TAU * i as f32 / n as f32 + t * 0.12 + d.angle.to_radians();
+                b.move_to(0.0, 0.0);
+                b.line_to((a - half).cos() * r, (a - half).sin() * r);
+                b.line_to((a + half).cos() * r, (a + half).sin() * r);
+                b.close();
+            }
+            let end = if two { c2 } else { c1.alpha(0) };
+            let paint = Paint::Radial { c: (0.0, 0.0), r, stops: vec![(0.0, c1), (1.0, end)] };
+            put(b.finish(), paint, 1.0);
+        }
+        DecorStyle::Blobs => {
+            for i in 0..n {
+                let r = |j| rnd(d.seed, i, j);
+                let a = t * (0.15 + 0.2 * r(0)) + r(1) * TAU;
+                let x = (r(2) - 0.5 + 0.22 * a.sin()) * w;
+                let y = (r(3) - 0.5 + 0.22 * (a * 0.8 + 1.0).cos()) * h;
+                let size = diag * (0.22 + 0.2 * r(4)) * d.scale;
+                let col = pick(i);
+                let mid = col.alpha((col.a as f32 * 0.45) as u8);
+                let stops = vec![(0.0, col), (0.5, mid), (1.0, col.alpha(0))];
+                let paint = Paint::Radial { c: (x, y), r: size, stops };
+                put(PathBuilder::from_circle(x, y, size), paint, 1.0);
+            }
+        }
+    }
+}

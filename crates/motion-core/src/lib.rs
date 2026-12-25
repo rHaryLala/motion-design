@@ -1,0 +1,16 @@
+//! Moteur de Motion Design : modèle du projet, animation, rendu, export et templates.
+//! Aucune dépendance à l'interface, tout est testable sans fenêtre.
+
+pub mod anim;
+pub mod export;
+pub mod geom;
+pub mod globe;
+pub mod model;
+pub mod presets;
+pub mod render;
+pub mod scene;
+//pub mod templates;
+pub mod text;
+
+pub use anim::{Anim, Ease, Key, Lerp};
+pub use model::*;
