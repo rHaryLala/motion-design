@@ -60,4 +60,4 @@ sons attachés d'après les calques et les scènes ; l'application a un onglet, 
 
 ### Tâche 6 — Livrer
 
-- [ ] Guide, version Windows, essai sous Wine (glisser, enregistrer, rouvrir, exporter), envoi.
+- [x] Guide, version Windows, essai sous Wine (glisser, enregistrer, rouvrir, exporter), envoi.
