@@ -1,6 +1,7 @@
 //! Traduit un calque à un instant donné en une liste d'éléments à dessiner.
 
 use crate::cut::Cut;
+use crate::detail;
 use crate::follow;
 use crate::geom::{Box2, M3, Proj, polygon, trim};
 use crate::globe;
@@ -208,7 +209,8 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
             }
         }
         Kind::Shape(s) => {
-            if let Some(path) = shape_path(s, t) {
+            let part = if s.shape.is_detail() { fx_at(&c, &[0; 4], area, area).draw } else { 1.0 };
+            if let Some(path) = shape_path(s, t, part) {
                 let full_ring = s.shape == ShapeKind::Ring;
                 let b = Bit { path, even_odd: full_ring, area, idx: [0; 4], frame: area };
                 vector(&c, &b, false, &mut out);
@@ -255,6 +257,12 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         Kind::Label(p) => label_items(&c, p, &mut out),
     }
     out
+}
+
+/// Étendue d'un calque à l'écran, en pixels de sortie.
+pub fn place(p: &Project, l: &Layer, t: f64, view: View) -> Box2 {
+    let l = &*follow::resolve(p, l, t);
+    content_area(l, t).mapped(&view.proj(&layer_matrix(l, t), 0.0, l.pos.at(t)))
 }
 
 /// Place d'une image de `w` × `h` dans son calque, et la partie qu'on en montre.
@@ -559,6 +567,10 @@ fn vector(c: &Ctx, b: &Bit, clip_frame: bool, out: &mut Vec<Item>) {
     if clip_frame && fx.clip.is_none() {
         fx.clip = Some(Clip::Frame);
     }
+    // Un détail d'affiche se dessine lui-même, morceau par morceau.
+    if matches!(&l.kind, Kind::Shape(s) if s.shape.is_detail()) {
+        fx.draw = 1.0;
+    }
     let geom = Geom::Path(b.path.clone(), b.even_odd);
     let ink = Box2::of_path(&b.path);
     let drawing = fx.draw < 1.0;
@@ -681,7 +693,8 @@ fn rounded(pts: &[Pt], r: f32) -> Option<Path> {
     b.finish()
 }
 
-pub fn shape_path(s: &ShapeProps, t: f64) -> Option<Arc<Path>> {
+/// `part` : ce qui est déjà dessiné d'un détail d'affiche.
+fn shape_path(s: &ShapeProps, t: f64, part: f32) -> Option<Arc<Path>> {
     use std::f32::consts::TAU;
     let z = s.size.at(t);
     let (w, h) = (z.x.abs().max(0.01) / 2.0, z.y.abs().max(0.01) / 2.0);
@@ -772,6 +785,7 @@ pub fn shape_path(s: &ShapeProps, t: f64) -> Option<Arc<Path>> {
             paper::torn(Box2::centered(w * 2.0, h * 2.0), depth, s.sides)
         }
         ShapeKind::Tape => paper::tape(w * 2.0, h * 2.0),
+        ShapeKind::Barcode | ShapeKind::Dotted | ShapeKind::Corners | ShapeKind::Handles => detail::path(s, w * 2.0, h * 2.0, part),
     };
     path.map(Arc::new)
 }

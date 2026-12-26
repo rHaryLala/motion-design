@@ -390,10 +390,14 @@ pub enum ShapeKind {
     Cross,
     Paper,
     Tape,
+    Barcode,
+    Dotted,
+    Corners,
+    Handles,
 }
 
 impl ShapeKind {
-    pub const ALL: [(ShapeKind, &'static str); 11] = [
+    pub const ALL: [(ShapeKind, &'static str); 15] = [
         (ShapeKind::Rect, "Rectangle"),
         (ShapeKind::Ellipse, "Cercle"),
         (ShapeKind::Triangle, "Triangle"),
@@ -405,7 +409,16 @@ impl ShapeKind {
         (ShapeKind::Cross, "Croix"),
         (ShapeKind::Paper, "Papier déchiré"),
         (ShapeKind::Tape, "Scotch"),
+        (ShapeKind::Barcode, "Code-barres"),
+        (ShapeKind::Dotted, "Cercle pointillé"),
+        (ShapeKind::Corners, "Coins"),
+        (ShapeKind::Handles, "Cadre à poignées"),
     ];
+
+    /// Un petit signe d'affiche, qui se dessine morceau par morceau.
+    pub fn is_detail(self) -> bool {
+        matches!(self, ShapeKind::Barcode | ShapeKind::Dotted | ShapeKind::Corners | ShapeKind::Handles)
+    }
     pub fn label(self) -> &'static str {
         Self::ALL.iter().find(|(k, _)| *k == self).unwrap().1
     }
@@ -421,10 +434,10 @@ pub struct ShapeProps {
     /// Biseau horizontal en pixels (rectangle) : les bords penchés des habillages news.
     #[serde(default)]
     pub slant: f32,
-    /// Nombre de côtés ou de branches. Papier : numéro de la déchirure.
+    /// Nombre de côtés ou de branches. Papier : numéro de la déchirure. Code-barres : son numéro.
     #[serde(default = "five")]
     pub sides: u32,
-    /// Étoile et anneau : taille intérieure, 0..1. Papier : profondeur de la déchirure.
+    /// Étoile et anneau : taille intérieure, 0..1. Papier : profondeur de la déchirure. Détails d'affiche : épaisseur.
     #[serde(default = "half")]
     pub inner: f32,
     /// Anneau : portion dessinée, 0..1.
@@ -1485,13 +1498,17 @@ pub enum TransitionKind {
     Panel,
     Zoom,
     Mosaic,
+    Glide,
+    Disc,
 }
 
 impl TransitionKind {
-    pub const ALL: [(TransitionKind, &'static str); 6] = [
+    pub const ALL: [(TransitionKind, &'static str); 8] = [
         (TransitionKind::Whip, "Balayage"),
+        (TransitionKind::Glide, "Glissé flou"),
         (TransitionKind::Panel, "Volet"),
         (TransitionKind::Zoom, "Zoom"),
+        (TransitionKind::Disc, "Rond"),
         (TransitionKind::Mosaic, "Mosaïque"),
         (TransitionKind::Fade, "Fondu"),
         (TransitionKind::Cut, "Coupe"),
@@ -1952,12 +1969,14 @@ impl Project {
         seen.into_iter().map(|(c, _)| c).collect()
     }
 
-    /// Remplace une couleur partout où elle est utilisée.
+    /// Remplace une couleur partout où elle est utilisée. Ses versions translucides la suivent, aussi transparentes.
     pub fn replace_color(&mut self, from: Color, to: Color) {
         for s in &mut self.scenes {
             s.for_each_color(&mut |c| {
                 if *c == from {
                     *c = to;
+                } else if c.alpha(255) == from {
+                    *c = to.alpha(c.a);
                 }
             });
         }
@@ -2315,7 +2334,12 @@ mod tests {
         let mut p = project(vec![l]);
         p.scenes[0].background = Fill::linear(red, Color::BLACK, 0.0);
         assert_eq!(p.palette()[0], red);
+        // Un mot géant dans la même couleur, à moitié transparent, reste assorti.
+        let mut faint = text_layer(2);
+        faint.fill = Fill::solid(red.alpha(110));
+        p.scenes[0].layers.push(faint);
         p.replace_color(red, Color::WHITE);
+        assert_eq!(p.scenes[0].layers[1].fill.c1.v, Color::WHITE.alpha(110));
         assert!(!p.palette().contains(&red));
         assert_eq!(p.scenes[0].background.c1.v, Color::WHITE);
     }

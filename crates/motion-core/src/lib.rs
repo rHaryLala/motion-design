@@ -6,6 +6,7 @@ pub mod audio;
 pub mod cloud;
 pub mod cue;
 pub mod cut;
+mod detail;
 pub mod export;
 pub mod follow;
 pub mod geom;
