@@ -98,6 +98,16 @@ struct Toast {
     error: bool,
 }
 
+impl Toast {
+    /// Reste le temps d'être lu. Un guillemet ne se sépare jamais de son mot en fin de ligne.
+    fn new(text: String, error: bool) -> Toast {
+        let least = if error { 6.0 } else { 3.0 };
+        let read = (text.chars().count() as f32 * 0.06).max(least);
+        let text = text.replace("« ", "«\u{a0}").replace(" »", "\u{a0}»").replace(" :", "\u{a0}:");
+        Toast { text, until: Instant::now() + Duration::from_secs_f32(read), error }
+    }
+}
+
 /// Petites images calculées en arrière-plan, rangées par nom.
 #[derive(Default)]
 pub struct Thumbs(HashMap<String, Option<TextureHandle>>);
@@ -247,11 +257,11 @@ impl App {
     // ------------------------------------------------------------ messages
 
     pub fn say(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(3), error: false });
+        self.toast = Some(Toast::new(text.into(), false));
     }
 
     pub fn fail(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(6), error: true });
+        self.toast = Some(Toast::new(text.into(), true));
     }
 
     // ------------------------------------------------------------ documents

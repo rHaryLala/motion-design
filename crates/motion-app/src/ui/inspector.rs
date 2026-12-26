@@ -1563,7 +1563,9 @@ fn photo_tile(app: &mut App, ui: &mut Ui, id: u64, asset: u64, video: bool) {
         let (w, h) = (v.width as f32, v.height as f32);
         (w, h, film::frame(app, &v, 0.0, 52.0 * (h / w).min(1.0)))
     } else {
-        let Some(a) = p.assets.get(&asset).cloned() else { return };
+        let Some(a) = p.assets.get(&asset) else { return };
+        // La vignette est sombre : un logo noir s'y verrait mal.
+        let a = a.bright().unwrap_or(a).clone();
         let (w, h) = (a.image.width() as f32, a.image.height() as f32);
         (w, h, photo(app, &a, 104.0 * (w / h).min(1.0)))
     };

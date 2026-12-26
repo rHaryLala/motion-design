@@ -174,7 +174,7 @@ const BANNER: f64 = 5.0;
 
 /// Ombre d'un texte posé à même une vidéo : sur une image claire, un trait blanc en a besoin.
 fn soft_shadow(u: f32) -> Shadow {
-    Shadow { color: Color::BLACK.alpha(110), offset: vec2(0.0, u * 0.003), blur: u * 0.013 }
+    Shadow { color: Color::BLACK.alpha(150), offset: vec2(0.0, u * 0.003), blur: u * 0.013 }
 }
 
 pub struct Doc {
