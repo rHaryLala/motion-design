@@ -351,16 +351,26 @@ fn listen(app: &mut App, ui: &mut Ui, s: &mut State) {
         wave(&p, Rect::from_min_size(r.min + vec2(24.0, 16.0), vec2(r.width() - 48.0, 30.0)), shape, (t / long.max(0.01)) as f32);
     }
     if let Some((line, k)) = run.word() {
-        let mut job = text::LayoutJob::default();
-        job.wrap.max_width = r.width() - 60.0;
-        job.halign = Align::Center;
-        for (i, w) in run.lines[line].iter().enumerate() {
+        // Un mot n'est jamais coupé : on répartit les mots entiers sur des rangées égales.
+        let (font, gap, step) = (FontId::new(34.0, bold()), 11.0, 44.0);
+        let words = run.lines[line].iter().enumerate().map(|(i, w)| {
             let c = if i < k { TEXT } else if i == k { LIME } else { WEAK.gamma_multiply(0.55) };
-            let f = TextFormat::simple(FontId::new(34.0, bold()), c);
-            job.append(w, if i == 0 { 0.0 } else { 11.0 }, f);
+            p.layout_no_wrap(w.to_string(), font.clone(), c)
+        });
+        let words: Vec<_> = words.collect();
+        let wide: Vec<f32> = words.iter().map(|g| g.size().x).collect();
+        let rows = motion_core::voice::spread(&wide, gap, r.width() - 60.0);
+        let mut y = r.center().y - step * rows.len() as f32 / 2.0;
+        let mut i = 0;
+        for n in rows {
+            let long = wide[i..i + n].iter().sum::<f32>() + gap * (n - 1) as f32;
+            let mut x = r.center().x - long / 2.0;
+            for (g, w) in words[i..i + n].iter().zip(&wide[i..]) {
+                p.galley(pos2(x, y), g.clone(), TEXT);
+                x += w + gap;
+            }
+            (i, y) = (i + n, y + step);
         }
-        let g = p.layout_job(job);
-        p.galley(pos2(r.center().x, r.center().y - g.size().y / 2.0), g, TEXT);
         let next = run.lines.get(line + 1).map(|l| l.join(" ")).unwrap_or_default();
         p.text(r.center_bottom() - vec2(0.0, 24.0), Align2::CENTER_CENTER, next, FontId::proportional(15.0), WEAK);
         if let Now::Soon(left) = now {

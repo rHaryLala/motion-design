@@ -28,17 +28,46 @@ pub fn lines(text: &str) -> Vec<String> {
 pub fn rows(line: &str) -> String {
     let all = words(line);
     let Some((last, before)) = all.split_last() else { return String::new() };
-    let long = |w: &[&str]| w.iter().map(|w| w.chars().count() + 1).sum::<usize>().saturating_sub(1);
-    let wide = ROW.max(long(before).div_ceil(ROWS));
-    let mut out: Vec<Vec<&str>> = Vec::new();
-    for w in before {
-        match out.last_mut() {
-            Some(row) if long(row) + 1 + w.chars().count() <= wide => row.push(w),
-            _ => out.push(vec![w]),
-        }
+    let long: Vec<f32> = before.iter().map(|w| w.chars().count() as f32).collect();
+    let whole = (long.iter().sum::<f32>() + long.len() as f32 - 1.0).max(0.0);
+    let mut out = Vec::new();
+    let mut rest = before;
+    for n in spread(&long, 1.0, (ROW as f32).max((whole / ROWS as f32).ceil())) {
+        let (row, after) = rest.split_at(n);
+        out.push(row.join(" "));
+        rest = after;
     }
-    out.push(vec![last]);
-    out.iter().map(|r| r.join(" ")).collect::<Vec<_>>().join("\n")
+    out.push(last.to_string());
+    out.join("\n")
+}
+
+/// Range des mots de largeurs `sizes`, espacés de `gap`, sur le moins de rangées possible, larges de `most` au
+/// plus et aussi égales que possible. Renvoie le nombre de mots de chaque rangée.
+pub fn spread(sizes: &[f32], gap: f32, most: f32) -> Vec<usize> {
+    // Pour les `i` premiers mots : rangées, inégalité, et début de la dernière rangée.
+    let mut best = vec![(0usize, 0f32, 0usize)];
+    for i in 1..=sizes.len() {
+        let (mut wide, mut top) = (-gap, (usize::MAX, f32::MAX, 0));
+        for j in (0..i).rev() {
+            wide += gap + sizes[j];
+            if wide > most && j + 1 < i {
+                break;
+            }
+            let (n, cost, _) = best[j];
+            let now = (n + 1, cost + wide * wide, j);
+            if (now.0, now.1) < (top.0, top.1) {
+                top = now;
+            }
+        }
+        best.push(top);
+    }
+    let (mut out, mut i) = (Vec::new(), sizes.len());
+    while i > 0 {
+        out.push(i - best[i].2);
+        i = best[i].2;
+    }
+    out.reverse();
+    out
 }
 
 /// Coupe un texte en lignes courtes : à la ponctuation d'abord, puis tous les sept mots au plus.
@@ -385,6 +414,7 @@ mod tests {
     #[test]
     fn a_line_is_laid_out_like_a_poster() {
         assert_eq!(rows("ce n'est jamais une question de chance"), "ce n'est jamais\nune question de\nchance");
+        assert_eq!(rows("c'est une question de travail"), "c'est une\nquestion de\ntravail");
         assert_eq!(rows("  réussir  "), "réussir");
         assert_eq!(rows("jamais seul !"), "jamais\nseul !");
         assert_eq!(rows(""), "");
@@ -393,6 +423,14 @@ mod tests {
         assert!(laid.lines().count() <= ROWS + 2, "{laid}");
         assert_eq!(words(&laid), words(long));
         assert_eq!(lines(" un  mot \n\n \t\ndeux\n"), ["un mot", "deux"]);
+    }
+
+    #[test]
+    fn rows_are_few_then_even() {
+        assert_eq!(spread(&[10.0; 6], 2.0, 200.0), [6]);
+        assert_eq!(spread(&[10.0; 6], 2.0, 60.0), [3, 3]);
+        assert_eq!(spread(&[10.0, 90.0, 10.0], 2.0, 50.0), [1, 1, 1]);
+        assert_eq!(spread(&[], 2.0, 50.0), Vec::<usize>::new());
     }
 
     #[test]
