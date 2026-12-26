@@ -37,7 +37,7 @@ Pièces réutilisables dans tout projet :
   Seuls figurent le nom, la devise du logo (Spiritus, Mens, Manus, Service), Antsirabe et le site.
 - Verset : Psaume 23, 1, traduction Louis Segond 1910 (domaine public).
 - Un hook montre son message en moins d'une seconde. Le logo n'ouvre pas un hook.
-- Les photos d'exemple sont de vraies photos : celles du campus et des diplômés, fournies par l'utilisateur (accord des personnes montrées à obtenir avant toute diffusion),
+- Les photos d'exemple sont de vraies photos : celles du campus et des diplômés, envoyées par l'utilisateur, prévenu que la page est publique et que l'accord des personnes est nécessaire,
   et deux photos du domaine public. Les personnes ne sont jamais placées dans un lieu ou un groupe où elles n'étaient pas.
 
 ## Approches
