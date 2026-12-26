@@ -90,5 +90,5 @@ onglet, une piste dans la timeline et un panneau de réglages.
 
 ### Task 5 : livraison
 
-- [ ] Suite complète, zip Windows, essai sous Wine sans internet : écouter, corriger, étirer, exporter ; heure des mots vérifiée dans le MP4.
-- [ ] Guide, LISEZMOI, README avec les auteurs du moteur ; vidéo de démonstration ; envoi.
+- [x] Suite complète, zip Windows, essai sous Wine sans internet : écouter, corriger, étirer, exporter ; heure des mots vérifiée dans le MP4.
+- [x] Guide, LISEZMOI, README avec les auteurs du moteur ; vidéo de démonstration ; envoi.
