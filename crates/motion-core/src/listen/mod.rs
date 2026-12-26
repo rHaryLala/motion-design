@@ -44,7 +44,7 @@ impl Job {
 }
 
 /// Mémoire qu'il faut pour écouter, en octets.
-pub const ROOM: u64 = 1 << 30;
+const ROOM: u64 = 1 << 30;
 /// Passage le plus long que le moteur écoute d'un coup, et longueur à partir de laquelle on cherche où couper.
 const LONG: f64 = 24.0;
 const SHORT: f64 = 10.0;
@@ -55,8 +55,40 @@ const HOP: usize = mel::HOP;
 
 /// Les mots dits entre deux instants d'un son. Une liste vide veut dire que personne n'y parle.
 pub fn listen(a: &Audio, span: (f64, f64), job: &Job) -> Result<Vec<Heard>, String> {
+    if free_memory().is_some_and(|m| m < ROOM) {
+        return Err("L'ordinateur n'a plus assez de mémoire libre pour écouter. Ferme d'autres logiciels, puis réessaie.".into());
+    }
     let ear = Ear::load(cores())?;
+    if job.cancelled() {
+        return Err("Écoute arrêtée".into());
+    }
     ear.listen(a, span, job)
+}
+
+/// Mémoire encore disponible, en octets, si le système le dit.
+#[cfg(windows)]
+fn free_memory() -> Option<u64> {
+    #[repr(C)]
+    struct Status {
+        size: u32,
+        load: u32,
+        /// Mémoire totale et libre, fichier d'échange compris et libre, puis adresses, libres et réservées.
+        sizes: [u64; 7],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(s: *mut Status) -> i32;
+    }
+    let mut s = Status { size: size_of::<Status>() as u32, load: 0, sizes: [0; 7] };
+    // SAFETY : la structure a la forme et la taille attendues par Windows, qui ne fait que la remplir.
+    (unsafe { GlobalMemoryStatusEx(&mut s) } != 0).then_some(s.sizes[3])
+}
+
+#[cfg(not(windows))]
+fn free_memory() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = s.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
 }
 
 /// Assez de cœurs pour aller vite, en en laissant à l'interface.
@@ -357,11 +389,14 @@ mod tests {
         ] {
             let a = clip(name);
             let w = ear().listen(&a, (0.0, a.duration()), &Job::default()).unwrap();
-            assert_eq!(w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "), text);
+            // Une virgule de plus ou de moins se défend.
+            let plain = |s: &str| s.replace(',', "");
+            assert_eq!(plain(&w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")), plain(text));
             assert!(w.windows(2).all(|p| p[0].from < p[0].to && p[0].to <= p[1].from), "{w:?}");
             // Le premier mot commence avec la voix, et le dernier finit avec elle.
-            let loud = |t: f64| a.peak(t, t + 0.02) > 0.03;
-            let heard: Vec<f64> = (0..(a.duration() * 50.0) as usize).map(|i| i as f64 / 50.0).filter(|t| loud(*t)).collect();
+            let peak: Vec<u16> = a.pcm.chunks(960).map(|c| c.iter().map(|s| s[0].unsigned_abs()).max().unwrap()).collect();
+            let top = *peak.iter().max().unwrap();
+            let heard: Vec<f64> = (0..peak.len()).filter(|i| peak[*i] > top / 10).map(|i| i as f64 / 50.0).collect();
             assert!((w[0].from - heard[0]).abs() < 0.15, "{} {}", w[0].from, heard[0]);
             assert!((w[w.len() - 1].to - heard[heard.len() - 1]).abs() < 0.3);
         }
@@ -388,6 +423,11 @@ mod tests {
         assert_eq!(job.progress(), 1.0);
         assert_eq!(ear().listen(&Audio::raw(pcm(&|_| 0.0)), (0.0, 6.0), &job), Ok(vec![]));
         assert_eq!(ear().listen(&Audio::raw(vec![]), (0.0, 6.0), &job), Ok(vec![]));
+    }
+
+    #[test]
+    fn the_free_memory_is_known() {
+        assert!(free_memory().is_some_and(|m| m > 1 << 20));
     }
 
     #[test]

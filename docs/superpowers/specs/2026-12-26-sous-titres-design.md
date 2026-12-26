@@ -47,11 +47,11 @@ En vidéo verticale, le texte se place plus haut : le bas est caché par les bou
 
 Reconnaissance : **Parakeet TDT 0.6b v3** (NVIDIA), version réentraînée « Ultra » (moondream), export ONNX d'Olicorne. CC BY 4.0 :
 les auteurs sont cités et la modification signalée dans le guide. Poids arrondis à un pas de 0,35 fois leur valeur moyenne par
-sortie, rangés sur 8 bits puis compressés : environ 285 Mo. Mesures sur 21 minutes, 170 enregistrements, mots faux :
+sortie, rangés sur 8 bits puis compressés : environ 289 Mo. Mesures sur 21 minutes, 170 enregistrements, mots faux :
 
 | Moteur | français, accent africain | français lu | anglais lu | Taille |
 |---|---|---|---|---|
-| **retenu** | 4,2 % | 3,8 % | 3,8 % | ≈ 285 Mo |
+| **retenu** | 4,2 % | 3,8 % | 3,8 % | ≈ 289 Mo |
 | non réduit | 4,4 % | 3,5 % | 3,7 % | 2,4 Go |
 | 8 bits du commerce | 3,7 % | 3,9 % | 4,1 % | 650 Mo |
 | ternaire « Redux » | 7,9 % | 6,2 % | 4,4 % | ≈ 150 Mo |

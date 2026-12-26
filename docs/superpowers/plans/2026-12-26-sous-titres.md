@@ -32,7 +32,7 @@ onglet, une piste dans la timeline et un panneau de réglages.
 
 ### Task 1 : le moteur d'écoute
 
-**Files:** Create `tools/voix.py`, `crates/motion-core/models/voix-*.bin`, `crates/motion-core/src/listen/{mod,mel,net}.rs`,
+**Files:** Create `tools/voix.py`, `crates/motion-voice/pieces/voix-*.bin`, `crates/motion-core/src/listen/{mod,mel,net}.rs`,
 `crates/motion-core/examples/ecoute.rs`. Modify `lib.rs`, `audio.rs`.
 
 **Produces:**
@@ -40,12 +40,12 @@ onglet, une piste dans la timeline et un panneau de réglages.
 - `pub fn listen(a: &Audio, span: (f64, f64), job: &Job) -> Result<Vec<Heard>, String>`
 - `pub struct Job { stop: AtomicBool, done: AtomicU32 }` avec `cancel()`, `progress() -> f32`.
 
-- [ ] `mel.rs` : `pub fn mel(x: &[f32]) -> (usize, Vec<f32>)`, 128 bandes ; test contre des valeurs calculées par l'original (écart < 1e-3).
-- [ ] `tools/voix.py` : graphe en 8 bits (`DynamicQuantizeLinear` + `MatMulInteger`), convolutions 1 x 1 en produits, poids en morceaux.
-- [ ] `net.rs` : morceaux décompressés en parallèle ; test : même résultat que l'original sur un extrait synthétique, morceau abîmé refusé.
-- [ ] `mod.rs` : 16 kHz mono, passages de 24 s au plus coupés dans les silences, silences sautés, décodage TDT, mots datés.
-- [ ] `examples/ecoute.rs` : mesure sur les 170 enregistrements ; attendu ≤ 4,8 % par groupe, et vitesse à 4 cœurs, sans AVX-512.
-- [ ] Commit.
+- [x] `mel.rs` : `pub fn mel(x: &[f32]) -> (usize, Vec<f32>)`, 128 bandes ; test contre des valeurs calculées par l'original (écart < 1e-3).
+- [x] `tools/voix.py` : graphe en 8 bits (`DynamicQuantizeLinear` + `MatMulInteger`), convolutions 1 x 1 en produits, poids en morceaux.
+- [x] `net.rs` : morceaux décompressés en parallèle ; test : même résultat que l'original sur un extrait synthétique, morceau abîmé refusé.
+- [x] `mod.rs` : 16 kHz mono, passages de 24 s au plus coupés dans les silences, silences sautés, décodage TDT, mots datés.
+- [x] `examples/ecoute.rs` : mesure sur les 170 enregistrements ; attendu ≤ 4,8 % par groupe, et vitesse à 4 cœurs, sans AVX-512.
+- [x] Commit.
 
 ### Task 2 : la piste dans le projet
 
