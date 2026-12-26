@@ -62,6 +62,10 @@ enum FileMsg {
     KeptAll(usize, Vec<String>),
     Shape(Drag, Result<mine::Shape, String>),
     ExportTo(PathBuf),
+    /// Décor rebouché d'une photo : le calque, la photo, et s'il faut un titre.
+    Split(u64, Arc<Asset>, bool, Result<Arc<Asset>, String>),
+    /// Décor d'une photo mise à la place d'une autre.
+    Backed(u64, Arc<Asset>, Result<Arc<Asset>, String>),
 }
 
 /// Fichiers proposés dans la boîte de dialogue.
@@ -174,6 +178,8 @@ pub struct App {
     pub ppp: f32,
     scene_seen: HashMap<u64, Scene>,
     toast: Option<Toast>,
+    /// Calque dont le décor se rebouche.
+    pub splitting: Option<u64>,
     files: (Sender<FileMsg>, Receiver<FileMsg>),
     /// Boîte de dialogue rattachée à notre fenêtre : elle reste devant.
     picker: rfd::FileDialog,
@@ -239,6 +245,7 @@ impl App {
             ppp: 1.0,
             scene_seen: HashMap::new(),
             toast: None,
+            splitting: None,
             files: channel(),
             picker: rfd::FileDialog::new().set_parent(cc),
             asking: false,
@@ -824,10 +831,59 @@ impl App {
     /// Applique à un calque ce qui vient d'être déposé dessus (ou cliqué).
     pub fn drop_on(&mut self, id: u64, item: Drag) {
         self.doc.sel = Some(id);
+        if let Drag::Effect(e @ (Effect::Depth | Effect::Behind)) = item {
+            return self.deepen(id, e == Effect::Behind);
+        }
         match self.doc.apply(id, item, self.scene_time()) {
             None => self.preview_drag(item),
             Some(why) => self.fail(why),
         }
+    }
+
+    /// Sépare le sujet d'une photo de son décor. Le trou se rebouche hors de l'interface, en quelques secondes.
+    fn deepen(&mut self, id: u64, title: bool) {
+        let a = match self.doc.splittable(id) {
+            Ok(a) => a,
+            Err(why) => return self.fail(why),
+        };
+        if let Some(back) = self.doc.backing(id) {
+            // Déjà fait : il ne manque que le titre, ou la caméra.
+            let Some(Kind::Image(i)) = self.doc.scene().layer(back).map(|l| &l.kind) else { return };
+            let ready = self.doc.project.assets[&i.asset].clone();
+            return self.deepened(id, ready, title);
+        }
+        if self.splitting.is_some() {
+            return self.fail("Une photo est déjà en préparation : encore un instant.");
+        }
+        self.splitting = Some(id);
+        self.in_background(move |tx| {
+            let work = std::panic::AssertUnwindSafe(|| a.backdrop().map(Arc::new));
+            let r = std::panic::catch_unwind(work).unwrap_or_else(|_| Err("Cette photo n'a pas pu être séparée".into()));
+            _ = tx.send(FileMsg::Split(id, a, title, r));
+        });
+    }
+
+    /// Rebouche le décor d'une photo qu'on vient de remplacer. Une seule à la fois.
+    fn refresh_backdrop(&mut self) {
+        if self.splitting.is_some() || self.ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let Some((back, a)) = self.doc.stale() else { return };
+        self.splitting = Some(back);
+        self.in_background(move |tx| {
+            let work = std::panic::AssertUnwindSafe(|| a.backdrop().map(Arc::new));
+            let r = std::panic::catch_unwind(work).unwrap_or_else(|_| Err("Cette photo n'a pas pu être séparée de son décor".into()));
+            _ = tx.send(FileMsg::Backed(back, a, r));
+        });
+    }
+
+    fn deepened(&mut self, id: u64, back: Arc<Asset>, title: bool) {
+        self.doc.deepen(id, back, title);
+        match title {
+            true => self.say("Écris ton titre à droite : il passe derrière le sujet."),
+            false => self.say("Le sujet est devant, le décor derrière : choisis un autre mouvement de caméra à droite si tu veux."),
+        }
+        self.preview(0.0, self.doc.scene().duration.min(6.0));
     }
 
     /// Lit un bruitage hors de l'interface, puis l'écoute, le pose ou le met à la place d'un autre.
@@ -1125,6 +1181,25 @@ impl App {
                 FileMsg::Found(Ok(_), _) => {}
                 FileMsg::Cue(Ok((a, hit)), then) => self.cue_ready(a, hit, then),
                 FileMsg::Cue(Err(e), _) => self.fail(e),
+                FileMsg::Backed(back, a, r) => {
+                    self.splitting = None;
+                    if self.open {
+                        self.doc.backed(back, &a, r.as_ref().ok().cloned());
+                        if let Err(e) = r {
+                            self.fail(format!("{e} : elle reste entière."));
+                        }
+                    }
+                }
+                FileMsg::Split(id, a, title, r) => {
+                    self.splitting = None;
+                    // Entre-temps, le calque a pu partir, ou changer de photo.
+                    let same = self.open && self.doc.splittable(id).is_ok_and(|x| Arc::ptr_eq(&x, &a));
+                    match r {
+                        Ok(back) if same => self.deepened(id, back, title),
+                        Err(e) if same => self.fail(e),
+                        _ => {}
+                    }
+                }
                 FileMsg::Keep(list) => self.keep_sounds(list),
                 FileMsg::Kept(p, shape) => {
                     let d = self.mine.insert(p);
@@ -1405,6 +1480,17 @@ impl App {
     }
 
     fn toasts(&mut self, ctx: &Context) {
+        if self.open && self.splitting.is_some() {
+            let area = Area::new(Id::unique("décor en cours")).order(Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, 100.0));
+            area.interactable(false).show(ctx, |ui| {
+                Frame::new().fill(CARD).stroke(Stroke::new(1.0, LIME)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(Spinner::new().size(18.0).color(LIME));
+                        ui.label(strong("Je sépare le sujet de son décor… quelques secondes", 14.0));
+                    });
+                });
+            });
+        }
         let Some(t) = &self.toast else { return };
         let left = t.until.saturating_duration_since(Instant::now()).as_secs_f32();
         if left <= 0.0 {
@@ -1645,6 +1731,7 @@ impl eframe::App for App {
             if playing {
                 ctx.request_repaint();
             }
+            self.refresh_backdrop();
             self.keep_safe();
         }
         // Un son écouté seul s'arrête quand on quitte l'éditeur.

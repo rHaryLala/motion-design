@@ -198,7 +198,7 @@ fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
     let group_of = |e: Effect| match e {
         Effect::Marker | Effect::Echo => 1,
-        Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 2,
+        Effect::Cut | Effect::Depth | Effect::Behind | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 2,
         e if e.paces() => 3,
         _ => 0,
     };
@@ -511,6 +511,42 @@ fn cut_out(p: Project) -> Project {
     d.project
 }
 
+/// Un sujet devant son décor, avec ou sans titre entre les deux.
+fn in_depth(p: Project, title: bool) -> Project {
+    let mut d = Doc::new(p, None);
+    let (w, h) = (TILE.0 * 3.0, TILE.1 * 3.0);
+    let put = |d: &mut Doc, k: ShapeKind, x: f32, y: f32, z: (f32, f32), f: Fill, away: f32| {
+        d.insert(Element::Shape(k), None, 0.0);
+        let l = d.layer_mut().unwrap();
+        if let Kind::Shape(s) = &mut l.kind {
+            s.size = motion_core::vec2(z.0 * w, z.1 * h).into();
+        }
+        (l.pos, l.fill, l.away) = (motion_core::vec2(x * w, y * h).into(), f, away);
+        (l.enter, l.exit) = (None, None);
+    };
+    let hill = |c| Fill::solid(Color::hex(c));
+    put(&mut d, ShapeKind::Rect, 0.5, 0.5, (1.0, 1.0), Fill::linear(Color::hex(0x3C6CB4), Color::hex(0xF0B074), 90.0), 1.5);
+    put(&mut d, ShapeKind::Ellipse, 0.2, 1.05, (1.1, 0.9), hill(0x49588C), 1.0);
+    put(&mut d, ShapeKind::Ellipse, 0.85, 1.1, (1.0, 0.8), hill(0x35406C), 0.8);
+    if title {
+        d.insert(Element::Title, Some(motion_core::vec2(w / 2.0, h * 0.42)), 0.0);
+        let l = d.layer_mut().unwrap();
+        if let Kind::Text(t) = &mut l.kind {
+            *t = motion_core::TextProps::new("TITRE", "Anton", 400, 190.0);
+        }
+        (l.fill, l.away, l.enter) = (hill(0xFFFFFF), 0.4, None);
+    }
+    d.insert(Element::Object(5), Some(motion_core::vec2(w / 2.0, h * 0.62)), 0.0);
+    let l = d.layer_mut().unwrap();
+    if let Kind::Image(i) = &mut l.kind {
+        i.size.map(|s| *s = motion_core::vec2(s.x * 1.5, s.y * 1.5));
+        i.look = PhotoLook::default();
+    }
+    l.away = 0.0;
+    d.scene_mut().camera = Some(Camera::from(Move::Slide));
+    d.project
+}
+
 /// Quelques cartes en profondeur, filmées par la caméra.
 fn filmed(p: Project, m: Option<Move>) -> Project {
     let mut d = Doc::new(p, None);
@@ -562,6 +598,9 @@ fn demo(item: Drag) -> Project {
     }
     if item == Drag::Effect(Effect::Cut) {
         return cut_out(p);
+    }
+    if let Drag::Effect(e @ (Effect::Depth | Effect::Behind)) = item {
+        return in_depth(p, e == Effect::Behind);
     }
     if let Drag::Camera(m) = item {
         return filmed(p, m);

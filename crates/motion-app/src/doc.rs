@@ -23,6 +23,8 @@ pub enum Effect {
     MotionBlur,
     Marker,
     Cut,
+    Depth,
+    Behind,
     Polaroid,
     Torn,
     Brush,
@@ -35,7 +37,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 23] = [
+    pub const ALL: [(Effect, &'static str); 25] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -48,6 +50,8 @@ impl Effect {
         (Effect::Marker, "Surligneur"),
         (Effect::Echo, "Mots découpés"),
         (Effect::Cut, "Supprimer le fond"),
+        (Effect::Depth, "Photo en profondeur"),
+        (Effect::Behind, "Titre derrière le sujet"),
         (Effect::Polaroid, "Polaroid"),
         (Effect::Torn, "Photo déchirée"),
         (Effect::Brush, "Coup de pinceau"),
@@ -85,6 +89,7 @@ impl Effect {
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)) || matches!(k, Kind::Image(i) if i.video.is_none()),
             Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
+            Effect::Depth | Effect::Behind => matches!(k, Kind::Image(i) if i.video.is_none()),
             _ => true,
         }
     }
@@ -431,7 +436,7 @@ impl Doc {
                 return Some(match e {
                     Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
                     Effect::Marker | Effect::Echo => "Cet effet s'applique à un texte",
-                    Effect::Print | Effect::Mono => "Cet effet s'applique à une photo",
+                    Effect::Print | Effect::Mono | Effect::Depth | Effect::Behind => "Cet effet s'applique à une photo",
                     e if e.paces() => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
                 });
@@ -868,7 +873,7 @@ impl Doc {
         }
         let len = l.len();
         let Kind::Image(p) = &mut l.kind else { return };
-        p.asset = known;
+        (p.asset, p.back_of) = (known, None);
         // Les coups de pinceau suivaient l'ancienne image, et son fond avait sa couleur à lui.
         (p.cut.touches, p.cut.key) = (Vec::new(), Cut::default().key);
         // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son et de vitesse.
@@ -1618,6 +1623,8 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
     let dark = Color::BLACK;
     match e {
         // Ceux-là demandent plus que le calque : voir `set_speed`, `set_cut` et `set_mount`.
+        // Le décor se rebouche en tâche de fond : l'application s'en occupe.
+        Effect::Depth | Effect::Behind => {}
         Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => {}
         Effect::Marker => {
             // Jaune sous un texte sombre ; sous un texte clair, une couleur où il se lit.
@@ -1743,7 +1750,8 @@ mod tests {
 
     #[test]
     fn every_effect_visibly_changes_a_suitable_layer() {
-        for (e, name) in Effect::ALL {
+        // Les deux qui rebouchent un décor passent par l'application : voir `split`.
+        for (e, name) in Effect::ALL.into_iter().filter(|e| !matches!(e.0, Effect::Depth | Effect::Behind)) {
             let mut d = doc();
             let id = d.insert(Element::Title, None, 0.0);
             let id = match e {

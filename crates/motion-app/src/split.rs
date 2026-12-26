@@ -1,0 +1,288 @@
+//! « Photo en profondeur » : le sujet d'une photo passe devant son décor rebouché, avec ou sans titre entre les deux.
+
+use crate::doc::{Doc, Element, covers, luma};
+use motion_core::camera::AWAY;
+use motion_core::scene::{content_area, layer_proj};
+use motion_core::*;
+use std::sync::Arc;
+
+/// Distance entre le sujet et son décor, et place du titre entre les deux.
+const GAP: f32 = 0.9;
+const BETWEEN: f32 = 0.45;
+
+impl Doc {
+    /// La photo d'un calque, s'il peut être séparé en deux plans.
+    pub fn splittable(&self, id: u64) -> Result<Arc<Asset>, &'static str> {
+        if self.travels() {
+            return Err("Cette scène est une traversée : ses photos sont déjà en profondeur.");
+        }
+        let photo = |l: &Layer| match &l.kind {
+            Kind::Image(i) if i.video.is_none() => Some((i.mount.clone(), self.project.assets.get(&i.asset)?.clone())),
+            _ => None,
+        };
+        let (mount, a) = self.scene().layer(id).and_then(photo).ok_or("Cet effet s'applique à une photo")?;
+        if mount.is_some_and(|m| m.style != MountStyle::Full) {
+            return Err("Retire d'abord le cadre de cette photo, à droite.");
+        }
+        if a.has_holes() {
+            return Err("Cette image n'a déjà plus de fond : pose-la sur un décor, et règle sa « Profondeur » à droite.");
+        }
+        Ok(a)
+    }
+
+    /// Le décor rebouché d'une photo déjà séparée : juste derrière elle, à la même place.
+    pub fn backing(&self, id: u64) -> Option<u64> {
+        let s = self.scene();
+        let i = s.index_of(id)?;
+        let twin = |l: &&Layer| matches!(&l.kind, Kind::Image(k) if k.back_of.is_some_and(|b| b.layer == id));
+        s.layers[..i].iter().rev().find(twin).map(|l| l.id)
+    }
+
+    /// Glisse le décor rebouché derrière la photo, et la filme. Rend le calque à choisir ensuite.
+    pub fn deepen(&mut self, id: u64, back: Arc<Asset>, title: bool) -> u64 {
+        if self.backing(id).is_none() {
+            // Dans une fenêtre, la photo garde sa place quelle que soit celle qui la remplace.
+            if self.scene().layer(id).is_some_and(|l| matches!(&l.kind, Kind::Image(i) if i.mount.is_none())) {
+                self.set_mount(id, Some(MountStyle::Full));
+            }
+            let asset = self.project.keep_asset(back);
+            let new = self.project.new_id();
+            let Some(i) = self.scene().index_of(id) else { return id };
+            let l = &self.scene().layers[i];
+            let full = covers(&self.project, l, l.rest_time() - l.start);
+            let near = self.scene().layers.get(i + 1..).and_then(|r| r.iter().find(|l| !l.still)).map_or(*AWAY.start(), |l| l.away);
+            let far = self.scene().layers[..i].iter().rev().find(|l| !l.still).map_or(*AWAY.end(), |l| l.away);
+            let l = &mut self.scene_mut().layers[i];
+            // Un décor qui remplissait l'image reste au fond : c'est le sujet qui avance.
+            let (front, deep) = if full && l.away >= 1.0 { ((l.away - GAP).max(near), l.away) } else { (l.away, (l.away + GAP).min(far.max(l.away))) };
+            let mut b = l.clone();
+            (b.id, b.away) = (new, deep);
+            b.name = format!("Fond de {}", l.name.lines().next().unwrap_or("la photo"));
+            // L'ombre et le contour vont au sujet.
+            l.away = front;
+            let Kind::Image(k) = &mut l.kind else { return id };
+            k.cut.mode = CutMode::Auto;
+            let Kind::Image(k) = &mut b.kind else { return id };
+            (k.back_of, k.asset, k.cut) = (Some(BackOf { layer: id, asset: k.asset }), asset, Cut::default());
+            (b.shadow, b.glow, b.cutout) = (None, None, None);
+            self.scene_mut().layers.insert(i, b);
+        }
+        let fresh = !self.filmed();
+        if fresh {
+            _ = self.film(Some(Move::Forward));
+        }
+        if title {
+            return self.title_behind(id);
+        }
+        if fresh && let Some(c) = &mut self.scene_mut().camera {
+            // Un fond un peu flou, comme avec un bon appareil photo.
+            (c.blur, c.focus) = (0.3, vec![camera::Focus { t: 0.0, on: id }]);
+        }
+        self.sel = Some(crate::camera::CAMERA);
+        crate::camera::CAMERA
+    }
+
+    /// Cherche un décor qui ne va plus avec la photo de son sujet, parce qu'on l'a remplacée. En attendant qu'il se
+    /// rebouche, il montre la nouvelle photo entière. Rend le calque du décor, et la photo à préparer.
+    pub fn stale(&mut self) -> Option<(u64, Arc<Asset>)> {
+        let Project { scenes, assets, .. } = &mut self.project;
+        for s in scenes {
+            for i in 0..s.layers.len() {
+                let Kind::Image(ImageProps { back_of: Some(b), .. }) = s.layers[i].kind else { continue };
+                let Some(j) = s.index_of(b.layer).filter(|j| *j != i) else { continue };
+                let Kind::Image(front) = s.layers[j].kind.clone() else { continue };
+                if front.asset == b.asset && front.video.is_none() {
+                    continue;
+                }
+                let (pos, away) = (s.layers[j].pos.clone(), s.layers[j].away);
+                let l = &mut s.layers[i];
+                let Kind::Image(k) = &mut l.kind else { continue };
+                (k.asset, k.size, k.video) = (front.asset, front.size, front.video);
+                if front.mount.is_none() {
+                    l.pos = pos;
+                }
+                k.mount = front.mount;
+                if let Some(t) = &mut k.video {
+                    // Une vidéo ne se rebouche pas : les deux plans restent collés, et le titre passe entre eux.
+                    (t.volume, k.back_of, l.away) = (0.0, None, away);
+                    continue;
+                }
+                match assets.get(&front.asset) {
+                    // Une image déjà détourée n'a pas de décor à elle.
+                    Some(a) if a.has_holes() => (k.back_of, l.visible) = (None, false),
+                    Some(a) => return Some((l.id, a.clone())),
+                    None => k.back_of = None,
+                }
+            }
+        }
+        None
+    }
+
+    /// Le décor attendu est prêt. Sans lui, la photo reste entière.
+    pub fn backed(&mut self, back: u64, a: &Arc<Asset>, new: Option<Arc<Asset>>) {
+        let known = self.project.keep_asset(a.clone());
+        let asset = new.map_or(known, |n| self.project.keep_asset(n));
+        for l in self.project.scenes.iter_mut().flat_map(|s| &mut s.layers).filter(|l| l.id == back) {
+            if let Kind::Image(k) = &mut l.kind
+                && let Some(b) = &mut k.back_of
+            {
+                (k.asset, b.asset) = (asset, known);
+            }
+        }
+    }
+
+    /// Vrai si l'image du calque `id` est claire entre ces deux hauteurs de la scène.
+    fn light_behind(&self, id: u64, y0: f32, y1: f32) -> bool {
+        let Some(l) = self.scene().layer(id) else { return false };
+        let Kind::Image(k) = &l.kind else { return false };
+        let Some(a) = self.project.assets.get(&k.asset) else { return false };
+        let t = l.rest_time() - l.start;
+        let b = content_area(l, t).mapped(&layer_proj(&self.project, l, t));
+        let img = a.level(0.1);
+        let (n, h) = (img.width() as usize, img.height() as f32);
+        let row = |y: f32| (((y - b.y0) / b.h().max(1.0)).clamp(0.0, 1.0) * h) as usize * n;
+        let part = &img.pixels()[row(y0)..row(y1).max(row(y0) + n).min(img.pixels().len())];
+        let sum: f32 = part.iter().map(|p| luma(Color { r: p.red(), g: p.green(), b: p.blue(), a: 255 })).sum();
+        sum / part.len().max(1) as f32 > 165.0
+    }
+
+    /// Un grand titre entre le sujet et son décor : la tête du sujet passe devant.
+    fn title_behind(&mut self, id: u64) -> u64 {
+        let Some(back) = self.backing(id) else { return id };
+        let (w, h) = (self.project.width as f32, self.project.height as f32);
+        let s = self.scene();
+        let (l, b) = (s.layer(id).unwrap(), s.layer(back).unwrap());
+        let (front, deep, start, end) = (l.away, b.away, l.start, l.end);
+        let Kind::Image(k) = &l.kind else { return id };
+        // Où est le sujet dans l'image, une fois la photo en place.
+        let t = l.rest_time() - l.start;
+        let seen = content_area(l, t).mapped(&layer_proj(&self.project, l, t));
+        let own = self.project.assets.get(&k.asset).and_then(|a| a.bounds(true)).unwrap_or([0.2, 0.2, 0.8, 1.0]);
+        let part = match (&k.mount, self.project.assets.get(&k.asset)) {
+            (Some(m), Some(a)) => {
+                let z = k.size.at(t);
+                m.part(m.window(geom::Box2::centered(z.x, z.y)), a.image.width() as f32, a.image.height() as f32)
+            }
+            _ => [0.0, 0.0, 1.0, 1.0],
+        };
+        let top = seen.y0 + seen.h() * ((own[1] - part[1]) / (part[3] - part[1]).max(0.01)).clamp(0.0, 1.0);
+        let new = self.insert(Element::Title, Some(vec2(w / 2.0, h / 2.0)), start);
+        let i = self.scene().index_of(new).unwrap();
+        let mut l = self.scene_mut().layers.remove(i);
+        (l.start, l.end, l.away, l.still) = (start, end, front + (deep - front) * BETWEEN, false);
+        l.name = "Titre derrière".into();
+        if let Kind::Text(x) = &mut l.kind {
+            // Des lettres larges dans une image large : il en reste toujours à lire de chaque côté du sujet.
+            let (font, weight) = if w > h { ("Montserrat", 900) } else { ("Anton", 400) };
+            *x = TextProps::new("TITRE", font, weight, 100.0);
+            x.fit = w * 0.88;
+        }
+        // Presque toute la largeur, sans prendre plus de la moitié de la hauteur.
+        let one = content_area(&l, 0.0);
+        let k = (w * 0.84 / one.w().max(1.0)).min(h * 0.46 / one.h().max(1.0));
+        if let Kind::Text(x) = &mut l.kind {
+            x.size *= k;
+        }
+        let tall = one.h() * k;
+        let y = (top - tall * 0.12).clamp(h * 0.07 + tall / 2.0, (h * 0.9 - tall / 2.0).max(h * 0.5));
+        l.pos = vec2(w / 2.0, y).into();
+        l.fill = Fill::solid(if self.light_behind(back, y - tall / 2.0, y + tall / 2.0) { Color::hex(0x14161C) } else { Color::hex(0xFFFFFF) });
+        let i = self.scene().index_of(id).unwrap();
+        self.scene_mut().layers.insert(i, l);
+        self.sel = Some(new);
+        new
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::Media;
+
+    /// Une photo plein cadre et son décor.
+    fn photo() -> (Doc, u64, Arc<Asset>) {
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let a = templates::sample();
+        let id = d.import(Media::Image(a.clone()), None, None, 0.0);
+        let Kind::Image(i) = &mut d.layer_mut().unwrap().kind else { panic!() };
+        i.size = vec2(1920.0, 1080.0).into();
+        let back = Arc::new(Asset::plain(tiny_skia::Pixmap::new(64, 36).unwrap()));
+        (d, id, back)
+    }
+
+    #[test]
+    fn a_photo_becomes_two_planes_and_a_camera() {
+        let (mut d, id, back) = photo();
+        let old = d.scene().layer(id).unwrap().clone();
+        d.deepen(id, back, false);
+        let s = d.scene();
+        let (b, f) = (&s.layers[0], &s.layers[1]);
+        assert_eq!((s.layers.len(), f.id), (2, id));
+        assert!(b.away > f.away + 0.5, "{} {}", b.away, f.away);
+        // La même place, la même taille : au repos, l'image ne change pas.
+        let (Kind::Image(x), Kind::Image(y), Kind::Image(z)) = (&b.kind, &f.kind, &old.kind) else { panic!() };
+        assert!(x.size == z.size && y.size == z.size && b.pos == old.pos && f.pos == old.pos);
+        assert_eq!((x.cut.mode, y.cut.mode), (CutMode::Keep, CutMode::Auto));
+        assert_eq!(s.camera.as_ref().unwrap().focus[0].on, id);
+        assert_eq!(d.backing(id), Some(b.id));
+        // Une seconde fois : rien ne se dédouble.
+        let again = d.scene().layers[0].kind.clone();
+        let Kind::Image(k) = &again else { panic!() };
+        let back = d.project.assets[&k.asset].clone();
+        d.deepen(id, back, false);
+        assert_eq!(d.scene().layers.len(), 2);
+    }
+
+    #[test]
+    fn a_title_slips_behind_the_subject() {
+        let (mut d, id, back) = photo();
+        let title = d.deepen(id, back, true);
+        let s = d.scene();
+        assert_eq!(s.layers.iter().map(|l| l.id).collect::<Vec<_>>()[1..], [title, id]);
+        let a: Vec<f32> = s.layers.iter().map(|l| l.away).collect();
+        assert!(a[0] > a[1] && a[1] > a[2], "{a:?}");
+        let l = s.layer(title).unwrap();
+        let b = content_area(l, 1.0).mapped(&layer_proj(&d.project, l, 1.0));
+        assert!(b.x0 > 0.0 && b.x1 < 1920.0 && b.y0 > 0.0 && b.y1 < 1080.0, "{b:?}");
+        assert!(b.w() > 900.0 || b.h() > 400.0, "un grand titre : {b:?}");
+        assert_eq!(d.sel, Some(title));
+    }
+
+    #[test]
+    fn a_new_photo_gets_a_new_backdrop() {
+        let (mut d, id, back) = photo();
+        d.deepen(id, back.clone(), false);
+        assert!(d.stale().is_none());
+        let old = d.backing(id).unwrap();
+        // Une copie de la scène garde son propre couple.
+        let s = d.project.clone_scene(0);
+        let Kind::Image(k) = &s.layers[0].kind else { panic!() };
+        assert_eq!(k.back_of.unwrap().layer, s.layers[1].id);
+
+        let other = Arc::new(Asset::plain(tiny_skia::Pixmap::from_vec(vec![255; 80 * 60 * 4], tiny_skia::IntSize::from_wh(80, 60).unwrap()).unwrap()));
+        let was = match &d.scene().layer(id).unwrap().kind { Kind::Image(i) => i.asset, _ => panic!() };
+        d.swap_image(id, was, other.clone(), 0.0);
+        let (l, a) = d.stale().expect("un décor à refaire");
+        assert!(l == old && Arc::ptr_eq(&a, &other));
+        let shows = |d: &Doc| match &d.scene().layer(old).unwrap().kind { Kind::Image(i) => d.project.assets[&i.asset].clone(), _ => panic!() };
+        assert!(Arc::ptr_eq(&shows(&d), &other), "en attendant, la photo entière");
+        let filled = Arc::new(Asset::plain(tiny_skia::Pixmap::new(80, 60).unwrap()));
+        d.backed(l, &a, Some(filled.clone()));
+        assert!(d.stale().is_none() && Arc::ptr_eq(&shows(&d), &filled));
+        // Les deux plans remplissent toujours l'image.
+        let s = d.scene();
+        assert!(s.layers.iter().all(|l| covers(&d.project, l, 1.0)));
+    }
+
+    #[test]
+    fn only_a_whole_photo_can_be_split() {
+        let (mut d, id, _) = photo();
+        assert!(d.splittable(id).is_ok());
+        d.set_mount(id, Some(MountStyle::Polaroid));
+        assert!(d.splittable(id).unwrap_err().contains("cadre"));
+        let t = d.insert(Element::Title, None, 0.0);
+        assert!(d.splittable(t).unwrap_err().contains("photo"));
+        let o = d.insert(Element::Object(0), None, 0.0);
+        assert!(d.splittable(o).unwrap_err().contains("plus de fond"));
+    }
+}

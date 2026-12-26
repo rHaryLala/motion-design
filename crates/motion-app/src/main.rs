@@ -10,6 +10,7 @@ mod journey;
 mod keys;
 mod mine;
 mod sound;
+mod split;
 mod swap;
 mod theme;
 mod tie;

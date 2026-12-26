@@ -545,12 +545,22 @@ pub struct ImageProps {
     /// Ses parties sombres passent en blanc, pour un logo posé sur un fond sombre.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub light: bool,
+    /// Décor rebouché d'une photo, qui se montre derrière son sujet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_of: Option<BackOf>,
+}
+
+/// Le calque du sujet, et la photo dont ce décor a été tiré.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackOf {
+    pub layer: u64,
+    pub asset: u64,
 }
 
 impl ImageProps {
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None }
     }
 }
 
@@ -1380,6 +1390,25 @@ impl Asset {
         Asset::decode(&self.name, bytes).ok()
     }
 
+    /// Le décor de cette photo, rebouché là où était son sujet. Prend plusieurs secondes.
+    pub fn backdrop(&self) -> Result<Asset, String> {
+        const LOST: &str = "Je ne trouve pas de sujet qui se détache dans cette photo";
+        let m = self.find_mask().ok_or_else(|| self.mask_error().unwrap_or(LOST).to_string())?;
+        let part = |least: u8| m.data.iter().filter(|v| **v >= least).count() as f32 / m.data.len().max(1) as f32;
+        // Un vrai sujet a un bord net : presque tout ce qui est vu l'est franchement.
+        let (sure, maybe) = (part(200), part(40));
+        if sure < 0.004 || sure < maybe * 0.5 {
+            return Err(LOST.into());
+        }
+        const FULL: &str = "Le sujet remplit toute la photo : il ne reste pas assez de décor autour";
+        let img = crate::cut::behind(&self.image, m).filter(|_| maybe < 0.88).ok_or(FULL)?;
+        let rgb: Vec<u8> = img.pixels().iter().flat_map(|p| [p.red(), p.green(), p.blue()]).collect();
+        let mut bytes = Vec::new();
+        let jpeg = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92);
+        image::ImageEncoder::write_image(jpeg, &rgb, img.width(), img.height(), image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
+        Asset::decode(&format!("Fond de {}", self.name), bytes)
+    }
+
     /// Image calculée, sans fichier derrière elle.
     pub fn plain(image: tiny_skia::Pixmap) -> Asset {
         Asset {
@@ -2122,7 +2151,11 @@ impl Project {
                 let id = self.new_id();
                 pairs.push((std::mem::replace(&mut l.id, id), id));
                 match &mut l.kind {
-                    Kind::Image(i) => i.asset = asset_ids.get(&i.asset).copied().unwrap_or(0),
+                    Kind::Image(i) => {
+                        let new = |id: u64| asset_ids.get(&id).copied().unwrap_or(0);
+                        i.asset = new(i.asset);
+                        i.back_of.iter_mut().for_each(|b| b.asset = new(b.asset));
+                    }
                     Kind::Banner(b) => b.logo = b.logo.and_then(|id| asset_ids.get(&id).copied()),
                     _ => {}
                 }

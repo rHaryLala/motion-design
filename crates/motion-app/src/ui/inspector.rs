@@ -634,6 +634,17 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
     }
     let photo = app.doc.project.assets.get(&i.asset).filter(|_| i.video.is_none());
     let film = app.doc.project.videos.get(&i.asset).filter(|_| i.video.is_some());
+    if photo.is_some_and(|a| !a.has_holes()) && i.back_of.is_none() {
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 6.0) / 2.0;
+            let list = [("En profondeur", Effect::Depth, "Le sujet passe devant, le décor se rebouche derrière lui"), ("Titre derrière", Effect::Behind, "Un grand titre se glisse entre le sujet et son décor")];
+            for (name, e, tip) in list {
+                if ui.add(Button::new(name).min_size(vec2(w, 28.0))).on_hover_text(tip).clicked() {
+                    *act = Some(Act::Apply(Drag::Effect(e)));
+                }
+            }
+        });
+    }
     match i.cut.mode {
         CutMode::Keep => return,
         CutMode::Auto => {
@@ -1275,6 +1286,7 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::Polaroid | Effect::Torn | Effect::Brush => matches!(&l.kind, Kind::Image(i) if i.mount.is_some()),
         Effect::Echo => l.text().is_some_and(|t| t.echo.is_some() || t.ticker != 0.0),
         Effect::Cut => matches!(&l.kind, Kind::Image(i) if !i.cut.is_none()),
+        Effect::Depth | Effect::Behind => matches!(&l.kind, Kind::Image(i) if i.back_of.is_some()),
         // La vitesse a sa place dans la section « Vidéo ».
         Effect::Slow | Effect::Fast | Effect::Ramp(_) => true,
     };
@@ -1429,7 +1441,8 @@ fn scene(app: &mut App, ui: &mut Ui) {
         .scene()
         .layers
         .iter()
-        .filter_map(|l| if let Kind::Image(p) = &l.kind { Some((l.id, p.asset, p.video.is_some())) } else { None })
+        // Un décor rebouché suit la photo de son sujet : c'est elle qu'on remplace.
+        .filter_map(|l| if let Kind::Image(p) = &l.kind && p.back_of.is_none() { Some((l.id, p.asset, p.video.is_some())) } else { None })
         .collect();
     if !app.doc.travels() && !app.doc.scene().layers.is_empty() {
         section(ui, "Caméra", |ui| {
