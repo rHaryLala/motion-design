@@ -2,7 +2,7 @@
 
 use crate::audio::Sound;
 use crate::cue::{Hook, arrives};
-use crate::model::{Layer, MIN_SCENE, Project, Scene, TransitionKind};
+use crate::model::{Kind, Layer, MIN_SCENE, Project, Scene, TransitionKind};
 use crate::presets::LoopPreset;
 use crate::rhythm::Beat;
 use std::collections::HashMap;
@@ -109,12 +109,12 @@ impl Project {
 
 /// Instant de la scène où un calque commence à se montrer.
 fn arrival(l: &Layer) -> f64 {
-    l.start + l.enter.as_ref().map_or(0.0, |m| m.delay as f64)
+    l.start + l.entrance().map_or(0.0, |(a, _)| a as f64)
 }
 
 /// Instant de la scène où il est en place.
 fn settled(l: &Layer) -> f64 {
-    arrival(l) + l.enter.as_ref().map_or(0.1, |m| m.dur as f64)
+    l.start + l.entrance().map_or(0.1, |(_, b)| b as f64)
 }
 
 struct Grid {
@@ -206,7 +206,12 @@ fn closest(t: f64, among: impl Iterator<Item = f64>) -> Option<f64> {
 /// Décale l'arrivée d'un calque : sa barre si elle commence après la scène, sinon son attente.
 fn slide(l: &mut Layer, d: f64, scene: f64) {
     let mut bar = if l.start > SAME { d.max(-l.start) } else { 0.0 };
-    if let Some(m) = &mut l.enter {
+    if l.speech().is_some() {
+        // Toute la phrase se décale : l'écart entre ses mots est celui de la voix.
+        if let Kind::Text(t) = &mut l.kind {
+            t.spoken.iter_mut().for_each(|s| *s = (*s as f64 + d - bar).max(0.0) as f32);
+        }
+    } else if let Some(m) = &mut l.enter {
         m.delay = (m.delay as f64 + d - bar).max(0.0) as f32;
     } else {
         bar = d;
@@ -221,8 +226,9 @@ fn slide(l: &mut Layer, d: f64, scene: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::TextProps;
     use crate::audio::{Audio, RATE, wav};
-    use crate::model::{Aspect, Fill, Kind, ShapeKind, ShapeProps};
+    use crate::model::{Aspect, Fill, ShapeKind, ShapeProps};
     use crate::presets::{LoopMotion, Motion, Preset, loop_fx};
     use crate::{Color, templates};
     use std::sync::{Arc, LazyLock};
@@ -351,6 +357,20 @@ mod tests {
         let mut p = video(&[4.0], 120.0, 0.0);
         add(&mut p, 0, 1.1, None);
         p.scenes[0].layers[0].locked = true;
+        assert!(!sync(&mut p));
+    }
+
+    #[test]
+    fn a_spoken_sentence_moves_as_one() {
+        let mut p = video(&[4.0], 120.0, 0.0);
+        let mut t = TextProps::new("un deux trois", "Inter Tight", 700, 90.0);
+        t.spoken = vec![0.62, 0.8, 1.31];
+        p.scenes[0].layers.push(Layer::new(50, "phrase", Kind::Text(t), 0.0, 4.0));
+        sync(&mut p);
+        let l = &p.scenes[0].layers[0];
+        let said = &l.text().unwrap().spoken;
+        assert!((arrival(l) - 0.5).abs() < 1e-3, "{said:?}");
+        assert!((said[1] - said[0] - 0.18).abs() < 1e-3 && (said[2] - said[0] - 0.69).abs() < 1e-3, "{said:?}");
         assert!(!sync(&mut p));
     }
 

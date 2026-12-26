@@ -165,13 +165,16 @@ fn parts(l: &Layer, m: &Motion) -> usize {
     match m.unit {
         Unit::Whole => 1,
         Unit::Line => t.text.lines().count(),
-        Unit::Word => t.text.split_whitespace().count(),
+        Unit::Word => crate::text::words(&t.text).len(),
         Unit::Letter => t.text.chars().filter(|c| !c.is_whitespace()).count(),
     }
 }
 
 /// Instant de la scène où l'œil voit arriver un calque.
 pub fn arrives(l: &Layer) -> f64 {
+    if let Some((t, _)) = l.speech() {
+        return l.start + t.said(0).max(0.0) as f64;
+    }
     l.start + l.enter.as_ref().map_or(0.0, |m| (m.delay + m.lands(parts(l, m))) as f64)
 }
 

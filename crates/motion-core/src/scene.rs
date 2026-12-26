@@ -299,10 +299,8 @@ fn active_unit(l: &Layer, t: f64) -> Unit {
             u = v;
         }
     };
-    if let Some(m) = &l.enter {
-        if t < (m.delay + m.dur) as f64 {
-            want(m.unit);
-        }
+    if l.entrance().is_some_and(|(_, end)| t < end as f64) {
+        want(if l.speech().is_some() { Unit::Word } else { l.enter.map_or(Unit::Whole, |m| m.unit) });
     }
     if let Some(m) = &l.exit {
         if t > l.len() - m.dur as f64 {
@@ -339,7 +337,7 @@ fn marker(c: &Ctx, lay: &Layout, out: &mut Vec<Item>) {
 
 /// Curseur derrière la dernière lettre écrite ; il clignote dès qu'on n'écrit plus.
 fn caret(c: &Ctx, lay: &Layout, out: &mut Vec<Item>) {
-    let typing = c.l.enter.as_ref().filter(|m| m.preset == Preset::Typewriter);
+    let typing = c.l.enter.as_ref().filter(|m| m.preset == Preset::Typewriter && c.l.speech().is_none());
     let n = lay.letters.len();
     let t = c.t as f32;
     let shown = typing.map_or(n, |m| (0..n).filter(|i| m.progress(t - m.delay, *i, n) > 0.0).count());
@@ -465,7 +463,11 @@ fn fx_at(c: &Ctx, idx: &[usize; 4], area: Box2, frame: Box2) -> Fx {
         frame_h: frame.h(),
         screen: if matches!(dir, Dir::Up | Dir::Down) { c.view.h } else { c.view.w } * 1.15,
     };
-    if let Some(m) = &l.enter {
+    if let Some((tp, m)) = l.speech() {
+        // Le moment fort de l'arrivée tombe quand le mot est dit.
+        let p = m.progress(t - tp.said(idx[2]) + m.lands(1), 0, 1);
+        fx = fx.and(preset_fx(&m, p, ext(m.dir), false));
+    } else if let Some(m) = &l.enter {
         let s = unit_slot(m.unit);
         let p = m.progress(t - m.delay, idx[s], c.counts[s]);
         fx = fx.and(preset_fx(m, p, ext(m.dir), false));

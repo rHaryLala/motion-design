@@ -1249,4 +1249,35 @@ mod tests {
         let (left, right) = ink(2.0);
         assert!(left > 100_000 && right > 100_000, "{left} {right}");
     }
+
+    #[test]
+    fn spoken_words_land_when_they_are_said_whatever_the_entrance() {
+        let shown = |enter: Option<Motion>, spoken: &[f32], t: f64| {
+            let mut tp = TextProps::new("MM MM MM", "Inter Tight", 900, 150.0);
+            tp.spoken = spoken.to_vec();
+            let mut l = Layer::new(1, "t", Kind::Text(tp), 0.0, 5.0);
+            l.pos = vec2(540.0, 540.0).into();
+            l.enter = enter;
+            let pm = shot(&project(vec![l]), t, 540);
+            let ink = |a: u32, b: u32| (a..b).flat_map(|x| (200..340).map(move |y| (x, y))).map(|(x, y)| px(&pm, x, y)[0] as f32 / 255.0).sum::<f32>();
+            [(0, 175), (185, 355), (365, 540)].map(|(a, b)| ink(a, b))
+        };
+        let full = shown(None, &[], 1.0);
+        for enter in [Some(Motion::new(Preset::Fade, 0.3)), Some(Motion::new(Preset::Fade, 0.3).by(Unit::Letter, 0.5).delay(3.0)), None] {
+            let at = |t: f64| {
+                let v = shown(enter, &[0.5, 0.8, 2.0], t);
+                [0, 1, 2].map(|i| (v[i] / full[i] * 20.0).round() as i32 * 5)
+            };
+            assert_eq!(at(0.3), [0, 0, 0]);
+            assert_eq!(at(1.2), [100, 100, 0], "{enter:?}");
+            assert_eq!(at(2.4), [100, 100, 100]);
+        }
+        // À l'instant dit, le mot est à moitié là.
+        let half = shown(Some(Motion::new(Preset::Fade, 0.4)), &[1.0, 1.5, 2.0], 1.0)[0] / full[0];
+        assert!((0.3..0.7).contains(&half), "{half}");
+        // Un mot ajouté après coup, sans instant, arrive après les autres.
+        let v = shown(None, &[0.5, 0.8], 0.9);
+        assert!(v[1] > full[1] * 0.9 && v[2] == 0.0, "{v:?}");
+        assert!(shown(None, &[0.5, 0.8], 1.6)[2] > full[2] * 0.9);
+    }
 }

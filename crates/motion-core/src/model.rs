@@ -6,7 +6,7 @@ use crate::cut::{Brain, Cut, CutMode, Mask, Net};
 use crate::follow::{self, Follow};
 use crate::label::LabelProps;
 use crate::paper::{Mount, MountStyle};
-use crate::presets::{LoopMotion, Motion};
+use crate::presets::{LoopMotion, Motion, Preset};
 use crate::ramp::{Pace, Ramp};
 use crate::video::{Shot, Video};
 use crate::want::{Want, wish};
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet.
-pub const FORMAT_VERSION: u32 = 10;
+pub const FORMAT_VERSION: u32 = 11;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -285,6 +285,20 @@ pub struct TextProps {
     /// Le texte devient un autre texte, en tournant comme un compteur.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Next>,
+    /// Texte dit par une voix : l'instant de chaque mot, en secondes depuis le début du calque.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spoken: Vec<f32>,
+    /// La dernière ligne, mise en valeur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub punch: Option<Punch>,
+}
+
+/// La dernière ligne d'un texte, plus grande que les autres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Punch {
+    /// Sa taille par rapport aux autres lignes.
+    pub scale: f32,
+    pub weight: u16,
 }
 
 /// Ce que devient un texte.
@@ -345,9 +359,23 @@ impl TextProps {
             fit: 0.0,
             caret: false,
             next: None,
+            spoken: Vec::new(),
+            punch: None,
+        }
+    }
+
+    /// Instant du mot `i`. Un mot ajouté après coup vient à la suite des autres.
+    pub fn said(&self, i: usize) -> f32 {
+        match (self.spoken.get(i), self.spoken.last()) {
+            (Some(t), _) => *t,
+            (None, Some(last)) => last + (i + 1 - self.spoken.len()) as f32 * SPOKEN_GAP,
+            _ => 0.0,
         }
     }
 }
+
+/// Entre deux mots dont on ne connaît pas l'instant.
+pub const SPOKEN_GAP: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ShapeKind {
@@ -897,10 +925,28 @@ impl Layer {
     /// Instant de la scène où l'entrée est finie : le calque y est au repos.
     pub fn rest_time(&self) -> f64 {
         let own = if let Kind::Label(k) = &self.kind { k.draw_in as f64 } else { 0.0 };
-        let e = self.enter.as_ref().map_or(own, |m| (m.delay + m.dur) as f64);
+        let e = self.entrance().map_or(own, |(_, b)| b as f64);
         // Une entrée très longue ne doit pas mener dans la sortie.
         let out = self.len() - self.exit.as_ref().map_or(0.0, |m| m.dur as f64) - 0.05;
         self.start + (e + 0.02).min(out.max(self.len() * 0.6))
+    }
+
+    /// Un texte dit par une voix, et la façon dont chacun de ses mots arrive.
+    pub fn speech(&self) -> Option<(&TextProps, Motion)> {
+        let t = self.text().filter(|t| !t.spoken.is_empty() && t.ticker == 0.0)?;
+        Some((t, self.enter.unwrap_or(Motion::new(Preset::Fade, 0.05))))
+    }
+
+    /// Début et fin de l'entrée, en secondes après le début du calque.
+    pub fn entrance(&self) -> Option<(f32, f32)> {
+        if let Some((t, m)) = self.speech() {
+            let last = crate::text::words(&t.text).len().max(1) - 1;
+            let all = (0..=last).map(|i| t.said(i));
+            let (a, b) = all.fold((f32::MAX, f32::MIN), |(a, b), t| (a.min(t), b.max(t)));
+            let lands = m.lands(1);
+            return Some(((a - lands).max(0.0), (b + m.dur - lands).max(0.0)));
+        }
+        self.enter.as_ref().map(|m| (m.delay, m.delay + m.dur))
     }
 
     pub fn text(&self) -> Option<&TextProps> {

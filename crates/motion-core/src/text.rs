@@ -176,6 +176,30 @@ impl rustybuzz::ttf_parser::OutlineBuilder for Outline {
     }
 }
 
+/// Vrai si l'espace qui sépare `before` de `after` ne sépare pas deux mots : « chance ! », « GO ».
+fn glued(before: &str, after: &str) -> bool {
+    let token = |s: Option<&str>, marks: &str| s.is_some_and(|s| s.chars().all(|c| marks.contains(c)));
+    token(after.split_whitespace().next(), "!?;:.,…»”’)]%€—–-/·|") || token(before.split_whitespace().next_back(), "«“‘([¿¡")
+}
+
+/// Les mots d'un texte, chacun avec sa ponctuation. La mise en page les découpe de la même façon.
+pub fn words(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for row in text.split('\n') {
+        let mut from = 0;
+        for (i, c) in row.char_indices().chain([(row.len(), ' ')]) {
+            if c.is_whitespace() && !(i < row.len() && glued(&row[..i], &row[i..])) {
+                let word = row[from..i].trim();
+                if !word.is_empty() {
+                    out.push(word);
+                }
+                from = i;
+            }
+        }
+    }
+    out
+}
+
 struct Glyph {
     path: Option<Path>,
     x: f32,
@@ -196,47 +220,49 @@ pub fn layout(p: &TextProps) -> Layout {
 
 fn layout_at(p: &TextProps) -> Layout {
     let f = fonts();
-    let mut chain: Vec<Arc<(Vec<u8>, u32)>> = Vec::new();
-    let wanted = [
-        (p.font.as_str(), p.weight),
-        (DEFAULT_FONT, p.weight),
-        ("Segoe UI Symbol", 400),
-        ("Segoe UI", 400),
-        ("Arial", 400),
-        ("DejaVu Sans", 400),
-    ];
-    for (name, w) in wanted {
-        if let Some(d) = f.query(name, w, p.italic).and_then(|id| f.bytes(id)) {
-            chain.push(d);
-        }
-    }
-    let faces: Vec<rustybuzz::Face> =
-        chain.iter().filter_map(|d| rustybuzz::Face::from_slice(&d.0, d.1)).collect();
-    let mut out = Layout::default();
-    let Some(main) = faces.first() else { return out };
-
-    let em = p.size;
-    let cap = main
-        .capital_height()
-        .filter(|c| *c > 0)
-        .map(|c| c as f32 / main.units_per_em() as f32)
-        .unwrap_or(0.7)
-        * em;
+    let chain = |weight: u16| -> Vec<Arc<(Vec<u8>, u32)>> {
+        let wanted = [
+            (p.font.as_str(), weight),
+            (DEFAULT_FONT, weight),
+            ("Segoe UI Symbol", 400),
+            ("Segoe UI", 400),
+            ("Arial", 400),
+            ("DejaVu Sans", 400),
+        ];
+        wanted.iter().filter_map(|(name, w)| f.query(name, *w, p.italic).and_then(|id| f.bytes(id))).collect()
+    };
     let text = if p.caps { p.text.to_uppercase() } else { p.text.clone() };
     let rows: Vec<&str> = text.split('\n').collect();
-    let row_h = em * p.line_height;
-    let top = -row_h * rows.len() as f32 / 2.0;
-    let gap = p.tracking / 1000.0 * em;
+    let punch = p.punch.filter(|_| rows.len() > 1);
+    let (files, strong) = (chain(p.weight), punch.map_or(Vec::new(), |q| chain(q.weight)));
+    let faces: Vec<rustybuzz::Face> = files.iter().filter_map(|d| rustybuzz::Face::from_slice(&d.0, d.1)).collect();
+    let bold: Vec<rustybuzz::Face> = strong.iter().filter_map(|d| rustybuzz::Face::from_slice(&d.0, d.1)).collect();
+    let mut out = Layout::default();
+    if faces.is_empty() {
+        return out;
+    }
+    // Police et taille de chaque ligne.
+    let style = |li: usize| match punch {
+        Some(q) if li + 1 == rows.len() && !bold.is_empty() => (&bold, p.size * q.scale),
+        _ => (&faces, p.size),
+    };
+    let height = |li: usize| style(li).1 * p.line_height;
+    let mut top = -(0..rows.len()).map(height).sum::<f32>() / 2.0;
 
     let mut all = PathBuilder::new();
     let mut area = Box2::EMPTY;
     for (li, row) in rows.iter().enumerate() {
+        let (faces, em) = style(li);
+        let gap = p.tracking / 1000.0 * em;
+        let main = &faces[0];
+        let cap = main.capital_height().filter(|c| *c > 0).map_or(0.7, |c| c as f32 / main.units_per_em() as f32) * em;
         // Les capitales sont centrées dans la hauteur de ligne, quelle que soit la police.
-        let base = top + row_h * (li as f32 + 0.5) + cap / 2.0;
+        let base = top + height(li) / 2.0 + cap / 2.0;
+        top += height(li);
         let mut x = 0.0;
         let mut glyphs: Vec<Glyph> = Vec::new();
-        for (fi, run) in split_runs(row, &faces) {
-            shape_run(&faces[fi], run, em, gap, &mut x, &mut glyphs);
+        for (fi, run) in split_runs(row, faces) {
+            shape_run(&faces[fi], row, run, em, gap, &mut x, &mut glyphs);
         }
         let width = if glyphs.is_empty() { 0.0 } else { x - gap };
         let x0 = match p.align {
@@ -308,6 +334,7 @@ fn split_runs<'a>(row: &'a str, faces: &[rustybuzz::Face]) -> Vec<(usize, &'a st
 
 fn shape_run(
     face: &rustybuzz::Face,
+    row: &str,
     run: &str,
     em: f32,
     gap: f32,
@@ -327,7 +354,9 @@ fn shape_run(
         let path =
             o.b.finish().and_then(|p| p.transform(Transform::from_row(k, 0.0, 0.0, -k, gx, gy)));
         let w = pos.x_advance as f32 * k;
-        let space = run[info.cluster as usize..].chars().next().is_some_and(char::is_whitespace);
+        // Place dans la ligne entière : le mot voisin peut être dans une autre police.
+        let i = run.as_ptr() as usize - row.as_ptr() as usize + info.cluster as usize;
+        let space = row[i..].chars().next().is_some_and(char::is_whitespace) && !glued(&row[..i], &row[i..]);
         if last_cluster == Some(info.cluster) {
             // Plusieurs tracés pour une même lettre (accent séparé) : on les garde ensemble.
             let g = out.last_mut().unwrap();
@@ -354,9 +383,9 @@ pub static LAYOUTS: LayoutCache = LayoutCache(Mutex::new(BTreeMap::new()));
 impl LayoutCache {
     pub fn get(&self, p: &TextProps) -> Arc<Layout> {
         let key = format!(
-            "{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}",
             p.font, p.weight, p.italic, p.size, p.tracking, p.line_height, p.align, p.caps, p.fit,
-            p.ticker != 0.0, p.text
+            p.ticker != 0.0, p.punch, p.text
         );
         {
             let mut m = self.0.lock().unwrap();
@@ -381,6 +410,7 @@ impl LayoutCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Punch;
 
     fn props(s: &str) -> TextProps {
         TextProps::new(s, "Inter Tight", 700, 100.0)
@@ -439,6 +469,33 @@ mod tests {
         assert!((layout(&p).area.unwrap().w() - 300.0).abs() < 1.0);
         p.text = "Un".into();
         assert_eq!(layout(&p).area.unwrap().w(), short);
+    }
+
+    #[test]
+    fn a_punched_last_line_is_bigger_and_the_others_do_not_change() {
+        let mut p = props("tout commence\npetit");
+        let before = layout(&p);
+        p.punch = Some(Punch { scale: 1.6, weight: 900 });
+        let l = layout(&p);
+        let h = |l: &Layout, i: usize| l.lines[i].area.h();
+        assert!((h(&l, 1) / h(&before, 1) - 1.6).abs() < 0.02, "{}", h(&l, 1));
+        assert_eq!((h(&l, 0), l.lines[0].area.w()), (h(&before, 0), before.lines[0].area.w()));
+        // Plus grande, elle reste sous la précédente, et le bloc garde son milieu.
+        assert!(l.lines[1].area.y0 > l.lines[0].area.y1);
+        let a = l.area.unwrap();
+        assert!((a.y0 + a.y1).abs() < 30.0, "{a:?}");
+        // Une seule ligne n'a pas de dernière ligne à grandir.
+        p.text = "petit".into();
+        assert_eq!(layout(&p).area, layout(&props("petit")).area);
+    }
+
+    #[test]
+    fn a_punctuation_mark_belongs_to_its_word() {
+        for (s, n) in [("Et la chance !", 3), ("Commente « GO »", 2), ("oui — non", 2), ("toi & moi", 3), (" un  mot ", 2), ("!", 1), ("", 0)] {
+            assert_eq!(words(s).len(), n, "{s} {:?}", words(s));
+            assert_eq!(layout(&props(s)).words.len(), n, "{s}");
+        }
+        assert_eq!(words("Vraiment ?\nOui !"), ["Vraiment ?", "Oui !"]);
     }
 
     #[test]
