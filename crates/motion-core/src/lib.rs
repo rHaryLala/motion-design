@@ -30,6 +30,7 @@ pub mod sync;
 pub mod templates;
 pub mod text;
 mod texture;
+pub mod tint;
 pub mod video;
 pub mod voice;
 pub mod want;

@@ -1,7 +1,7 @@
 //! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
 //! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
 
-use crate::swap::{self, Fit, Trial};
+use crate::swap::{Fit, Trial};
 use motion_core::audio::MIN_SOUND;
 use motion_core::captions::{Caption, Edge, Look, Shown};
 use motion_core::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
@@ -805,7 +805,7 @@ impl Doc {
         if let (Some(id), Media::Image(a)) = (on, &m)
             && let Some(Kind::Banner(_)) = self.scene().layer(id).map(|l| &l.kind)
         {
-            let logo = self.project.keep_asset(a.clone());
+            let logo = self.project.keep_asset(a.freed().map_or(a.clone(), Arc::new));
             if let Some(Kind::Banner(b)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
                 b.logo = Some(logo);
             }
@@ -816,61 +816,16 @@ impl Doc {
         if let Some(id) = on
             && let Some(Kind::Image(_)) = self.scene().layer(id).map(|l| &l.kind)
         {
-            let was = self.media_of(self.scene().layer(id).unwrap());
             let l = self.scene().layer(id).unwrap();
             let Kind::Image(p) = &l.kind else { unreachable!() };
-            // Une photo entière qui remplace un sujet détouré se détoure à son tour, et prend sa place.
-            let (mut mode, mut stand) = (p.cut.mode, None);
-            if let (Some(Media::Image(a)), Media::Image(b)) = (&was, &m)
-                && p.mount.is_none()
-                && mode != CutMode::Key
-            {
-                if a.has_holes() && !b.has_holes() {
-                    mode = CutMode::Auto;
+            let (asset, mode, start) = (p.asset, p.cut.mode, l.start);
+            match m {
+                Media::Image(a) => self.swap_image(id, asset, a, t),
+                Media::Video(v) => {
+                    let known = self.project.keep_video(v.clone());
+                    self.show(id, known, &Media::Video(v), t);
+                    self.set_cut(id, mode, start);
                 }
-                stand = swap::place(a, p.cut.mode, p.size.v).filter(|_| mode == CutMode::Auto);
-            }
-            self.fits.retain(|f| !f.of(id));
-            // Ce qui suivait un objet de l'ancienne image reste où il est.
-            if !was.as_ref().is_some_and(|w| w.same(&m)) {
-                self.project.unhook_from(self.scene, &[id], t);
-            }
-            let (new, old) = (m.name(), was.map(|m| m.name()));
-            let total = if let Media::Video(v) = &m { v.duration } else { 0.0 };
-            let (asset, video) = match m {
-                Media::Image(a) => {
-                    let id = self.project.new_id();
-                    self.project.assets.insert(id, a);
-                    (id, false)
-                }
-                Media::Video(v) => (self.project.keep_video(v), true),
-            };
-            let l = self.scene_mut().layer_mut(id).unwrap();
-            // Le calque porte le nom de son fichier tant qu'on ne l'a pas renommé.
-            if old.is_some_and(|n| n == l.name) {
-                l.name = new;
-            }
-            let len = l.len();
-            let Kind::Image(p) = &mut l.kind else { unreachable!() };
-            p.asset = asset;
-            // Les coups de pinceau suivaient l'ancienne image, et son fond avait sa couleur à lui.
-            (p.cut.touches, p.cut.key) = (Vec::new(), Cut::default().key);
-            // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son et de vitesse.
-            p.video = video.then(|| {
-                let old = p.video.unwrap_or_default();
-                let to = if old.looped { total } else { total.min(len * old.speed) };
-                let ramp = old.ramp.map(|r| Ramp { force: r.force, ..Ramp::new(r.kind, 0.0, to, None) });
-                Take { from: 0.0, skip: 0.0, ramp, ..old }
-            });
-            match &mut p.mount {
-                // Le cadre reste tel quel, et la nouvelle photo le remplit.
-                Some(m) => (m.x, m.y, m.zoom) = (0.0, 0.0, 1.0),
-                None => p.size.map(|s| *s = fitted(*s, iw, ih)),
-            }
-            let start = l.start;
-            self.set_cut(id, mode, start);
-            if let Some(b) = stand {
-                self.fit_later(id, b);
             }
             self.sel = Some(id);
             return id;
@@ -890,6 +845,40 @@ impl Doc {
         self.scene_mut().layers.push(l);
         self.sel = Some(id);
         id
+    }
+
+    /// Montre le fichier `m`, rangé sous `known`, sur un calque de la scène ouverte, à la place du précédent.
+    pub(crate) fn show(&mut self, id: u64, known: u64, m: &Media, t: f64) {
+        let was = self.media_of(self.scene().layer(id).unwrap());
+        self.fits.retain(|f| !f.of(id));
+        // Ce qui suivait un objet de l'ancienne image reste où il est.
+        if !was.as_ref().is_some_and(|w| w.same(m)) {
+            self.project.unhook_from(self.scene, &[id], t);
+        }
+        let l = self.scene_mut().layer_mut(id).unwrap();
+        // Le calque porte le nom de son fichier tant qu'on ne l'a pas renommé.
+        if was.is_some_and(|w| w.name() == l.name) {
+            l.name = m.name();
+        }
+        let len = l.len();
+        let Kind::Image(p) = &mut l.kind else { return };
+        p.asset = known;
+        // Les coups de pinceau suivaient l'ancienne image, et son fond avait sa couleur à lui.
+        (p.cut.touches, p.cut.key) = (Vec::new(), Cut::default().key);
+        // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son et de vitesse.
+        let total = if let Media::Video(v) = m { Some(v.duration) } else { None };
+        p.video = total.map(|total| {
+            let old = p.video.unwrap_or_default();
+            let to = if old.looped { total } else { total.min(len * old.speed) };
+            let ramp = old.ramp.map(|r| Ramp { force: r.force, ..Ramp::new(r.kind, 0.0, to, None) });
+            Take { from: 0.0, skip: 0.0, ramp, ..old }
+        });
+        let (iw, ih) = m.size();
+        match &mut p.mount {
+            // Le cadre reste tel quel, et la nouvelle photo le remplit.
+            Some(m) => (m.x, m.y, m.zoom) = (0.0, 0.0, 1.0),
+            None => p.size.map(|s| *s = fitted(*s, iw, ih)),
+        }
     }
 
     /// Pose une vidéo. Au format du projet, elle remplit l'image derrière les titres ;
@@ -1576,7 +1565,7 @@ impl Doc {
 const FOREVER: f64 = 36_000.0;
 
 /// Clarté perçue, de 0 à 255.
-fn luma(c: Color) -> f32 {
+pub fn luma(c: Color) -> f32 {
     0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32
 }
 

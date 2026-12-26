@@ -25,17 +25,37 @@ Le bouton « ? » a une page pour chacun des deux : ce que tu cherches, et où c
 La touche S ne coupe plus : elle montre « Échelle », comme dans After Effects.
 
 LES MODÈLES
-Ils sont rangés par famille : Université Zurcher, Hooks, Histoires, Affiches, Titres, News.
+Ils sont rangés par famille : Université Zurcher, Intros de logo, Hooks, Histoires, Affiches, Titres, News.
 Les photos sont des exemples : clique dessus, puis « Remplacer la photo ». La tienne prend sa place,
 dans le même cadre et avec le même mouvement.
 Les textes à changer se reconnaissent : « Prénom Nom », « 00 mois », « 20XX »…
-Les modèles des trois premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
+Les modèles des quatre premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
 Pour enchaîner plusieurs modèles dans une vidéo : onglet « Scènes », glisse-les dans la bande des scènes.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
 Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
 
-LES INTROS EN MOSAÏQUE
-Le modèle « Intro mosaïque » montre l'effet complet. Pour fabriquer la tienne :
+CHANGER LA COULEUR D'UN MODÈLE
+Clique à côté de l'image pour ne rien sélectionner. À droite, « Couleur du modèle » montre des pastilles :
+un clic change toute la vidéo, photos teintées comprises. Le carré au bout ouvre toutes les couleurs.
+Les noirs, les gris, les blancs et le logo ne bougent pas. Essaie-en plusieurs : chaque clic repart des couleurs d'origine.
+« Couleurs du projet », juste dessous, change une seule couleur à la fois.
+
+LES INTROS DE LOGO
+Quatre modèles : « Logo en relief », « Logo dessiné », « Logo cinéma » et « Logo rapide » (deux secondes).
+Ils s'ouvrent avec le logo de l'université. Pour un autre logo : clique dessus, puis « Remplacer la photo »,
+ou lâche ton fichier dessus. Il change dans toutes les scènes et prend la même place, même s'il est tout en longueur.
+Un fond blanc uni s'enlève tout seul. Un fond noir ou coloré reste : il fait partie du logo.
+Sur un décor sombre, les parties noires du logo passent en blanc ; « Logo en clair », à droite, les remet comme avant.
+Le mieux : une image PNG à fond transparent, d'au moins 1000 pixels de large.
+Le nom écrit dessous se change dans « Textes de la scène ».
+Pour ajouter l'intro devant ta vidéo : onglet « Scènes », glisse le modèle au début de la bande des scènes.
+
+LES BANDEAUX DE NOM
+Onglet « Éléments », « Bandeaux de nom » : glisse l'un des six sur ta vidéo, puis écris le nom et la fonction à droite.
+Il s'élargit avec le texte, entre et repart tout seul. Tire sa barre dans la timeline pour choisir quand il se montre.
+« Avec logo » : lâche une image sur le bandeau pour mettre un autre logo, ou le visage de la personne.
+
+L'EFFET MOSAÏQUE
 - entre deux scènes, choisis la transition « Mosaïque » : la scène suivante arrive par carreaux ;
 - dans l'onglet « Animer », glisse « Flash blanc » sur une photo ou une vidéo : elle jaillit d'un éclair blanc ;
 - dans l'onglet « Éléments », glisse « Carreaux de lumière » sur l'image.
@@ -102,8 +122,7 @@ LES AFFICHES ANIMÉES, SUR TA VOIX
 Modèles « Affiches animées » et « Affiches Zurcher » : six affiches qui suivent une phrase, mot par mot.
 Tes photos : clique sur l'image d'une affiche et choisis la tienne. Elle se détoure toute seule en quelques
 secondes, passe en noir et blanc et prend la place de l'exemple.
-Ta couleur : à droite, sans rien choisir, « Couleurs du projet ». Change-la une fois, elle change partout.
-Le bleu et l'or de Zurcher sont dans les « Couleurs prêtes ».
+Ta couleur : à droite, sans rien choisir, « Couleur du modèle ». Un clic, et toutes les affiches changent.
 Ta voix :
 1. Enregistre-toi avec ton téléphone et copie le fichier sur l'ordinateur
    (MP3, M4A, WAV, FLAC, OGG, ou OPUS pour une note vocale WhatsApp).

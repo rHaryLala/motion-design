@@ -464,8 +464,9 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
 // ---------------------------------------------------------------- couleur
 
 /// Couleurs toujours proposées dans la palette.
-const READY: [(u32, &str); 8] = [
-    (0x232E65, "Bleu Zurcher"),
+const READY: [(u32, &str); 9] = [
+    (0x2246D2, "Bleu Zurcher"),
+    (0x232E65, "Bleu du logo"),
     (0xC59A45, "Or Zurcher"),
     (0x0A7F56, "Émeraude"),
     (0xFF3A0A, "Orange vif"),
@@ -474,6 +475,28 @@ const READY: [(u32, &str); 8] = [
     (0x141414, "Noir"),
     (0xFFFFFF, "Blanc"),
 ];
+
+/// Couleurs proposées pour un modèle entier. Un texte blanc s'y lit, et chacune se voit sur du noir.
+pub const TINTS: [(u32, &str); 7] = [
+    (0x2246D2, "Bleu Zurcher"),
+    (0xD2222F, "Rouge"),
+    (0xE8521A, "Orange"),
+    (0xC59A45, "Or Zurcher"),
+    (0x0F8A5F, "Émeraude"),
+    (0x6B3FD4, "Violet"),
+    (0xD13A86, "Rose"),
+];
+
+/// Pastille ronde d'une couleur à prendre en un clic. `on` : c'est celle en place.
+pub fn color_dot(ui: &mut Ui, c: Color, name: &str, on: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    ui.painter().circle(r.center(), 10.5, c32(c), Stroke::new(1.0, Color32::from_gray(90)));
+    if on || resp.hovered() {
+        ui.painter().circle_stroke(r.center(), 13.0, Stroke::new(1.5, if on { LIME } else { WEAK }));
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, name));
+    resp.on_hover_text(name).clicked()
+}
 
 /// Pastille de couleur ; un clic ouvre la palette. `swatches` : couleurs déjà dans le projet.
 pub fn color_button(ui: &mut Ui, c: &mut Color, swatches: &[Color], size: Vec2) -> bool {

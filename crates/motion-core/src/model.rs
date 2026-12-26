@@ -541,12 +541,15 @@ pub struct ImageProps {
     /// Éclairée comme un objet en relief. Son épaisseur est celle du calque.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relief: Option<Relief>,
+    /// Ses parties sombres passent en blanc, pour un logo posé sur un fond sombre.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub light: bool,
 }
 
 impl ImageProps {
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false }
     }
 }
 
@@ -1283,6 +1286,7 @@ pub struct Asset {
     shape: OnceLock<Option<tiny_skia::Path>>,
     /// Pentes de l'image, par largeur : une par taille affichée.
     slopes: Mutex<BTreeMap<u32, Arc<Slopes>>>,
+    bright: OnceLock<Option<Arc<Asset>>>,
 }
 
 /// Une découpe de photo occupe plus d'un gigaoctet pendant son calcul : jamais deux à la fois.
@@ -1347,6 +1351,26 @@ impl Asset {
         }
     }
 
+    /// La même image sans son fond clair et uni, ou `None` si elle n'en a pas.
+    pub fn freed(&self) -> Option<Asset> {
+        /// Un logo n'a pas besoin de plus : il est enregistré avec le projet.
+        const MOST: u32 = 2048;
+        let (w, h) = (self.image.width(), self.image.height());
+        let small = (w.max(h) > MOST).then(|| {
+            let k = MOST as f32 / w.max(h) as f32;
+            let img = image::RgbaImage::from_raw(w, h, self.image.data().to_vec())?;
+            let (w, h) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+            let img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+            tiny_skia::Pixmap::from_vec(img.into_raw(), tiny_skia::IntSize::from_wh(w, h)?)
+        });
+        let p = crate::cut::free(small.flatten().as_ref().unwrap_or(&self.image))?;
+        let rgba: Vec<u8> = p.pixels().iter().map(|c| c.demultiply()).flat_map(|c| [c.red(), c.green(), c.blue(), c.alpha()]).collect();
+        let mut bytes = Vec::new();
+        let png = image::codecs::png::PngEncoder::new(&mut bytes);
+        image::ImageEncoder::write_image(png, &rgba, p.width(), p.height(), image::ExtendedColorType::Rgba8).ok()?;
+        Asset::decode(&self.name, bytes).ok()
+    }
+
     /// Image calculée, sans fichier derrière elle.
     pub fn plain(image: tiny_skia::Pixmap) -> Asset {
         Asset {
@@ -1360,6 +1384,7 @@ impl Asset {
             outline: OnceLock::new(),
             shape: OnceLock::new(),
             slopes: Mutex::default(),
+            bright: OnceLock::new(),
         }
     }
 
@@ -1367,6 +1392,13 @@ impl Asset {
     pub fn silhouette(&self) -> Option<&tiny_skia::Path> {
         let small = || self.level(outline::scale(self.image.width(), self.image.height()));
         self.shape.get_or_init(|| outline::silhouette(small())).as_ref()
+    }
+
+    /// Version claire d'un logo détouré, cherchée une seule fois. `None` s'il n'en a pas besoin, ou si c'est une photo.
+    pub fn bright(&self) -> Option<&Arc<Asset>> {
+        let logo = || self.has_holes() && crate::cut::graphic(&self.image);
+        let make = || logo().then(|| crate::cut::bright(&self.image)).flatten().map(|p| Arc::new(Asset::plain(p)));
+        self.bright.get_or_init(make).as_ref()
     }
 
     /// Pentes de `level`, une de ses tailles.
@@ -1852,6 +1884,9 @@ pub struct Project {
     pub videos: BTreeMap<u64, Arc<Video>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captions: Option<Track>,
+    /// Couleur donnée au modèle entier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<crate::tint::Tint>,
     pub next_id: u64,
 }
 
@@ -1860,6 +1895,7 @@ impl PartialEq for Project {
         self.same_picture(o)
             && self.name == o.name
             && self.next_id == o.next_id
+            && self.tint == o.tint
             && self.sounds == o.sounds
             && self.audios.keys().eq(o.audios.keys())
     }
@@ -1903,6 +1939,7 @@ impl Project {
             audios: BTreeMap::new(),
             videos: BTreeMap::new(),
             captions: None,
+            tint: None,
             next_id: 1,
         }
     }

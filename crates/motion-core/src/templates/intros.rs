@@ -53,6 +53,10 @@ pub fn close(b: &mut Build, i: u32) {
     // Le premier regarde le bord en haut à gauche, le second passe par le milieu.
     let (x, y) = if first { (w * 0.5 + size * 0.17, h * 0.5 + size * 0.24) } else { (w * 0.5 - size * 0.12, h * 0.5 - size * 0.1) };
     let l = solid(b, size, x, y, if first { (-100.0, 10.0) } else { (120.0, 10.0) }, false);
+    // De si près, l'ombre se resserre : au large, elle ne se verrait pas.
+    if let Some(s) = &mut l.shadow {
+        s.blur = 42.0;
+    }
     glide(l, end, if first { -150.0 } else { 130.0 }, if first { -60.0 } else { 80.0 });
     let turn = if first { (16.0, 7.0) } else { (-15.0, -5.0) };
     l.tilt_y.keys = vec![key(0.0, turn.0, Ease::Linear), key(end, turn.1, Ease::Linear)];
@@ -68,9 +72,9 @@ pub fn whole(b: &mut Build, _: u32) {
     b.scene("Logo", 3.6, Fill::radial(Color::WHITE, Color::hex(0xC9C9D2)), TransitionKind::Fade, Dir::Up);
     b.s.drift = 0.04;
     let (x, y, size) = b.by((540.0, 800.0, 760.0), (960.0, 450.0, 660.0), (540.0, 440.0, 600.0));
-    let l = glow(b, "Ombre", Color::hex(0x24243A).alpha(150), x + size * 0.07, y + size * 0.16, size * 1.5);
-    l.enter = enter(Preset::Fade, 0.8, 0.1);
     let l = solid(b, size, x, y, (-120.0, 30.0), false);
+    // Une ombre large et douce, de la forme du logo.
+    l.shadow = Some(Shadow { color: Color::hex(0x24243A).alpha(170), offset: vec2(size * 0.035, size * 0.075), blur: size * 0.085 });
     l.tilt_y.keys = vec![key(0.0, 38.0, Ease::OutExpo), key(1.5, 0.0, Ease::Linear)];
     l.tilt_x.keys = vec![key(0.0, 12.0, Ease::OutExpo), key(1.5, 0.0, Ease::Linear)];
     l.scale.keys = vec![key(0.0, vec2(1.35, 1.35), Ease::OutExpo), key(1.3, vec2(1.0, 1.0), Ease::Linear)];
@@ -195,7 +199,7 @@ pub fn quick(b: &mut Build, _: u32) {
         l.motion_blur = true;
     }
     b.hit(Sfx::Whip, 0.5, 0.0);
-    let (x, y, size) = b.by((540.0, 480.0, 660.0), (560.0, 540.0, 620.0), (540.0, 262.0, 450.0));
+    let (x, y, size) = b.by((540.0, 480.0, 660.0), (410.0, 540.0, 560.0), (540.0, 262.0, 450.0));
     let l = b.logo(size, x, y);
     l.shadow = soft(120, 18.0, 40.0);
     l.enter = enter(Preset::ZoomOut, 0.42, 0.25);

@@ -454,6 +454,13 @@ fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, lens: Len
     let id = Transform::identity();
     let mut halo = |radius: f32, color: Color, dx: f32, dy: f32, alpha: f32| {
         let m = (radius * 1.6).ceil() as i32 + 1;
+        let at = (x - m + dx.round() as i32, y - m + dy.round() as i32);
+        if wide_halo(dst, &pm, m as usize, at, radius, color, (alpha * opacity).clamp(0.0, 1.0)) {
+            if alpha > 1.0 {
+                wide_halo(dst, &pm, m as usize, at, radius, color, ((alpha - 1.0) * opacity).min(1.0));
+            }
+            return;
+        }
         let Some(mut s) = Pixmap::new(w + 2 * m as u32, h + 2 * m as u32) else { return };
         let one = PixmapPaint::default();
         s.draw_pixmap(m, m, pm.as_ref(), &one, id, None);
@@ -474,6 +481,73 @@ fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, lens: Len
     }
     let paint = PixmapPaint { opacity, blend_mode: blend_mode(l.blend), ..Default::default() };
     dst.draw_pixmap(x, y, pm.as_ref(), &paint, id, None);
+}
+
+/// Ombre ou lueur d'un grand rayon : l'opacité du calque est réduite, floutée, puis posée d'un seul passage.
+/// `margin` : bord ajouté autour du calque ; `at` : place du coin de l'ombre. Rend `false` si le rayon est petit.
+fn wide_halo(dst: &mut Pixmap, pm: &Pixmap, margin: usize, at: (i32, i32), radius: f32, color: Color, alpha: f32) -> bool {
+    let (pw, ph) = (pm.width() as usize, pm.height() as usize);
+    let (w, h) = (pw + 2 * margin, ph + 2 * margin);
+    let f = shrink(radius, w, h);
+    if f == 1 {
+        return false;
+    }
+    let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
+    let Some(mut small) = Pixmap::new(sw as u32, sh as u32) else { return true };
+    let mut sums = vec![0u32; sw * sh];
+    for (y, row) in pm.data().chunks_exact(pw * 4).enumerate() {
+        let line = &mut sums[(y + margin) / f * sw..][..sw];
+        for (x, p) in row.chunks_exact(4).enumerate() {
+            line[(x + margin) / f] += p[3] as u32;
+        }
+    }
+    let (k, area) = ([color.r, color.g, color.b, 255].map(|v| v as f32 / 255.0), (f * f) as f32);
+    for (d, s) in small.data_mut().chunks_exact_mut(4).zip(&sums) {
+        let a = *s as f32 / area * color.a as f32 / 255.0;
+        for n in 0..4 {
+            d[n] = (a * k[n] + 0.5) as u8;
+        }
+    }
+    let r = radius / f as f32;
+    blur_xy(&mut small, r / 2.0, r / 2.0, 3);
+    let (s, one) = (small.data(), 1.0 / f as f32);
+    let spot = |v: usize, n: usize| {
+        let u = ((v as f32 + 0.5) * one - 0.5).max(0.0);
+        let i = (u as usize).min(n - 1);
+        (i, (i + 1).min(n - 1), u - i as f32)
+    };
+    // Seulement ce qui tombe dans l'image.
+    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
+    let (x0, x1) = (at.0.max(0), (at.0 + w as i32).min(dw));
+    let (y0, y1) = (at.1.max(0), (at.1 + h as i32).min(dh));
+    if x0 >= x1 {
+        return true;
+    }
+    let cols: Vec<_> = (x0..x1).map(|x| spot((x - at.0) as usize, sw)).collect();
+    let mut line = vec![[0.0f32; 4]; sw];
+    for y in y0..y1 {
+        let (a, b, t) = spot((y - at.1) as usize, sh);
+        for (i, l) in line.iter_mut().enumerate() {
+            let (p, q) = (&s[(a * sw + i) * 4..][..4], &s[(b * sw + i) * 4..][..4]);
+            *l = std::array::from_fn(|n| (p[n] as f32 + (q[n] as f32 - p[n] as f32) * t) * alpha);
+        }
+        let row = &mut dst.data_mut()[(y * dw + x0) as usize * 4..(y * dw + x1) as usize * 4];
+        for (d, &(a, b, t)) in row.chunks_exact_mut(4).zip(&cols) {
+            let (p, q) = (&line[a], &line[b]);
+            let top = p[3] + (q[3] - p[3]) * t;
+            if top < 0.3 {
+                continue;
+            }
+            let keep = 1.0 - top / 255.0;
+            for n in 0..4 {
+                d[n] = (p[n] + (q[n] - p[n]) * t + d[n] as f32 * keep + 0.5).min(255.0) as u8;
+            }
+            for n in 0..3 {
+                d[n] = d[n].min(d[3]);
+            }
+        }
+    }
+    true
 }
 
 /// Plus grand déplacement entre deux instants, et déplacement commun s'il est le même partout.
@@ -605,7 +679,7 @@ fn photo(
     let (pw, ph) = (part[2] - part[0], part[3] - part[1]);
     let img = asset.level(scale * area.w() / (pw * asset.image.width() as f32));
     let (iw, ih) = (img.width() as f32, img.height() as f32);
-    let src = img.data();
+    let (src, line) = (img.data(), img.width() as usize);
     let lit = relief.map(|r| (r, asset.slopes(img)));
     let side = area.w().max(area.h()) / pw.max(ph);
     let texel = |x: i32, y: i32| -> [f32; 4] {
@@ -632,7 +706,8 @@ fn photo(
             let (x, y) = Proj::unmap(&inv, x0 as f32 + i as f32 + 0.5, py as f32 + 0.5);
             // Distance au bord du rectangle arrondi, pour un contour lisse.
             let (ex, ey) = ((x - cx).abs() - hw + radius, (y - cy).abs() - hh + radius);
-            let dist = ex.max(ey).min(0.0) + ex.max(0.0).hypot(ey.max(0.0)) - radius;
+            let far = ex.max(ey);
+            let dist = if far <= 0.0 { far } else { ex.max(0.0).hypot(ey.max(0.0)) } - radius;
             let cover = (0.5 - dist * scale).clamp(0.0, 1.0);
             if cover <= 0.0 {
                 continue;
@@ -642,8 +717,15 @@ fn photo(
             let (fu, fv) = (u.floor(), v.floor());
             let (ax, ay) = (u - fu, v - fv);
             let (iu, iv) = (fu as i32, fv as i32);
-            let (a, b, c, e) =
-                (texel(iu, iv), texel(iu + 1, iv), texel(iu, iv + 1), texel(iu + 1, iv + 1));
+            let (a, b, c, e) = if iu >= 0 && iv >= 0 && iu + 1 < img.width() as i32 && iv + 1 < img.height() as i32 {
+                // Loin des bords, les quatre points se suivent en mémoire.
+                let at = (iv as usize * line + iu as usize) * 4;
+                let (top, low) = (&src[at..at + 8], &src[at + line * 4..at + line * 4 + 8]);
+                let four = |s: &[u8]| [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32];
+                (four(&top[..4]), four(&top[4..]), four(&low[..4]), four(&low[4..]))
+            } else {
+                (texel(iu, iv), texel(iu + 1, iv), texel(iu, iv + 1), texel(iu + 1, iv + 1))
+            };
             let mut px: [f32; 4] = std::array::from_fn(|n| {
                 let top = a[n] + (b[n] - a[n]) * ax;
                 let bottom = c[n] + (e[n] - c[n]) * ax;
@@ -686,6 +768,13 @@ fn photo(
                 r.shine(&mut px, slopes.at(iu, iv, ax, ay), ((x - cx) / side, (y - cy) / side));
             }
             let m = cover * alpha;
+            if m >= 1.0 && px[3] >= 254.99 {
+                for n in 0..3 {
+                    d[n] = (px[n] + 0.5).min(255.0) as u8;
+                }
+                d[3] = 255;
+                continue;
+            }
             let keep = 1.0 - px[3] * m / 255.0;
             for n in 0..4 {
                 d[n] = (px[n] * m + d[n] as f32 * keep + 0.5).min(255.0) as u8;
@@ -919,15 +1008,21 @@ fn streak(pm: &mut Pixmap, v: (f32, f32)) {
     blur_xy(pm, v.0.abs() / 2.0, v.1.abs() / 2.0, 1);
 }
 
+/// Réduction qui ne se voit pas une fois l'image floutée de ce rayon.
+fn shrink(radius: f32, w: usize, h: usize) -> usize {
+    let mut f = 1;
+    while radius / f as f32 > 9.0 && w.min(h) / f > 8 {
+        f *= 2;
+    }
+    f
+}
+
 /// Flou doux. Les grands rayons sont calculés sur une image réduite : même aspect, bien plus vite.
 pub fn blur_pixmap(pm: &mut Pixmap, radius: f32) {
     if radius < 0.3 {
         return;
     }
-    let mut f = 1u32;
-    while radius / f as f32 > 9.0 && pm.width().min(pm.height()) / f > 8 {
-        f *= 2;
-    }
+    let f = shrink(radius, pm.width() as usize, pm.height() as usize) as u32;
     if f == 1 {
         blur_xy(pm, radius / 2.0, radius / 2.0, 3);
         return;

@@ -442,6 +442,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             Kind::Image(i) => {
                 let video = i.video.is_some();
                 let picture = app.doc.media_of(&before).map(|m| m.size());
+                let logo = !video && app.doc.project.assets.get(&i.asset).is_some_and(|a| a.bright().is_some());
                 section(ui, if video { "Image" } else { "Photo" }, |ui| {
                     let b = Button::new("Remplacer la photo…").min_size(vec2(ui.available_width(), 30.0));
                     let tip = "La nouvelle image garde la place et les animations. Une vidéo convient aussi.";
@@ -452,6 +453,9 @@ fn layer(app: &mut App, ui: &mut Ui) {
                     apair(ui, "Taille", &mut i.size, at, ["L  ", "H  "], i.mount.is_none());
                     if i.mount.as_ref().is_none_or(|m| m.style == MountStyle::Full) {
                         num(ui, "Coins ronds", &mut i.radius, 0.0..=300.0, 1.0, "");
+                    }
+                    if logo {
+                        switch(ui, "Logo en clair", &mut i.light);
                     }
                     let k = &mut i.look;
                     segmented(
@@ -1427,6 +1431,7 @@ fn scene(app: &mut App, ui: &mut Ui) {
             });
         });
     }
+    model_colour(app, ui);
     if !sw.is_empty() {
         section(ui, "Couleurs du projet", |ui| {
             ui.label(weak("Changer une couleur ici la change partout.").size(12.0));
@@ -1470,6 +1475,34 @@ fn scene(app: &mut App, ui: &mut Ui) {
         let (w, h) = (app.doc.project.width, app.doc.project.height);
         let many = if n > 1 { "s" } else { "" };
         ui.label(weak(format!("{w} × {h}, {:.1} s, {n} scène{many}", app.doc.project.duration())));
+    });
+}
+
+/// La couleur du modèle entier, en un clic.
+fn model_colour(app: &mut App, ui: &mut Ui) {
+    let p = &app.doc.project;
+    let Some(now) = p.accent() else { return };
+    let first = p.tint.as_ref().map_or(now, |t| t.from);
+    section(ui, "Couleur du modèle", |ui| {
+        ui.label(weak("Un clic change toute la vidéo, photos teintées comprises.").size(12.0));
+        let mut to = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+            let known = TINTS.iter().any(|t| Color::hex(t.0) == first);
+            let own = (!known).then_some((first, "Couleur d'origine"));
+            for (c, name) in own.into_iter().chain(TINTS.iter().map(|t| (Color::hex(t.0), t.1))) {
+                if color_dot(ui, c, name, c == now) {
+                    to = Some(c);
+                }
+            }
+            let mut other = now;
+            if color_button(ui, &mut other, &[], vec2(28.0, 28.0)) {
+                to = Some(other);
+            }
+        });
+        if let Some(c) = to {
+            app.doc.tint(c);
+        }
     });
 }
 

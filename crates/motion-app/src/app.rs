@@ -522,6 +522,10 @@ impl App {
         if self.doc.fits.iter().any(|f| f.of(id)) {
             self.say("Ta photo se détoure toute seule. Encore un instant…");
         }
+        let light = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.light);
+        if on.is_some() && self.doc.scene().layer(id).is_some_and(light) {
+            self.say("Ce fond est sombre : les parties noires de ton logo sont passées en blanc. « Logo en clair » les remet comme avant.");
+        }
         self.prepare_videos();
         if let Some(d) = length {
             // La scène a pu changer de durée : on reste dedans.
@@ -1386,14 +1390,18 @@ impl App {
 /// Moment où une scène est la plus représentative : entrées finies, transition pas commencée.
 pub fn pose(s: &Scene) -> f64 {
     let end = (s.duration - s.transition.dur as f64 - 0.05).max(s.duration * 0.5);
-    let t = s.layers.iter().map(|l| l.rest_time()).fold(0.0, f64::max);
+    // Une forme qui s'efface dès le début est un rideau : on attend qu'il soit levé.
+    let curtain = |l: &&Layer| matches!(l.kind, Kind::Shape(_)) && l.start <= 0.0 && l.end < s.duration * 0.6;
+    let open = s.layers.iter().filter(curtain).map(|l| l.end).fold(0.0, f64::max);
+    let t = s.layers.iter().map(|l| l.rest_time()).fold(open, f64::max);
     t.min(end)
 }
 
-/// Première scène qui montre quelque chose : un modèle peut commencer dans le noir.
+/// Première scène qui dit quelque chose : un modèle peut commencer dans le noir, ou par des gros plans muets.
 fn opening(p: &Project) -> usize {
+    let says = |s: &Scene| s.layers.iter().any(|l| matches!(l.kind, Kind::Text(_) | Kind::Banner(_)));
     let told = |s: &Scene| s.layers.iter().any(|l| !matches!(l.kind, Kind::Shape(_)));
-    p.scenes.iter().position(told).unwrap_or(0)
+    p.scenes.iter().position(says).or_else(|| p.scenes.iter().position(told)).unwrap_or(0)
 }
 
 /// Moment qui résume un modèle, pour sa vignette.

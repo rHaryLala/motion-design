@@ -237,7 +237,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                 view.k * view.zoom * x.abs().max(y.abs())
             };
             let asset = match &i.video {
-                None => p.assets.get(&i.asset).map(|a| match view.pictures {
+                None => p.assets.get(&i.asset).map(|a| if i.light { a.bright().unwrap_or(a) } else { a }).map(|a| match view.pictures {
                     Pictures::Skip => a.clone(),
                     _ => a.shown(&i.cut, scale(a.image.width(), a.image.height())),
                 }),

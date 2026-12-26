@@ -1,8 +1,10 @@
 //! Supprimer le fond : le réglage gardé dans le projet, et la découpe d'une image.
 //! Le reste du rendu ne voit qu'une image à fond transparent.
 
+mod logo;
 pub mod net;
 
+pub use logo::{bright, free, graphic};
 pub use net::{Brain, Mask, Net};
 
 use crate::model::{Color, Vec2};

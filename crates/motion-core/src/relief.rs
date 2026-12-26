@@ -97,11 +97,15 @@ impl Lit {
         let (hi, lo) = (col[0].max(col[1]).max(col[2]), col[0].min(col[1]).min(col[2]));
         let luma = 0.299 * col[0] + 0.587 * col[1] + 0.114 * col[2];
         let metal = ((hi - lo) * 4.0).min(1.0) * ((luma - 0.12) * 4.0).clamp(0.0, 1.0) * ((0.85 - luma) * 4.0).clamp(0.0, 1.0);
-        let sky = (0.5 + 0.5 * (n[1] * 5.0 + at.1 * 6.7 + self.to[0] * 3.0).sin()) * metal * 0.24 * self.gloss;
+        let sky = if metal > 0.0 { (0.5 + 0.5 * (n[1] * 5.0 + at.1 * 6.7 + self.to[0] * 3.0).sin()) * metal * 0.24 * self.gloss } else { 0.0 };
         // Dans la pénombre, la lumière baisse en s'éloignant de sa source.
-        let far = (at.0 - self.spot.0).hypot(at.1 - self.spot.1);
-        let near = (1.12 - far / 0.9).clamp(0.04, 1.0).powf(1.5);
-        let glow = 1.0 + (near - 1.0) * self.dim;
+        let glow = if self.dim > 0.0 {
+            let far = (at.0 - self.spot.0).hypot(at.1 - self.spot.1);
+            let near = (1.12 - far / 0.9).clamp(0.04, 1.0).powf(1.5);
+            1.0 + (near - 1.0) * self.dim
+        } else {
+            1.0
+        };
         for i in 0..3 {
             let v = col[i] * (0.36 + 0.64 * part * self.light[i]) + (edge + sky) * self.light[i];
             px[i] = (v * glow).clamp(0.0, 1.0) * px[3];
