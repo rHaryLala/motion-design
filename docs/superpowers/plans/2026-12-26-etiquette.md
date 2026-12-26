@@ -74,4 +74,4 @@ posés et passages perdus sur la barre (`follow::trace`).
 
 ## Tâche 6 : finition
 
-- [ ] Essai sur de vraies vidéos, vitesse du calcul mesurée, README et LISEZMOI, commit.
+- [x] Essai sur de vraies vidéos, vitesse du calcul mesurée, README et LISEZMOI, commit.

@@ -58,4 +58,4 @@ dépôt à travers la loupe. `app.rs` : plusieurs fichiers d'un coup. `inspector
 
 ## Tâche 5 : finition
 
-- [ ] README, LISEZMOI, planche des modèles, version Windows essayée, commit.
+- [x] README, LISEZMOI, planche des modèles, version Windows essayée, commit.
