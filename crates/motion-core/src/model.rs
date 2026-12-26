@@ -1882,7 +1882,7 @@ impl Project {
         ids.iter().filter_map(|id| self.assets.get(id)).collect()
     }
 
-    /// Vrai si les deux projets donnent les mêmes images. Le son n'y change rien.
+    /// Vrai si les deux projets donnent les mêmes images. Le volume d'un son n'y change rien.
     pub fn same_picture(&self, o: &Project) -> bool {
         (self.width, self.height, self.fps) == (o.width, o.height, o.fps)
             && self.grain == o.grain
@@ -1890,6 +1890,8 @@ impl Project {
             && self.assets.keys().eq(o.assets.keys())
             && self.videos == o.videos
             && self.captions == o.captions
+            // Les sous-titres d'un enregistrement passent quand on l'entend.
+            && (self.sounds == o.sounds || self.captions.is_none() || crate::captions::changes(self, o).is_empty())
     }
 
     pub fn new_id(&mut self) -> u64 {

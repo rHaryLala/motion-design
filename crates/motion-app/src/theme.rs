@@ -171,6 +171,8 @@ pub enum Icon {
     Caption,
     ZoomIn,
     ZoomOut,
+    /// Lame de rasoir.
+    Blade,
 }
 
 /// Dessine une icône, décrite sur une grille de 24.
@@ -210,6 +212,10 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
             line(&[(14.0, 11.5), (17.5, 11.5)]);
             line(&[(6.5, 15.2), (9.0, 15.2)]);
             line(&[(12.0, 15.2), (17.5, 15.2)]);
+        }
+        Icon::Blade => {
+            closed(&[(3.0, 9.0), (15.5, 3.0), (21.0, 13.5), (8.5, 19.5)]);
+            line(&[(8.6, 12.2), (15.4, 9.0)]);
         }
         Icon::ZoomIn | Icon::ZoomOut => {
             arc(10.5, 10.5, 6.5, 0.0, 360.0);

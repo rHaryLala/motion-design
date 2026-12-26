@@ -154,6 +154,9 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
         return;
     }
     let p = ui.painter_at(zone.intersect(ui.clip_rect()));
+    if app.timeline.blade {
+        app.timeline.bars.push((seen.intersect(ui.clip_rect()), id, 0));
+    }
     let quiet = s.muted || app.doc.project.unheard(s);
     let base = if quiet { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
@@ -451,7 +454,7 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
         app.doc.hook(id, None);
         ui.close();
     }
-    if ui.button("Couper à la tête de lecture (S)").clicked() {
+    if ui.button("Couper à la tête de lecture (Ctrl+K)").clicked() {
         app.split();
         ui.close();
     }
@@ -495,6 +498,9 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
         let s = if s.start >= from { "Plus loin dans la vidéo" } else { "Terminé avant cette scène" };
         p.text(pos2(zone.left() + 10.0, r.center().y), Align2::LEFT_CENTER, s, FontId::proportional(11.5), Color32::from_gray(110));
         return;
+    }
+    if app.timeline.blade {
+        app.timeline.bars.push((seen.intersect(ui.clip_rect()), id, 0));
     }
     let base = if s.muted { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));

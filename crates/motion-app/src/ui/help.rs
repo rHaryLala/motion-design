@@ -1,0 +1,151 @@
+//! La fenêtre « ? » : les gestes du logiciel, et où retrouver ce qu'on connaît de Premiere Pro ou d'After Effects.
+
+use crate::app::{App, Dialog};
+use crate::theme::*;
+use eframe::egui::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Page {
+    #[default]
+    Start,
+    Premiere,
+    After,
+}
+
+const HINTS: [&str; 15] = [
+    "Glisse un élément sur l'image pour l'ajouter.",
+    "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
+    "Glisse les calques et les scènes pour changer leur ordre.",
+    "Double-clique sur un texte pour l'écrire.",
+    "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
+    "« Sous-titres automatiques » : le logiciel écoute la voix et écrit ce qu'elle dit. Clique sur un texte pour le corriger, tire les blocs de la timeline pour changer leur moment.",
+    "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action.",
+    "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
+    "Glisse « Étiquette » sur un objet : le point le suit, relié à ton titre. « Suivre un objet » fait de même pour un texte, une photo ou un logo.",
+    "Modèle « Rétrospective » : dépose toutes tes photos d'un coup, ou leur dossier. La caméra les traverse.",
+    "Modèle « Affiches animées » : « Caler les mots sur ma voix » fait apparaître chaque mot quand tu le dis.",
+    "Onglet « Sons » : clique pour écouter un bruitage, glisse-le sur un titre et il tombe quand le titre arrive. Il le suit partout.",
+    "Tes propres sons : importe-les dans « Mes sons », ils y restent pour tous tes projets.",
+    "Glisse une musique depuis l'Explorateur, puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
+    "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
+];
+
+const KEYS: [(&str, &str); 12] = [
+    ("Espace", "Lire ou mettre en pause"),
+    ("Ctrl+Z  /  Ctrl+Y", "Annuler, rétablir"),
+    ("Ctrl+C, Ctrl+V, Ctrl+D", "Copier, coller, dupliquer"),
+    ("Suppr", "Supprimer ce qui est choisi"),
+    ("Ctrl+K", "Couper à la tête de lecture"),
+    ("C, puis V", "Prendre la lame et cliquer pour couper, puis la ranger"),
+    ("Q  /  W", "Rogner le début ou la fin jusqu'à la tête de lecture"),
+    ("Flèches", "Déplacer d'un pixel (Maj : 10), ou image par image"),
+    ("Maj pendant un geste", "Sans aimantation ; rotation par 15°"),
+    ("Ctrl+molette", "Zoomer sur l'image ou la timeline"),
+    ("+  /  −  /  \\", "Agrandir, réduire, voir toute la timeline"),
+    ("Ctrl+S, Ctrl+I, Ctrl+M", "Enregistrer, importer, exporter"),
+];
+
+/// Ce qu'on cherche, puis où c'est ici. Une ligne sans réponse est un titre.
+type Row = (&'static str, &'static str);
+
+const PREMIERE: &[Row] = &[
+    ("Les mêmes touches", ""),
+    ("Lame (C), Sélection (V)", "C et V. La lame est aussi au-dessus des calques."),
+    ("Ajouter un montage (Ctrl+K)", "Ctrl+K coupe ce qui est choisi à la tête de lecture."),
+    ("Rogner (Q, W)", "Q rogne le début, W la fin. Tu peux aussi tirer les bords d'une barre."),
+    ("J, K, L", "Recule d'une seconde, arrête, lit."),
+    ("Haut, Bas", "Coupe précédente, coupe suivante."),
+    ("+, −, \\ et Alt+molette", "Agrandir, réduire, voir toute la timeline."),
+    ("Ctrl+I, Ctrl+M", "Importer, exporter."),
+    ("Où c'est ici", ""),
+    ("Séquence", "Ta vidéo est une suite de scènes, dans la bande au-dessus des calques."),
+    ("Pistes V1, V2…", "Un calque par ligne. Le plus haut passe devant."),
+    ("Pistes audio", "Tout en bas, communes à toute la vidéo."),
+    ("Options d'effet", "Les réglages, à droite."),
+    ("Chronomètre, images clés", "Le losange à côté de chaque réglage."),
+    ("Transitions vidéo", "Le petit bouton entre deux scènes."),
+    ("Vitesse/Durée, remappage temporel", "« Vitesse » et « Mouvement », dans les réglages de la vidéo."),
+    ("Transcrire, créer des sous-titres", "Onglet « Sous-titres ». Leur piste est en haut de la timeline."),
+    ("Objets graphiques essentiels", "Onglets « Éléments » pour les titres, « Scènes » pour les modèles."),
+    ("Proxies, rendu de la séquence", "Tout seul. Le trait vert de la règle montre ce qui est prêt."),
+];
+
+const AFTER: &[Row] = &[
+    ("Les mêmes touches", ""),
+    ("P, S, R, T", "Montrent Position, Échelle, Rotation et Opacité, à droite."),
+    ("J, K", "Image clé précédente, suivante, sur le calque choisi."),
+    ("Lissage de vitesse (F9)", "F9 sur une image clé. Les autres courbes sont dans « Image clé », à droite."),
+    ("[  et  ]", "Amènent le début ou la fin du calque à la tête de lecture."),
+    ("Alt+[  et  Alt+]", "Rognent le début ou la fin. Q et W font la même chose."),
+    ("I, O", "Vont au début, à la fin du calque."),
+    ("Scinder le calque (Ctrl+Maj+D)", "La même chose, ou Ctrl+K."),
+    ("Ctrl+[  et  Ctrl+]", "Reculent ou avancent le calque. Avec Maj, tout au bout."),
+    ("Page préc., Page suiv.", "Image par image. Avec Maj, dix par dix."),
+    ("Entrée", "Renomme le calque."),
+    ("Où c'est ici", ""),
+    ("Composition", "Une scène. La vidéo les joue l'une après l'autre."),
+    ("Chronomètre", "Le losange à côté de chaque réglage. Les images clés se glissent sur la barre du calque."),
+    ("Effets et paramètres prédéfinis", "Onglets « Animer » et « Effets » : glisse sur un calque."),
+    ("Animateurs de texte", "Une entrée réglée sur « Par : Lettres » ou « Mots »."),
+    ("Suivi de mouvement, objet parent", "« Suivre un objet », ou l'élément « Étiquette »."),
+    ("Pinceau Roto", "« Supprimer le fond », puis « Retoucher au pinceau »."),
+    ("Calque 3D", "« Bascule 3D » et « Pivot 3D ». Pour une caméra : le modèle « Rétrospective »."),
+    ("Flou de mouvement", "L'effet « Flou de vitesse »."),
+    ("Modes de fusion", "« Fusion », dans « Position »."),
+    ("Aperçu", "Espace. Le trait vert de la règle montre ce qui est prêt."),
+    ("Précompositions, expressions", "Il n'y en a pas ici. « Boucle » remplace les expressions les plus courantes."),
+];
+
+pub fn show(app: &mut App, ctx: &Context) {
+    let r = Modal::new(Id::unique("aide")).frame(modal()).show(ctx, |ui| {
+        ui.set_width(620.0);
+        ui.label(strong("Comment ça marche", 18.0));
+        let pages = [(Page::Start, "Prise en main"), (Page::Premiere, "Je viens de Premiere Pro"), (Page::After, "Je viens d'After Effects")];
+        segmented(ui, &mut app.help, &pages);
+        ui.add_space(4.0);
+        // Un petit écran de portable ne montre pas tout : le reste défile, et le bouton reste visible.
+        let tall = (ctx.content_rect().height() - 190.0).min(560.0);
+        ScrollArea::vertical().id_salt(app.help as u8).min_scrolled_height(tall).max_height(tall).show(ui, |ui| match app.help {
+            Page::Start => {
+                for s in HINTS {
+                    ui.horizontal_top(|ui| {
+                        ui.label(RichText::new("•").color(LIME));
+                        ui.add(Label::new(tight(s)).wrap());
+                    });
+                }
+                ui.separator();
+                table(ui, &KEYS);
+            }
+            Page::Premiere => table(ui, PREMIERE),
+            Page::After => table(ui, AFTER),
+        });
+        ui.add_space(6.0);
+        ui.button("Fermer").clicked()
+    });
+    if r.inner || r.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        app.dialog = Dialog::None;
+    }
+}
+
+/// Un guillemet ou un point-virgule ne commence jamais une ligne.
+fn tight(s: &str) -> String {
+    s.replace("« ", "«\u{a0}").replace(" »", "\u{a0}»").replace(" :", "\u{a0}:").replace(" ;", "\u{a0};")
+}
+
+fn table(ui: &mut Ui, rows: &[Row]) {
+    for (what, here) in rows {
+        if here.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(*what).color(LIME).size(13.0));
+            continue;
+        }
+        ui.horizontal_top(|ui| {
+            let left = 214.0;
+            ui.allocate_ui_with_layout(vec2(left, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(left);
+                ui.add(Label::new(strong(tight(what), 12.5)).wrap());
+            });
+            ui.add(Label::new(weak(tight(here))).wrap());
+        });
+    }
+}

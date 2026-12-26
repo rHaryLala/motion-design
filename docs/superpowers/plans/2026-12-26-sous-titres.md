@@ -82,11 +82,11 @@ onglet, une piste dans la timeline et un panneau de réglages.
 **Files:** Create `motion-app/src/ui/captions.rs`, `motion-app/src/hear.rs`. Modify `timeline.rs`, `inspector.rs`, `library.rs`,
 `stage.rs`, `sounds.rs`, `voice.rs`, `app.rs`, `doc.rs`.
 
-- [ ] Écoute en arrière-plan, avancée, annulation, erreurs en clair, mémoire vérifiée avant de charger.
-- [ ] Onglet, piste, réglages, glisser dans l'aperçu, raccourcis existants (couper, supprimer, annuler) étendus aux sous-titres.
-- [ ] « Écouter ma voix » dans « Caler les mots sur ma voix » : aligne les mots entendus sur le texte écrit, ou l'écrit s'il est vide.
-- [ ] Tests du document (annuler, couper, fusionner), puis essai à la main de chaque geste.
-- [ ] Commit.
+- [x] Écoute en arrière-plan, avancée, annulation, erreurs en clair, mémoire vérifiée avant de charger.
+- [x] Onglet, piste, réglages, glisser dans l'aperçu, raccourcis existants (couper, supprimer, annuler) étendus aux sous-titres.
+- [x] « Écouter ma voix » dans « Caler les mots sur ma voix » : aligne les mots entendus sur le texte écrit, ou l'écrit s'il est vide.
+- [x] Tests du document (annuler, couper, fusionner), puis essai à la main de chaque geste.
+- [x] Commit.
 
 ### Task 5 : livraison
 

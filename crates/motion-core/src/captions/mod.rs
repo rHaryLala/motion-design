@@ -565,6 +565,7 @@ impl Project {
         let Some(piece) = self.detach(id, piece) else { return false };
         let (Some((passages, spots, i)), Some((_, _, k))) = (self.spot(id, piece), self.spot(next.0, rank)) else { return false };
         let (a, b) = (&spots[i], &spots[k]);
+        let (one, two) = (self.show(&passages, &spots, i), self.show(&passages, &spots, k));
         let (home, away) = (&passages[a.last], &passages[b.first]);
         let same = home.of == away.of;
         let end = home.source(b.end);
@@ -583,6 +584,12 @@ impl Project {
         }
         track.items.remove(b.item);
         track.arranged = true;
+        // Une voix qui s'arrête entre les deux emporterait la suite : le tout tient alors au temps de la vidéo.
+        let whole = self.subtitles().iter().any(|s| s.id == id && s.said.len() == one.said.len() + two.said.len() && (s.end - two.end).abs() < TOUCH);
+        if !whole && let Some(c) = self.captions.as_mut().and_then(|t| t.get_mut(id)) {
+            (c.of, c.from, c.to) = (None, one.start, two.end);
+            c.said = [one.said, two.said].concat();
+        }
         true
     }
 
@@ -794,6 +801,29 @@ mod tests {
     const B: &str = "La vie est simple ici.";
 
     #[test]
+    fn a_shorter_voice_changes_the_picture() {
+        let mut p = Project::blank(Aspect::Wide);
+        p.scenes[0].duration = 12.0;
+        let a = Arc::new(Audio::decode("voix", crate::audio::wav(&vec![[0, 0]; 80_000], 8_000)).unwrap());
+        let of = p.keep_audio(a.clone());
+        let id = p.new_id();
+        p.sounds.push(Sound::new(id, of, &a, 0.0));
+        p.caption_words(Source::Sound(of), &heard("Nous sommes venus étudier la vie est simple ici.", 1.0));
+        let end = p.subtitles().last().unwrap().end;
+        // Le volume ne change rien à l'image ; la fin de la voix, si.
+        let mut q = p.clone();
+        q.sounds[0].volume = 0.5;
+        assert!(q.same_picture(&p) && changes(&p, &q).is_empty());
+        q.sounds[0].len = 3.0;
+        assert!(!q.same_picture(&p));
+        let all = changes(&p, &q);
+        assert!(all.first().unwrap().start < 3.0 && (all.last().unwrap().end - end).abs() < 1e-6);
+        q.captions = None;
+        p.captions = None;
+        assert!(q.same_picture(&p));
+    }
+
+    #[test]
     fn written_words_take_the_time_of_the_words_heard() {
         let h = heard("Ce n'est jamais une question de chance", 1.0);
         // Une faute, un mot en trop, une ponctuation : chacun trouve sa place.
@@ -954,6 +984,28 @@ mod tests {
         // Un seul mot ne se coupe pas.
         p.write_caption(a, 0, "Bonjour");
         assert_eq!(p.split_caption(a, 0, 4.0), None);
+    }
+
+    #[test]
+    fn two_voices_join_without_losing_a_word() {
+        let mut p = Project::blank(Aspect::Wide);
+        p.scenes[0].duration = 12.0;
+        let mut of = Vec::new();
+        for (start, len) in [(0.0, 4.0), (6.0, 4.0)] {
+            let a = Arc::new(Audio::decode("voix", crate::audio::wav(&vec![[0, 0]; (len * 8_000.0) as usize], 8_000)).unwrap());
+            let id = p.keep_audio(a.clone());
+            let sid = p.new_id();
+            p.sounds.push(Sound::new(sid, id, &a, start));
+            p.sounds.last_mut().unwrap().start = start;
+            of.push(id);
+        }
+        p.caption_words(Source::Sound(of[0]), &heard("Bonjour à tous.", 1.0));
+        p.caption_words(Source::Sound(of[1]), &heard("Merci beaucoup.", 1.0));
+        let (a, end) = (p.subtitles()[0].id, p.subtitles()[1].end);
+        assert_eq!(texts(&p), ["Bonjour à tous.", "Merci beaucoup."]);
+        assert!(p.join_caption(a, 0));
+        assert_eq!(list(&p), [(1.0, (end * 1000.0).round() / 1000.0, "Bonjour à tous. Merci beaucoup.".into())]);
+        assert_eq!(p.subtitles()[0].said[3][0], 7.0);
     }
 
     #[test]

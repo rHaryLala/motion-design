@@ -319,6 +319,9 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
         // Un cheveu sépare deux blocs qui se touchent.
         let bar = Rect::from_x_y_ranges(Rangef::new(x.min + 0.5, (x.max - 0.5).max(x.min + 1.5)), r.y_range().shrink(3.0));
         let hot = over.is_some_and(|o| o.0 == *i);
+        if app.timeline.blade && !locked {
+            app.timeline.bars.push((bar.intersect(zone), s.id, s.piece));
+        }
         p.rect_filled(bar, 5, base.gamma_multiply(if on { 0.55 } else if hot { 0.42 } else { 0.3 }));
         let seen = bar.intersect(zone);
         if seen.width() > 16.0 {
@@ -453,7 +456,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     };
     item("Corriger le texte", &mut |a| a.edit_caption(&s, None));
     item("Réécouter", &mut |a| a.hear_caption(&s));
-    item("Couper à la tête de lecture (S)", &mut |a| a.split());
+    item("Couper à la tête de lecture (Ctrl+K)", &mut |a| a.split());
     item("Fusionner avec le suivant", &mut |a| a.join_captions());
     item("Copier", &mut |a| a.copy(&ctx));
     if own {

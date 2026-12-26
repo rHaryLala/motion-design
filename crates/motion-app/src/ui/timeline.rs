@@ -14,6 +14,12 @@ pub struct State {
     /// Décalage horizontal, en secondes.
     from: f64,
     rename: Option<(u64, String)>,
+    /// La lame : un clic coupe au lieu de choisir.
+    pub blade: bool,
+    /// Ce que la lame peut couper dans l'image en cours : place, numéro, morceau.
+    pub(super) bars: Vec<(Rect, u64, usize)>,
+    /// Grossissement demandé au clavier ; rien : tout voir.
+    pub zoom_by: Option<Option<f32>>,
     /// Dernier calque choisi, pour l'amener à l'écran quand le choix change.
     seen: Option<u64>,
     /// Passage de la vidéo à amener à l'écran.
@@ -21,6 +27,13 @@ pub struct State {
     /// Musique qui donne le rythme de la vidéo, et ses temps, comptés depuis le début de la vidéo.
     pub(super) music: Option<u64>,
     pub(super) beats: Arc<Beats>,
+}
+
+impl State {
+    /// Change le nom du calque choisi, dans sa ligne.
+    pub fn rename(&mut self, doc: &crate::doc::Doc) {
+        self.rename = doc.layer().map(|l| (l.id, l.name.clone()));
+    }
 }
 
 /// Temps d'une musique, dans l'ordre.
@@ -37,7 +50,7 @@ impl Beats {
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, from: 0.0, rename: None, seen: None, reveal: None, music: None, beats: Default::default() }
+        State { zoom: 1.0, from: 0.0, rename: None, blade: false, bars: Vec::new(), zoom_by: None, seen: None, reveal: None, music: None, beats: Default::default() }
     }
 }
 
@@ -280,7 +293,14 @@ fn layers(app: &mut App, ui: &mut Ui) {
     // Une longue vidéo se grossit jusqu'à voir chaque mot.
     let most = (240.0 / base).max(30.0);
     if let Some(m) = ui.ctx().pointer_latest_pos().filter(|m| track.contains(*m)) {
-        let (z, s) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+        // Alt + molette grossit aussi, comme dans Premiere Pro ; la liste des calques ne défile pas en même temps.
+        let (z, s) = ui.input_mut(|i| {
+            if i.modifiers.alt && !i.modifiers.command {
+                let y = std::mem::take(&mut i.smooth_scroll_delta).y;
+                return ((y / 200.0).exp(), Vec2::ZERO);
+            }
+            (i.zoom_delta(), i.smooth_scroll_delta())
+        });
         let st = &mut app.timeline;
         if z != 1.0 {
             let old = Axis { x0: track.left() + 4.0, from: st.from, px: base * st.zoom };
@@ -328,6 +348,9 @@ fn layers(app: &mut App, ui: &mut Ui) {
         let tip = [c + vec2(-6.0, -7.0), c + vec2(6.0, -7.0), c + vec2(6.0, 1.0), c + vec2(0.0, 8.0), c + vec2(-6.0, 1.0)];
         ui.painter().add(Shape::convex_polygon(tip.to_vec(), LIME, Stroke::NONE));
     }
+    if app.timeline.blade {
+        blade(app, ui, all, track, ax);
+    }
     ui.allocate_rect(all, Sense::hover());
 }
 
@@ -348,13 +371,55 @@ fn zoom_buttons(app: &mut App, ui: &mut Ui, right: Pos2, dur: f64, most: f32) {
         icon(ui.painter(), r.shrink(2.5), i, c);
         b.widget_info(|| WidgetInfo::labeled(Role::Button, on, tip));
         if b.on_hover_text(tip).clicked() {
-            let st = &mut app.timeline;
-            let old = dur / st.zoom as f64;
-            st.zoom = (st.zoom * k).clamp(1.0, most);
-            let now = app.time - app.doc.project.scene_start(app.doc.scene);
-            let st = &mut app.timeline;
-            let at = if (st.from..=st.from + old).contains(&now) { now } else { st.from + old / 2.0 };
-            st.from = at - (at - st.from) * (dur / st.zoom as f64) / old;
+            app.timeline.zoom_by = Some(Some(k));
+        }
+    }
+    let r = Rect::from_center_size(right + vec2(-66.0, 0.0), Vec2::splat(22.0));
+    let on = app.timeline.blade;
+    let b = ui.interact(r, ui.scope_id().with("lame"), Sense::click());
+    let c = if on { LIME } else if b.hovered() { Color32::WHITE } else { WEAK };
+    icon(ui.painter(), r.shrink(2.5), Icon::Blade, c);
+    b.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, "Lame"));
+    if b.on_hover_text("Lame (C) : clique sur un bloc pour le couper. V pour revenir.").clicked() {
+        app.timeline.blade = !on;
+    }
+    let now = app.scene_time();
+    let st = &mut app.timeline;
+    if let Some(k) = st.zoom_by.take() {
+        let old = dur / st.zoom as f64;
+        st.zoom = k.map_or(1.0, |k| (st.zoom * k).clamp(1.0, most));
+        let at = if (st.from..=st.from + old).contains(&now) { now } else { st.from + old / 2.0 };
+        st.from = at - (at - st.from) * (dur / st.zoom as f64) / old;
+    }
+}
+
+/// Par-dessus tout le reste : un trait suit la souris, un clic coupe ce qu'il touche.
+fn blade(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
+    let zone = Rect::from_min_max(pos2(track.left(), all.top() + 26.0), pos2(track.right() + 8.0, all.bottom()));
+    let resp = ui.interact(zone, Id::unique("lame de la timeline"), Sense::click());
+    let bars = std::mem::take(&mut app.timeline.bars);
+    let Some(m) = resp.hover_pos() else { return };
+    let frame = app.frame_len();
+    let head = app.scene_time();
+    // Tout près de la tête de lecture, on coupe exactement là.
+    let t = if (ax.x(head) - m.x).abs() < 6.0 { head } else { (ax.t(m.x) / frame).round() * frame };
+    let x = ax.x(t);
+    let p = ui.painter_at(zone);
+    ui.ctx().set_cursor_icon(CursorIcon::None);
+    let under = bars.iter().rfind(|b| b.0.contains(m)).copied();
+    let c = if under.is_some() { Color32::WHITE } else { WEAK };
+    let span = under.map_or(Rangef::new(m.y - 13.0, m.y + 13.0), |b| b.0.y_range());
+    p.vline(x, span, Stroke::new(3.0, Color32::from_black_alpha(160)));
+    p.vline(x, span, Stroke::new(1.5, c));
+    let q = Rect::from_center_size(pos2(x + 13.0, m.y + 3.0), Vec2::splat(18.0));
+    icon(&p, q.translate(vec2(1.0, 1.0)), Icon::Blade, Color32::BLACK);
+    icon(&p, q, Icon::Blade, c);
+    if resp.clicked()
+        && let Some((_, id, piece)) = under
+    {
+        (app.doc.sel, app.doc.piece) = (Some(id), piece);
+        if !app.doc.split(t) {
+            app.fail("Ce sous-titre se coupe entre deux mots");
         }
     }
 }
@@ -363,7 +428,7 @@ fn ruler(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
     let r = Rect::from_min_size(all.min, vec2(all.width(), 26.0));
     let p = ui.painter().clone();
     let name = app.doc.scene().name.clone();
-    p.with_clip_rect(Rect::from_min_size(r.min, vec2(NAMES - 58.0, 26.0))).text(
+    p.with_clip_rect(Rect::from_min_size(r.min, vec2(NAMES - 82.0, 26.0))).text(
         r.left_center() + vec2(14.0, 0.0),
         Align2::LEFT_CENTER,
         name,
@@ -402,7 +467,15 @@ fn ruler(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
             break;
         }
         p.vline(x, Rangef::new(zone.bottom() - 8.0, zone.bottom()), Stroke::new(1.0, Color32::from_gray(90)));
-        let label = if step < 1.0 { format!("{t:.1}") } else { format!("{t:.0} s") };
+        let label = match step {
+            // Au-delà d'une minute, on compte en minutes.
+            _ if dur > 60.0 => {
+                let s = (t % 60.0 * 10.0).round() / 10.0;
+                format!("{}:{}", (t / 60.0 + 1e-9) as u32, if step < 1.0 { format!("{s:04.1}") } else { format!("{s:02.0}") })
+            }
+            s if s < 1.0 => format!("{t:.1}"),
+            _ => format!("{t:.0} s"),
+        };
         p.text(pos2(x + 4.0, zone.top() + 10.0), Align2::LEFT_CENTER, label, FontId::proportional(10.0), WEAK);
         k += 1;
     }
@@ -778,6 +851,10 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     }
     if on {
         p.rect_stroke(bar, 6, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+    }
+    if app.timeline.blade && !l.locked {
+        let shown = bar.intersect(zone).intersect(ui.clip_rect());
+        app.timeline.bars.push((shown, id, 0));
     }
     if l.locked {
         let b = ui.interact(bar.intersect(zone), ui.scope_id().with(("barre", id)), Sense::click());

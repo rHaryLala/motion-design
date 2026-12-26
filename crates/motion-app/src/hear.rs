@@ -169,10 +169,10 @@ impl App {
                 self.doc.commit();
                 n = self.doc.project.caption_words(now.of, &words);
                 self.library.tab = Tab::Captions;
-                // Les réglages du style s'ouvrent, et l'image montre déjà un sous-titre.
+                // Les réglages du style s'ouvrent, et l'image montre déjà un sous-titre : le premier de tous ceux qu'on vient d'écrire.
                 let all = self.doc.project.subtitles();
                 let ours = |id: u64| self.doc.project.captions.as_ref().and_then(|t| t.get(id)).is_some_and(|c| c.of == Some(now.of));
-                if let Some(s) = all.into_iter().find(|s| ours(s.id)) {
+                if let Some(s) = all.into_iter().find(|s| ours(s.id)).filter(|_| written == 0) {
                     if !self.reading() {
                         self.show_caption(&s);
                     }

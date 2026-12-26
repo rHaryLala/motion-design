@@ -6,6 +6,7 @@ mod doc;
 mod engine;
 mod hear;
 mod journey;
+mod keys;
 mod mine;
 mod sound;
 mod swap;

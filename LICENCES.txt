@@ -17,6 +17,12 @@ Motion Design contient des composants écrits par d'autres, compilés dans le pr
   Réseau d'origine : https://github.com/ZHKKKe/MODNet
   Ces deux réseaux ont été modifiés pour Motion Design : poids ramenés à 8 bits, calculs réécrits
   pour demander moins de mémoire (voir tools/modeles.py dans le code source).
+- Écoute de la voix : Parakeet TDT 0.6b v3, NVIDIA, licence CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/),
+  réentraîné par moondream sous le nom « Parakeet Ultra », exporté au format ONNX par Olicorne.
+  Réseau d'origine : https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+  Version utilisée : https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx
+  Il a été modifié pour Motion Design : poids arrondis sur 7 bits et compressés, calculs réécrits
+  (voir tools/voix.py dans le code source). Ses auteurs ne cautionnent ni ce logiciel ni ces modifications.
 - Calcul de ces réseaux : rten, Robert Knight, licences MIT et Apache 2.0. Textes plus bas.
 - Polices : SIL Open Font License 1.1 (https://openfontlicense.org).
 - Contours des terres : Natural Earth, domaine public.
@@ -27,6 +33,8 @@ Motion Design contient des composants écrits par d'autres, compilés dans le pr
 - Photos des baobabs, dont un détouré : iNaturalist, domaine public (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/).
 - Photo des rizières : Wikimedia Commons, domaine public (CC0 1.0). Terrasses de Sapa, au Vietnam.
   Ces photos viennent du recueil PD12M : https://huggingface.co/datasets/Spawning/PD12M
+- Dans le code source seulement, deux phrases lues servent aux essais : FLEURS, Google, licence CC BY 4.0
+  (https://huggingface.co/datasets/google/fleurs), compressées.
 
 Les formats H.264, H.265 et AAC peuvent être couverts par des brevets dans certains pays.
 Les licences ci-dessous n'accordent aucun droit sur ces brevets : une vente du logiciel,

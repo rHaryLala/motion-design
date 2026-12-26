@@ -15,6 +15,7 @@ use motion_core::{
     Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, TransitionKind, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
+use std::time::Instant;
 
 /// Instant et mode d'édition des réglages animables.
 #[derive(Clone, Copy)]
@@ -43,6 +44,12 @@ enum Act {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    let id = Id::unique(SOUGHT);
+    if let Some(names) = app.show.take() {
+        ui.data_mut(|d| d.insert_temp(id, (names, Instant::now())));
+    } else if sought(ui).is_some_and(|x| x.1.elapsed().as_secs_f32() > 1.6) {
+        ui.data_mut(|d| d.remove::<Sought>(id));
+    }
     Frame::new().inner_margin(Margin { left: 14, right: 4, top: 10, bottom: 0 }).show(ui, |ui| {
         let id = app.doc.sel;
         ScrollArea::vertical().id_salt(("reglages", id)).auto_shrink([false, false]).show(ui, |ui| {
@@ -95,12 +102,32 @@ pub(super) fn section<R>(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui) -> R)
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
     ui.add_space(5.0);
-    CollapsingHeader::new(strong(title, 13.5)).default_open(true).show_unindented(ui, f).body_returned
+    // Le réglage demandé au clavier est dans une de ces parties : on l'ouvre.
+    let asked = sought(ui).is_some() && ["Position", "Place", "Écriture"].contains(&title);
+    CollapsingHeader::new(strong(title, 13.5)).default_open(true).open(asked.then_some(true)).show_unindented(ui, f).body_returned
+}
+
+/// Réglages à montrer, et depuis quand.
+type Sought = (&'static [&'static str], Instant);
+const SOUGHT: &str = "réglage demandé";
+
+fn sought(ui: &Ui) -> Option<Sought> {
+    ui.data(|d| d.get_temp(Id::unique(SOUGHT)))
 }
 
 fn label(ui: &mut Ui, s: &str, w: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
     let p = ui.painter_at(r);
+    if let Some((_, since)) = sought(ui).filter(|x| x.0.contains(&s)) {
+        // Il vient à l'écran, et sa ligne s'éclaire un instant.
+        let age = since.elapsed().as_secs_f32();
+        if age < 0.3 {
+            ui.scroll_to_rect(r.expand(30.0), None);
+        }
+        let row = r.with_max_x(ui.max_rect().right()).expand2(vec2(3.0, 1.0));
+        ui.painter().rect_filled(row, 5, LIME.gamma_multiply(0.28 * (1.0 - age / 1.6).clamp(0.0, 1.0)));
+        ui.ctx().request_repaint();
+    }
     p.text(r.left_center(), Align2::LEFT_CENTER, s, FontId::proportional(12.5), Color32::from_rgb(0xC9, 0xC9, 0xD2));
 }
 

@@ -988,10 +988,10 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
             ui.close();
         }
     };
-    item("Dupliquer", &mut |a| a.doc.duplicate());
+    item("Dupliquer (Ctrl+D)", &mut |a| a.doc.duplicate());
     item("Copier", &mut |a| a.copy(&ctx));
     item("Coller", &mut |a| a.doc.paste(t));
-    item("Couper en deux ici", &mut |a| a.split());
+    item("Couper à la tête de lecture (Ctrl+K)", &mut |a| a.split());
     if let Some(k) = take {
         if let Some(of) = asset {
             item("Sous-titres automatiques", &mut |a| a.caption_voice(Source::Video(of)));

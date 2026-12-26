@@ -1,0 +1,309 @@
+//! Le clavier. Les touches de Premiere Pro et d'After Effects marchent toutes les deux en même temps : là où elles se
+//! contredisent, ce qui est choisi tranche.
+
+use crate::app::{App, Dialog, Pick};
+use eframe::egui::{Context, Event, Key, Modifiers, Popup};
+use motion_core::captions::Edge;
+
+/// Ce qu'une touche demande.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Do {
+    Save,
+    SaveAs,
+    Open,
+    Import,
+    Export,
+    Undo,
+    Redo,
+    Duplicate,
+    Delete,
+    /// Ne plus rien choisir, et quitter la lame.
+    Leave,
+    None,
+    Toggle,
+    /// J, K et L : reculer, arrêter, lire.
+    Back,
+    Stop,
+    Forward,
+    Start,
+    End,
+    /// Flèches : déplacer le calque choisi, sinon changer d'image ou de coupe.
+    Arrow(f32, f32),
+    /// Tant d'images plus loin.
+    Frames(f64),
+    Cut,
+    Blade(bool),
+    /// Rogner ce côté jusqu'à la tête de lecture.
+    Trim(Edge),
+    /// Amener ce côté à la tête de lecture.
+    Bring(Edge),
+    /// Aller à ce côté.
+    Reach(Edge),
+    /// Montrer un réglage.
+    Show(&'static [&'static str]),
+    Soften,
+    /// Changer l'ordre des calques : d'un rang, ou tout au bout.
+    Raise(bool),
+    Lower(bool),
+    Rename,
+    /// Grossir la timeline de tant ; rien : la voir en entier.
+    Zoom(Option<f32>),
+}
+
+/// Ce que demande cette touche, exactement avec ces touches tenues.
+pub fn act(key: Key, m: Modifiers) -> Option<Do> {
+    use Do::*;
+    // AltGr arrive comme Ctrl+Alt : sur un clavier français, il ne sert qu'à écrire « [ », « ] » et « \ ».
+    let typed = m.command && m.alt && matches!(key, Key::OpenBracket | Key::CloseBracket | Key::Backslash);
+    let (ctrl, alt) = if typed { (false, false) } else { (m.command, m.alt) };
+    let far = if m.shift { 10.0 } else { 1.0 };
+    Some(match (ctrl, alt, m.shift, key) {
+        (true, false, false, Key::S) => Save,
+        (true, false, true, Key::S) => SaveAs,
+        (true, false, false, Key::O) => Open,
+        (true, false, false, Key::I) => Import,
+        (true, false, false, Key::E | Key::M) => Export,
+        (true, false, false, Key::Z) => Undo,
+        (true, false, true, Key::Z) | (true, false, false, Key::Y) => Redo,
+        (true, false, false, Key::D) => Duplicate,
+        (true, false, false, Key::K) | (true, false, true, Key::D | Key::K) => Cut,
+        (true, false, true, Key::A) => None,
+        (true, false, far, Key::CloseBracket) => Raise(far),
+        (true, false, far, Key::OpenBracket) => Lower(far),
+        (false, true, _, Key::OpenBracket) => Trim(Edge::Start),
+        (false, true, _, Key::CloseBracket) => Trim(Edge::End),
+        // Sur certains claviers, « + » et « \ » demandent Maj.
+        (false, false, _, Key::Plus | Key::Equals) => Zoom(Some(1.4)),
+        (false, false, _, Key::Minus) => Zoom(Some(1.0 / 1.4)),
+        (false, false, _, Key::Backslash) => Zoom(Option::None),
+        (false, false, _, Key::OpenBracket) => Bring(Edge::Start),
+        (false, false, _, Key::CloseBracket) => Bring(Edge::End),
+        (false, false, _, Key::Delete | Key::Backspace) => Delete,
+        (false, false, _, Key::ArrowLeft) => Arrow(-far, 0.0),
+        (false, false, _, Key::ArrowRight) => Arrow(far, 0.0),
+        (false, false, _, Key::ArrowUp) => Arrow(0.0, -far),
+        (false, false, _, Key::ArrowDown) => Arrow(0.0, far),
+        (false, false, _, Key::PageUp) => Frames(-far as f64),
+        (false, false, _, Key::PageDown) => Frames(far as f64),
+        (false, false, false, k) => match k {
+            Key::Space => Toggle,
+            Key::Escape => Leave,
+            Key::Home => Start,
+            Key::End => End,
+            Key::Enter => Rename,
+            Key::J => Back,
+            Key::K => Stop,
+            Key::L => Forward,
+            Key::C => Blade(true),
+            Key::V => Blade(false),
+            Key::Q => Trim(Edge::Start),
+            Key::W => Trim(Edge::End),
+            Key::I => Reach(Edge::Start),
+            Key::O => Reach(Edge::End),
+            Key::P => Show(&["Position", "Écart", "Hauteur"]),
+            Key::S => Show(&["Échelle", "Taille"]),
+            Key::R => Show(&["Rotation"]),
+            Key::T => Show(&["Opacité"]),
+            Key::F9 => Soften,
+            _ => return Option::None,
+        },
+        _ => return Option::None,
+    })
+}
+
+impl Do {
+    /// Une touche gardée enfoncée recommence.
+    fn repeats(self) -> bool {
+        matches!(self, Do::Undo | Do::Redo | Do::Arrow(..) | Do::Frames(_) | Do::Zoom(_) | Do::Back)
+    }
+
+    /// Marche aussi pendant qu'on écrit.
+    fn always(self) -> bool {
+        matches!(self, Do::Save | Do::SaveAs | Do::Open | Do::Export)
+    }
+}
+
+impl App {
+    pub fn shortcuts(&mut self, ctx: &Context) {
+        let busy = ctx.egui_wants_keyboard_input() || self.dialog != Dialog::None;
+        // Un menu ouvert se ferme d'abord.
+        let menu = Popup::is_any_open(ctx);
+        let mut todo = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                let Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { return true };
+                let Some(d) = act(*key, *modifiers).filter(|d| !busy || d.always()) else { return true };
+                if d == Do::Leave && menu {
+                    return true;
+                }
+                if !repeat || d.repeats() {
+                    todo.push(d);
+                }
+                false
+            });
+        });
+        todo.into_iter().for_each(|d| self.perform(d));
+        if busy {
+            return;
+        }
+        // Le système transforme Ctrl+C / Ctrl+V en événements à part.
+        let (copy, cut, paste) = ctx.input(|i| {
+            let has = |f: fn(&Event) -> bool| i.events.iter().any(f);
+            (
+                has(|e| matches!(e, Event::Copy)),
+                has(|e| matches!(e, Event::Cut)),
+                has(|e| matches!(e, Event::Paste(_) | Event::PasteImage(_))),
+            )
+        });
+        if copy || cut {
+            self.copy(ctx);
+        }
+        if cut {
+            self.doc.delete(self.scene_time());
+        }
+        if paste {
+            let t = self.scene_time();
+            self.doc.paste(t);
+        }
+    }
+
+    pub fn perform(&mut self, d: Do) {
+        let (now, frame) = (self.time, self.frame_len());
+        match d {
+            Do::Save => self.save(false),
+            Do::SaveAs => self.save(true),
+            Do::Open => self.ask_open(),
+            Do::Import => self.ask_media(None, Pick::Both),
+            Do::Export => self.open_export(),
+            Do::Undo => {
+                self.doc.undo();
+                self.seek(self.time);
+            }
+            Do::Redo => {
+                self.doc.redo();
+                self.seek(self.time);
+            }
+            Do::Duplicate => self.doc.duplicate(),
+            Do::Delete => self.doc.delete(self.scene_time()),
+            Do::Leave => {
+                let blade = std::mem::take(&mut self.timeline.blade);
+                if self.stage.pick.take().or(self.stage.aim.take()).is_none() && !blade {
+                    self.doc.sel = None;
+                }
+            }
+            Do::None => self.doc.sel = None,
+            Do::Toggle => self.toggle_play(),
+            Do::Stop if self.play.is_some() => self.toggle_play(),
+            Do::Back | Do::Stop if self.play.is_none() && self.doc.has_keys() => {
+                let to = self.doc.next_key(now, d == Do::Stop, frame);
+                to.into_iter().for_each(|t| self.seek(t));
+            }
+            Do::Stop => {}
+            Do::Back => {
+                let on = self.reading();
+                self.seek(now - 1.0);
+                if on {
+                    self.toggle_play();
+                }
+            }
+            Do::Forward if self.play.is_none() => self.toggle_play(),
+            Do::Forward => {}
+            Do::Start => self.seek(0.0),
+            Do::End => self.seek(self.doc.project.duration()),
+            Do::Arrow(x, y) => self.arrow(x, y),
+            Do::Frames(n) => self.seek(now + n * frame),
+            Do::Cut => self.split(),
+            Do::Blade(on) => self.timeline.blade = on,
+            Do::Trim(e) => self.on_choice(|a| a.doc.trim(e, now)),
+            Do::Bring(e) => self.on_choice(|a| a.doc.bring(e, now)),
+            Do::Reach(e) => {
+                let to = self.doc.extent().map(|(a, b)| if e == Edge::Start { a } else { b - frame });
+                self.on_choice(|a| to.into_iter().for_each(|t| a.seek(t)));
+            }
+            Do::Show(names) => self.on_choice(|a| a.show = Some(names)),
+            Do::Soften => {
+                let t = self.scene_time();
+                if !self.doc.soften(t, frame) {
+                    self.fail("Place la tête de lecture sur une image clé du calque choisi");
+                }
+            }
+            Do::Raise(far) => self.doc.stack(true, far),
+            Do::Lower(far) => self.doc.stack(false, far),
+            Do::Rename => self.timeline.rename(&self.doc),
+            Do::Zoom(k) => self.timeline.zoom_by = Some(k),
+        }
+    }
+
+    fn on_choice(&mut self, f: impl FnOnce(&mut App)) {
+        if self.doc.extent().is_some() {
+            f(self);
+        } else {
+            self.fail("Choisis d'abord un calque, un son ou un sous-titre");
+        }
+    }
+
+    fn arrow(&mut self, x: f32, y: f32) {
+        let (t, rec) = (self.scene_time(), self.rec);
+        if let Some(l) = self.doc.layer_mut() {
+            if !l.locked {
+                let lt = t - l.start;
+                let p = l.pos.at(lt);
+                l.pos.set(lt, motion_core::vec2(p.x + x, p.y + y), rec);
+            }
+        } else if x != 0.0 {
+            self.seek(self.time + x as f64 * self.frame_len());
+        } else {
+            let half = self.frame_len() / 2.0;
+            let cuts = self.doc.cuts();
+            let to = match y > 0.0 {
+                true => cuts.iter().copied().find(|c| *c > self.time + half),
+                false => cuts.iter().copied().rfind(|c| *c < self.time - half),
+            };
+            to.into_iter().for_each(|c| self.seek(c));
+            if self.doc.caption().is_some() {
+                // Le sous-titre où l'on arrive devient celui qu'on corrige.
+                self.doc.pick_near(self.time + half);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_learned_elsewhere_do_the_same_here() {
+        let (no, ctrl, shift, alt) = (Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT);
+        // Premiere Pro.
+        assert_eq!(act(Key::K, ctrl), Some(Do::Cut));
+        assert_eq!(act(Key::C, no), Some(Do::Blade(true)));
+        assert_eq!(act(Key::V, no), Some(Do::Blade(false)));
+        assert_eq!(act(Key::Q, no), Some(Do::Trim(Edge::Start)));
+        assert_eq!(act(Key::W, no), Some(Do::Trim(Edge::End)));
+        assert_eq!(act(Key::M, ctrl), Some(Do::Export));
+        assert_eq!(act(Key::I, ctrl), Some(Do::Import));
+        // After Effects.
+        assert_eq!(act(Key::D, ctrl | shift), Some(Do::Cut));
+        assert_eq!(act(Key::OpenBracket, no), Some(Do::Bring(Edge::Start)));
+        assert_eq!(act(Key::CloseBracket, alt), Some(Do::Trim(Edge::End)));
+        assert_eq!(act(Key::OpenBracket, ctrl), Some(Do::Lower(false)));
+        assert_eq!(act(Key::CloseBracket, ctrl | shift), Some(Do::Raise(true)));
+        assert!(matches!(act(Key::S, no), Some(Do::Show(n)) if n[0] == "Échelle"));
+        assert_eq!(act(Key::F9, no), Some(Do::Soften));
+        assert_eq!(act(Key::PageUp, shift), Some(Do::Frames(-10.0)));
+    }
+
+    #[test]
+    fn held_keys_make_different_requests() {
+        let (no, ctrl, shift, alt) = (Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT);
+        assert_eq!([act(Key::S, ctrl), act(Key::S, ctrl | shift)], [Some(Do::Save), Some(Do::SaveAs)]);
+        assert_eq!([act(Key::Z, ctrl), act(Key::Z, ctrl | shift)], [Some(Do::Undo), Some(Do::Redo)]);
+        assert_eq!([act(Key::ArrowLeft, no), act(Key::ArrowLeft, shift)], [Some(Do::Arrow(-1.0, 0.0)), Some(Do::Arrow(-10.0, 0.0))]);
+        // Ctrl+C reste au système, et Alt+une lettre ne fait rien.
+        assert_eq!([act(Key::C, ctrl), act(Key::V, ctrl), act(Key::S, alt)], [None; 3]);
+        // Sur un clavier français, les crochets s'écrivent avec AltGr et « + » avec Maj.
+        assert_eq!(act(Key::OpenBracket, ctrl | alt), Some(Do::Bring(Edge::Start)));
+        assert_eq!(act(Key::Plus, shift), act(Key::Plus, no));
+    }
+}

@@ -15,7 +15,14 @@ POUR COMMENCER
 5. Ajoute tes vidéos : clique sur « Vidéo », ou glisse le fichier sur l'image.
 6. Glisse un bruitage de l'onglet « Sons » sur un titre, ou entre deux scènes.
 7. Ajoute ta musique : clique sous les calques, ou glisse le fichier depuis l'Explorateur.
-8. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
+8. Clique sur « Sous-titres automatiques », au-dessus des calques : le logiciel écrit ce que dit la voix.
+9. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
+
+TU CONNAIS PREMIERE PRO OU AFTER EFFECTS ?
+Les touches que tu connais marchent ici : C et V pour la lame et la sélection, Ctrl+K pour couper, Q et W pour rogner,
+J K L pour lire ; P, S, R, T pour montrer un réglage, F9 pour adoucir une image clé, [ et ] pour déplacer un calque.
+Le bouton « ? » a une page pour chacun des deux : ce que tu cherches, et où c'est ici.
+La touche S ne coupe plus : elle montre « Échelle », comme dans After Effects.
 
 LES MODÈLES
 Ils sont rangés par famille : Université Zurcher, Hooks, Histoires, Affiches, Titres, News.
@@ -50,7 +57,7 @@ Ralenti ou accéléré : choisis la vitesse à droite, ou glisse dessus un effet
 Sa barre change de longueur ; « Adapter la scène à la vidéo » règle la scène.
 Pour freiner sur un geste puis repartir : à droite, choisis « Ralenti sur l'action »,
 tire le repère jusqu'au bon moment, puis règle « Force ».
-Tu peux aussi couper la vidéo avec S : chaque morceau a sa vitesse.
+Tu peux aussi couper la vidéo en morceaux (Ctrl+K, ou C puis un clic) : chacun a sa vitesse.
 Pour un ralenti très fluide, filme en 120 ou 240 images par seconde.
 Une copie légère se prépare pour l'aperçu ; l'export utilise toujours ta vidéo d'origine.
 Garde le fichier d'origine : le projet retient où il est, sans le copier.
@@ -76,6 +83,21 @@ Le fond est une photo comme une autre : mets-y la tienne.
 Jusqu'à 60 cartes. Beaucoup de vidéos à la fois peuvent ralentir l'aperçu ; la vidéo exportée reste fluide.
 Dans une autre scène qui a au moins trois photos, clique sur « Traverser ces photos ».
 
+LES SOUS-TITRES AUTOMATIQUES
+En français et en anglais ; la langue est reconnue toute seule. Rien ne part sur Internet.
+1. Mets ta vidéo, ou l'enregistrement de ta voix, dans le projet.
+2. Clique sur la ligne « Sous-titres automatiques », au-dessus des calques. Tu peux continuer à travailler.
+3. Relis : à gauche, clique sur un texte, tu réentends le passage et tu corriges. Les autres mots gardent leur moment.
+Entrée passe au suivant. Le bouton aux deux flèches corrige partout un nom mal écrit.
+Dans la timeline, chaque sous-titre est un bloc : tire ses bords, glisse-le, coupe-le avec la lame.
+« Fusionner » le réunit avec le suivant. « + » en ajoute un, écrit à la main.
+À droite : cinq styles, la police, la taille, la couleur, la place ; pour tous, ou « Seulement celui-ci ».
+Tu peux aussi le tirer directement dans l'image.
+Si tu déplaces, coupes ou ralentis la vidéo, ses sous-titres la suivent.
+Relis toujours avant de publier : le logiciel se trompe sur les noms propres, et davantage quand il y a du bruit,
+de la musique forte ou plusieurs personnes à la fois. Il n'écrit pas le malgache et ne traduit pas.
+« Refaire l'écoute » recommence tout ; tes corrections sont alors perdues, et Ctrl+Z les ramène.
+
 LES AFFICHES ANIMÉES, SUR TA VOIX
 Modèles « Affiches animées » et « Affiches Zurcher » : six affiches qui suivent une phrase, mot par mot.
 Tes photos : clique sur l'image d'une affiche et choisis la tienne. Elle se détoure toute seule en quelques
@@ -86,9 +108,11 @@ Ta voix :
 1. Enregistre-toi avec ton téléphone et copie le fichier sur l'ordinateur
    (MP3, M4A, WAV, FLAC, OGG, ou OPUS pour une note vocale WhatsApp).
 2. À droite, clique sur « Caler les mots sur ma voix » et choisis ton enregistrement.
-3. Écris ta phrase, une ligne par scène. S'il faut plus ou moins d'affiches, le logiciel s'en occupe.
-4. Clique sur « Commencer » et appuie sur Espace à chaque mot que tu entends.
+3. Clique sur « Écrire ce que dit ma voix », ou écris ta phrase toi-même, une ligne par scène.
+   S'il faut plus ou moins d'affiches, le logiciel s'en occupe.
+4. Clique sur « Placer les mots automatiquement ».
 Un mot tombe mal ? Dans la timeline, tire son repère sur la barre de la phrase.
+Pour une autre langue, clique sur « Appuyer à chaque mot », puis sur Espace à chaque mot que tu entends.
 Sans enregistrement, tu donnes seulement le rythme avec Espace.
 Cela marche aussi dans un autre projet : choisis ton enregistrement sous les calques,
 puis « Caler les mots sur ce son ».

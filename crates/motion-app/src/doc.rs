@@ -3,7 +3,7 @@
 
 use crate::swap::{self, Fit, Trial};
 use motion_core::audio::MIN_SOUND;
-use motion_core::captions::{Caption, Look, Shown};
+use motion_core::captions::{Caption, Edge, Look, Shown};
 use motion_core::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
 use motion_core::*;
 use std::path::PathBuf;
@@ -982,6 +982,131 @@ impl Doc {
                 }
             }
         }
+    }
+
+    /// Début et fin de ce qui est choisi, dans la vidéo.
+    pub fn extent(&self) -> Option<(f64, f64)> {
+        let from = self.project.scene_start(self.scene);
+        let sound = || self.sound().map(|s| (s.start, self.sound_end(s)));
+        let caption = || self.shown().map(|s| (s.start, s.end));
+        self.layer().map(|l| (from + l.start, from + l.end)).or_else(sound).or_else(caption)
+    }
+
+    /// Rogne un côté de ce qui est choisi à l'instant `t` de la vidéo.
+    pub fn trim(&mut self, edge: Edge, t: f64) {
+        let at = t - self.project.scene_start(self.scene);
+        let (dur, video) = (self.scene().duration, self.project.duration());
+        if let Some(l) = self.layer_mut() {
+            match edge {
+                _ if l.locked => {}
+                Edge::Start => l.trim_start(at.clamp(0.0, l.end - 0.1)),
+                Edge::End => l.end = at.clamp(l.start + 0.1, dur),
+            }
+        } else if let Some(s) = self.sound().cloned() {
+            let Some(a) = self.project.audios.get(&s.audio).cloned() else { return };
+            let total = a.duration();
+            let mut new = s.clone();
+            match edge {
+                Edge::Start => new.trim_start(t, total),
+                Edge::End => new.len = (t - s.start).clamp(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND))),
+            }
+            new.trimmed();
+            new.recut(&a);
+            *self.sound_mut(s.id).unwrap() = new;
+            self.project.place_cues();
+        } else if let Some(s) = self.shown().filter(|_| !self.captions_locked()) {
+            self.project.trim_caption(s.id, s.piece, edge, t);
+            self.pick_near(if edge == Edge::Start { t + 0.05 } else { s.start });
+        }
+    }
+
+    /// Déplace ce qui est choisi : ce côté arrive à l'instant `t` de la vidéo.
+    pub fn bring(&mut self, edge: Edge, t: f64) {
+        let Some((a, b)) = self.extent() else { return };
+        let start = if edge == Edge::Start { t } else { t - (b - a) };
+        let from = self.project.scene_start(self.scene);
+        let (dur, video) = (self.scene().duration, self.project.duration());
+        if let Some(l) = self.layer_mut() {
+            if !l.locked {
+                let len = l.len();
+                l.start = (start - from).clamp(0.0, (dur - len).max(0.0));
+                l.end = l.start + len;
+            }
+        } else if let Some(s) = self.sound().cloned() {
+            match s.struck() {
+                Some(hit) => self.strike(s.id, (hit + start - a).clamp(0.0, video)),
+                None => self.sound_mut(s.id).unwrap().start = start.clamp(0.0, (video - MIN_SOUND).max(0.0)),
+            }
+        } else if let Some(s) = self.shown().filter(|_| !self.captions_locked()) {
+            self.project.move_caption(s.id, s.piece, start);
+            self.pick_near(start + 0.05);
+        }
+    }
+
+    fn captions_locked(&self) -> bool {
+        self.project.captions.as_ref().is_some_and(|t| t.locked)
+    }
+
+    /// Tous les endroits où quelque chose commence ou finit : scènes, calques de la scène affichée, sous-titres.
+    pub fn cuts(&self) -> Vec<f64> {
+        let p = &self.project;
+        let from = p.scene_start(self.scene);
+        let mut out: Vec<f64> = (0..p.scenes.len()).map(|i| p.scene_start(i)).chain([p.duration()]).collect();
+        out.extend(self.scene().layers.iter().flat_map(|l| [from + l.start, from + l.end]));
+        out.extend(p.subtitles().iter().flat_map(|s| [s.start, s.end]));
+        out.sort_by(f64::total_cmp);
+        out.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+        out
+    }
+
+    fn keys(&self) -> Vec<f64> {
+        let Some(l) = self.layer() else { return Vec::new() };
+        let from = self.project.scene_start(self.scene) + l.start;
+        let mut out: Vec<f64> = Prop::ALL.iter().flat_map(|p| l.key_times(*p)).map(|t| from + t).collect();
+        out.sort_by(f64::total_cmp);
+        out
+    }
+
+    pub fn has_keys(&self) -> bool {
+        !self.keys().is_empty()
+    }
+
+    /// Image clé d'après, ou d'avant, l'instant `t` de la vidéo.
+    pub fn next_key(&self, t: f64, after: bool, frame: f64) -> Option<f64> {
+        let all = self.keys();
+        let half = frame * 0.6;
+        if after { all.into_iter().find(|k| *k > t + half) } else { all.into_iter().rfind(|k| *k < t - half) }
+    }
+
+    /// Adoucit l'arrivée et le départ des images clés à cet instant de la scène. Faux s'il n'y en a pas.
+    pub fn soften(&mut self, t: f64, frame: f64) -> bool {
+        let Some(l) = self.layer_mut().filter(|l| !l.locked) else { return false };
+        let at = t - l.start;
+        let mut found = false;
+        for p in Prop::ALL {
+            let all = l.key_times(p);
+            let Some(i) = all.iter().position(|k| (k - at).abs() < frame * 0.6) else { continue };
+            // Le chemin qui mène ici appartient à l'image clé d'avant.
+            all[i.saturating_sub(1)..=i].iter().for_each(|k| l.set_key_ease(p, *k, Ease::Smooth));
+            found = true;
+        }
+        found
+    }
+
+    /// Avance ou recule le calque choisi, d'un rang ou tout au bout.
+    pub fn stack(&mut self, up: bool, far: bool) {
+        let Some(id) = self.layer().map(|l| l.id) else { return };
+        let ls = &mut self.scene_mut().layers;
+        let Some(i) = ls.iter().position(|l| l.id == id) else { return };
+        let last = ls.len() - 1;
+        let to = match (up, far) {
+            (true, true) => last,
+            (true, false) => (i + 1).min(last),
+            (false, true) => 0,
+            (false, false) => i.saturating_sub(1),
+        };
+        let l = ls.remove(i);
+        ls.insert(to, l);
     }
 
     /// Renvoie le nom de ce qui a été copié. `now` : instant affiché, dans la scène.
@@ -2176,6 +2301,86 @@ mod tests {
 
     fn lines(d: &Doc) -> Vec<String> {
         d.project.subtitles().into_iter().map(|s| s.text).collect()
+    }
+
+    #[test]
+    fn the_playhead_trims_and_brings_what_is_chosen() {
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        d.scene_mut().duration = 10.0;
+        let id = d.insert(Element::Title, None, 1.0);
+        d.sel = Some(id);
+        d.layer_mut().unwrap().end = 7.0;
+        assert_eq!(d.extent(), Some((1.0, 7.0)));
+        d.trim(Edge::Start, 2.0);
+        d.trim(Edge::End, 5.0);
+        assert_eq!(d.extent(), Some((2.0, 5.0)));
+        d.bring(Edge::End, 9.0);
+        assert_eq!(d.extent(), Some((6.0, 9.0)));
+        d.bring(Edge::Start, 9.5);
+        assert_eq!(d.extent(), Some((7.0, 10.0)));
+        d.layer_mut().unwrap().locked = true;
+        d.trim(Edge::Start, 8.0);
+        d.bring(Edge::Start, 0.0);
+        assert_eq!(d.extent(), Some((7.0, 10.0)));
+        // Un son, compté sur toute la vidéo.
+        let s = d.add_sound(noise(6.0), None, 0.0);
+        d.sel = Some(s);
+        d.trim(Edge::Start, 1.0);
+        d.trim(Edge::End, 4.0);
+        assert_eq!((d.sound().unwrap().offset, d.extent()), (1.0, Some((1.0, 4.0))));
+        d.bring(Edge::Start, 3.0);
+        assert_eq!((d.sound().unwrap().offset, d.extent()), (1.0, Some((3.0, 6.0))));
+        assert_eq!(d.cuts(), [0.0, 7.0, 10.0]);
+    }
+
+    #[test]
+    fn a_caption_answers_the_same_keys_as_a_layer() {
+        let (mut d, _) = spoken();
+        let s = d.project.subtitles()[0].clone();
+        d.pick(&s);
+        let (a, b) = d.extent().unwrap();
+        d.trim(Edge::End, b - 0.4);
+        assert!((d.extent().unwrap().1 - (b - 0.4)).abs() < 1e-6);
+        d.trim(Edge::Start, a + 0.3);
+        assert!((d.extent().unwrap().0 - (a + 0.3)).abs() < 1e-6);
+        d.project.captions.as_mut().unwrap().locked = true;
+        let before = d.extent();
+        d.bring(Edge::Start, 0.0);
+        assert_eq!(d.extent(), before);
+    }
+
+    #[test]
+    fn key_images_are_visited_and_softened() {
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let id = d.insert(Element::Title, None, 1.0);
+        d.sel = Some(id);
+        assert!(!d.has_keys() && !d.soften(1.0, 0.04));
+        let l = d.layer_mut().unwrap();
+        for t in [0.0, 1.0, 2.0] {
+            l.opacity.set(t, t as f32 / 2.0, true);
+            l.set_key_ease(Prop::Opacity, t, Ease::Linear);
+        }
+        assert_eq!(d.next_key(1.0, true, 0.04), Some(2.0));
+        assert_eq!(d.next_key(2.0, false, 0.04), Some(1.0));
+        assert_eq!(d.next_key(3.0, true, 0.04), None);
+        assert!(d.soften(2.0, 0.04));
+        let l = d.layer().unwrap();
+        assert_eq!([0.0, 1.0, 2.0].map(|t| l.key_ease(Prop::Opacity, t).unwrap()), [Ease::Smooth, Ease::Smooth, Ease::Linear]);
+    }
+
+    #[test]
+    fn a_layer_climbs_and_goes_down_the_pile() {
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let ids: Vec<u64> = (0..3).map(|_| d.insert(Element::Title, None, 0.0)).collect();
+        let order = |d: &Doc| -> Vec<usize> { d.scene().layers.iter().filter_map(|l| ids.iter().position(|i| *i == l.id)).collect() };
+        d.sel = Some(ids[0]);
+        d.stack(true, false);
+        assert_eq!(order(&d), [1, 0, 2]);
+        d.stack(true, true);
+        d.stack(true, false);
+        assert_eq!(order(&d), [1, 2, 0]);
+        d.stack(false, true);
+        assert_eq!(order(&d), [0, 1, 2]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::hear::Listening;
 use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
-use crate::ui::{captions, export, home, inspector, library, retouch, sounds, stage, timeline, voice};
+use crate::ui::{captions, export, help, home, inspector, library, retouch, sounds, stage, timeline, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -145,6 +145,9 @@ pub struct App {
     pub library: library::State,
     pub timeline: timeline::State,
     pub tap: sounds::Tap,
+    pub help: help::Page,
+    /// Réglage à montrer à droite, demandé au clavier.
+    pub show: Option<&'static [&'static str]>,
     pub captions: captions::State,
     /// Voix qu'on est en train d'écouter pour la sous-titrer.
     pub listening: Option<Listening>,
@@ -211,6 +214,8 @@ impl App {
             library: Default::default(),
             timeline: Default::default(),
             tap: Default::default(),
+            help: Default::default(),
+            show: None,
             captions: Default::default(),
             listening: None,
             mine: Default::default(),
@@ -1031,97 +1036,6 @@ impl App {
 
     // ------------------------------------------------------------ clavier
 
-    fn shortcuts(&mut self, ctx: &Context) {
-        let busy = ctx.egui_wants_keyboard_input() || self.dialog != Dialog::None;
-        let ctrl = Modifiers::COMMAND;
-        let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if hit(ctrl | Modifiers::SHIFT, Key::S) {
-            self.save(true);
-        }
-        if hit(ctrl, Key::S) {
-            self.save(false);
-        }
-        if hit(ctrl, Key::O) {
-            self.ask_open();
-        }
-        if hit(ctrl, Key::E) {
-            self.open_export();
-        }
-        if busy {
-            return;
-        }
-        if hit(ctrl | Modifiers::SHIFT, Key::Z) || hit(ctrl, Key::Y) {
-            self.doc.redo();
-            self.seek(self.time);
-        }
-        if hit(ctrl, Key::Z) {
-            self.doc.undo();
-            self.seek(self.time);
-        }
-        if hit(ctrl, Key::D) {
-            self.doc.duplicate();
-        }
-        // Le système transforme Ctrl+C / Ctrl+V en événements à part.
-        let (copy, cut, paste) = ctx.input(|i| {
-            let has = |f: fn(&Event) -> bool| i.events.iter().any(f);
-            (
-                has(|e| matches!(e, Event::Copy)),
-                has(|e| matches!(e, Event::Cut)),
-                has(|e| matches!(e, Event::Paste(_) | Event::PasteImage(_))),
-            )
-        });
-        if copy || cut {
-            self.copy(ctx);
-        }
-        if cut {
-            self.doc.delete(self.scene_time());
-        }
-        if paste {
-            let t = self.scene_time();
-            self.doc.paste(t);
-        }
-        let plain = Modifiers::NONE;
-        if hit(plain, Key::Space) {
-            self.toggle_play();
-        }
-        if hit(plain, Key::Delete) || hit(plain, Key::Backspace) {
-            self.doc.delete(self.scene_time());
-        }
-        // Un menu ouvert se ferme d'abord.
-        if !Popup::is_any_open(ctx) && hit(plain, Key::Escape) && self.stage.pick.take().or(self.stage.aim.take()).is_none() {
-            self.doc.sel = None;
-        }
-        if hit(plain, Key::S) {
-            self.split();
-        }
-        if hit(plain, Key::Home) {
-            self.seek(0.0);
-        }
-        if hit(plain, Key::End) {
-            self.seek(self.doc.project.duration());
-        }
-        for (k, x, y) in [
-            (Key::ArrowLeft, -1.0, 0.0),
-            (Key::ArrowRight, 1.0, 0.0),
-            (Key::ArrowUp, 0.0, -1.0),
-            (Key::ArrowDown, 0.0, 1.0),
-        ] {
-            let (one, ten) = (hit(plain, k), hit(Modifiers::SHIFT, k));
-            if !one && !ten {
-                continue;
-            }
-            let d = if ten { 10.0 } else { 1.0 };
-            let (t, rec) = (self.scene_time(), self.rec);
-            if let Some(l) = self.doc.layer_mut().filter(|l| !l.locked) {
-                let lt = t - l.start;
-                let p = l.pos.at(lt);
-                l.pos.set(lt, motion_core::vec2(p.x + x * d, p.y + y * d), rec);
-            } else if x != 0.0 {
-                self.seek(self.time + x as f64 * d as f64 * self.frame_len());
-            }
-        }
-    }
-
     pub fn open_export(&mut self) {
         if self.open {
             self.play = None;
@@ -1385,60 +1299,7 @@ impl App {
             Dialog::Lost => self.lost(ctx),
             Dialog::Retouch => retouch::show(self, ctx),
             Dialog::Voice => voice::show(self, ctx),
-            Dialog::Shortcuts => {
-                let r = Modal::new(Id::unique("aide")).frame(modal()).show(ctx, |ui| {
-                    ui.set_width(560.0);
-                    ui.label(strong("Comment ça marche", 18.0));
-                    // Un petit écran de portable ne montre pas tout : le reste défile, et le bouton reste visible.
-                    ScrollArea::vertical().max_height(ctx.content_rect().height() - 150.0).show(ui, |ui| {
-                        for s in [
-                            "Glisse un élément sur l'image pour l'ajouter.",
-                            "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
-                            "Glisse les calques et les scènes pour changer leur ordre.",
-                            "Double-clique sur un texte pour l'écrire.",
-                            "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
-                            "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action ; S la coupe en morceaux.",
-                            "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
-                            "Glisse « Étiquette » sur un objet : le point le suit, relié à ton titre. « Suivre un objet » fait de même pour un texte, une photo ou un logo.",
-                            "Modèle « Rétrospective » : dépose toutes tes photos d'un coup, ou leur dossier. La caméra les traverse.",
-                            "Modèle « Affiches animées » : « Caler les mots sur ma voix » fait apparaître chaque mot quand tu le dis.",
-                            "Onglet « Sons » : clique pour écouter un bruitage, glisse-le sur un titre et il tombe quand le titre arrive. Il le suit partout.",
-                            "Tes propres sons : importe-les dans « Mes sons », ils y restent pour tous tes projets.",
-                            "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
-                            "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
-                            "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
-                        ] {
-                            ui.horizontal_top(|ui| {
-                                ui.label(RichText::new("•").color(LIME));
-                                ui.add(Label::new(s).wrap());
-                            });
-                        }
-                        ui.separator();
-                        Grid::new("raccourcis").num_columns(2).spacing([24.0, 5.0]).show(ui, |ui| {
-                            for (k, d) in [
-                                ("Espace", "Lire ou mettre en pause"),
-                                ("Ctrl+Z  /  Ctrl+Y", "Annuler, rétablir"),
-                                ("Ctrl+C, Ctrl+V, Ctrl+D", "Copier, coller, dupliquer"),
-                                ("Suppr", "Supprimer le calque ou le son"),
-                                ("S", "Couper le calque ou le son à la tête de lecture"),
-                                ("Flèches", "Déplacer d'un pixel (Maj : 10), ou image par image"),
-                                ("Maj pendant un geste", "Sans aimantation ; rotation par 15°"),
-                                ("Ctrl+molette", "Zoomer sur l'image ou la timeline"),
-                                ("Ctrl+S, Ctrl+E", "Enregistrer, exporter"),
-                            ] {
-                                ui.label(strong(k, 12.5));
-                                ui.label(weak(d));
-                                ui.end_row();
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-                    ui.button("Fermer").clicked()
-                });
-                if r.inner || r.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    self.dialog = Dialog::None;
-                }
-            }
+            Dialog::Shortcuts => help::show(self, ctx),
         }
     }
 
