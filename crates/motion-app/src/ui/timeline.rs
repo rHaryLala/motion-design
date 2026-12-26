@@ -1,6 +1,6 @@
 //! En bas : la bande des scènes, les calques de la scène affichée sur leur règle de temps, et les sons.
 
-use super::{captions, dropped, film, hovering, sounds, stage};
+use super::{camera, captions, dropped, film, hovering, sounds, stage};
 use crate::app::{App, Then};
 use crate::doc::{Drag, Element};
 use crate::engine::preview_fps;
@@ -54,8 +54,8 @@ impl Default for State {
     }
 }
 
-const NAMES: f32 = 216.0;
-const ROW: f32 = 27.0;
+pub(super) const NAMES: f32 = 216.0;
+pub(super) const ROW: f32 = 27.0;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -539,6 +539,10 @@ fn end_label(bar: Rect) -> Pos2 {
 
 fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
     let ids: Vec<u64> = app.doc.scene().layers.iter().rev().map(|l| l.id).collect();
+    // Une traversée a déjà sa caméra ; une scène vide n'a rien à filmer.
+    if !app.doc.travels() && (!ids.is_empty() || app.doc.filmed()) {
+        camera::row(app, ui, track, ax);
+    }
     let top = ui.cursor().top();
     let full = ui.clip_rect();
     if ids.is_empty() {
@@ -624,7 +628,7 @@ fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
                 app.ask_object(id);
             }
         }
-        Some((d @ Drag::Template(_), _)) => app.use_item(d),
+        Some((d @ (Drag::Template(_) | Drag::Camera(_)), _)) => app.use_item(d),
         Some((d, _)) => match under {
             Some(id) => app.drop_on(id, d),
             None => app.fail("Dépose l'effet sur la ligne d'un calque"),

@@ -12,7 +12,7 @@ pub enum Page {
     After,
 }
 
-const HINTS: [&str; 15] = [
+const HINTS: [&str; 16] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Glisse les calques et les scènes pour changer leur ordre.",
@@ -22,6 +22,7 @@ const HINTS: [&str; 15] = [
     "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action.",
     "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
     "Glisse « Étiquette » sur un objet : le point le suit, relié à ton titre. « Suivre un objet » fait de même pour un texte, une photo ou un logo.",
+    "« Ajouter une caméra », en haut des calques : elle avance, tourne ou glisse, et tes calques prennent de la profondeur. « Libre » : déplace-la toi-même sur l'image.",
     "Modèle « Rétrospective » : dépose toutes tes photos d'un coup, ou leur dossier. La caméra les traverse.",
     "Modèle « Affiches animées » : « Caler les mots sur ma voix » fait apparaître chaque mot quand tu le dis.",
     "Onglet « Sons » : clique pour écouter un bruitage, glisse-le sur un titre et il tombe quand le titre arrive. Il le suit partout.",
@@ -89,7 +90,10 @@ const AFTER: &[Row] = &[
     ("Animateurs de texte", "Une entrée réglée sur « Par : Lettres » ou « Mots »."),
     ("Suivi de mouvement, objet parent", "« Suivre un objet », ou l'élément « Étiquette »."),
     ("Pinceau Roto", "« Supprimer le fond », puis « Retoucher au pinceau »."),
-    ("Calque 3D", "« Bascule 3D » et « Pivot 3D ». Pour une caméra : le modèle « Rétrospective »."),
+    ("Calque 3D", "« Bascule 3D » et « Pivot 3D ». Devant une caméra, chaque calque a sa « Profondeur »."),
+    ("Caméra, outils caméra (C)", "« Ajouter une caméra », en haut des calques. C passe de Glisser à Tourner et Avancer."),
+    ("Profondeur de champ, changement de point", "« Mise au point », dans les réglages de la caméra."),
+    ("Objet nul lié à la caméra", "Un des sept mouvements tout prêts, ou « Libre » avec des images clés."),
     ("Flou de mouvement", "L'effet « Flou de vitesse »."),
     ("Modes de fusion", "« Fusion », dans « Position »."),
     ("Aperçu", "Espace. Le trait vert de la règle montre ce qui est prêt."),

@@ -86,12 +86,50 @@ impl Pose {
         Pose { x: s * w, y: -v, z: 1.0 - c * w, pan: -side, tilt: -up, ..Pose::default() }
     }
 
-    fn sane(self) -> Pose {
+    /// De la caméra vers le monde.
+    fn turn(&self) -> M3 {
+        M3::rotate(0.0, self.pan, 0.0).after(&M3::rotate(self.tilt, 0.0, 0.0)).after(&M3::rotate(0.0, 0.0, self.roll))
+    }
+
+    /// Glisse sans tourner : `right` et `down`, en regards, tels qu'on les voit à l'image.
+    pub fn slid(self, right: f32, down: f32) -> Pose {
+        let d = self.turn().apply([right, down, 0.0]);
+        Pose { x: self.x + d[0], y: self.y + d[1], z: self.z + d[2], ..self }.sane()
+    }
+
+    /// Avance le long de son regard, en regards.
+    pub fn pushed(self, by: f32) -> Pose {
+        let d = self.dir();
+        Pose { x: self.x + d[0] * by, y: self.y + d[1] * by, z: self.z + d[2] * by, ..self }.sane()
+    }
+
+    /// Tourne autour de ce qu'elle regarde, en degrés : `side` vers la droite, `up` vers le haut.
+    pub fn turned(self, side: f32, up: f32) -> Pose {
+        let d = self.dir();
+        let (at, far) = self.target().filter(|t| t.1 < 6.0).unwrap_or(([self.x + d[0], self.y + d[1], self.z + d[2]], 1.0));
+        // Au-delà, l'image se verrait par la tranche.
+        let p = Pose { pan: (self.pan - side).clamp(-75.0, 75.0), tilt: (self.tilt - up).clamp(-75.0, 75.0), ..self };
+        let d = p.dir();
+        Pose { x: at[0] - d[0] * far, y: at[1] - d[1] * far, z: at[2] - d[2] * far, ..p }.sane()
+    }
+
+    /// Distance de ce qu'elle regarde, en regards.
+    pub fn reach(&self) -> f32 {
+        self.target().map_or(1.0, |t| t.1.clamp(0.1, 5.0))
+    }
+
+    /// Une pose sans valeur folle ni démesurée.
+    pub fn sane(self) -> Pose {
         let f = |v: f32, m: f32| if v.is_finite() { v.clamp(-m, m) } else { 0.0 };
         let zoom = if self.zoom.is_finite() { self.zoom.clamp(0.3, 5.0) } else { 1.0 };
         let (pan, tilt, roll) = (f(self.pan, 80.0), f(self.tilt, 80.0), f(self.roll, 180.0));
         Pose { x: f(self.x, 5.0), y: f(self.y, 5.0), z: f(self.z, 5.0), pan, tilt, roll, zoom }
     }
+}
+
+/// Distance de l'œil à l'image, en pixels du projet : l'unité des poses et des profondeurs.
+pub fn focal(w: f32, h: f32) -> f32 {
+    w.max(h) * crate::scene::FOCAL
 }
 
 /// Mouvements tout prêts.
@@ -602,6 +640,25 @@ mod tests {
     use crate::render::{Options, render};
     use std::sync::Arc;
     use tiny_skia::Pixmap;
+
+    #[test]
+    fn a_hand_moves_the_camera_as_it_sees() {
+        let near = |a: Pose, b: Pose| {
+            let v = |p: Pose| [p.x, p.y, p.z, p.pan / 60.0, p.tilt / 60.0, p.roll / 60.0, p.zoom];
+            assert!(v(a).into_iter().zip(v(b)).all(|(x, y)| (x - y).abs() < 1e-3), "{a:?} {b:?}");
+        };
+        let still = Pose::default();
+        near(still.slid(0.2, -0.1), Pose { x: 0.2, y: -0.1, ..still });
+        near(still.pushed(0.3), Pose { z: 0.3, ..still });
+        near(still.turned(20.0, 0.0), Pose::around(20.0, 0.0));
+        near(still.turned(20.0, 0.0).turned(-20.0, 15.0), Pose::around(0.0, 15.0));
+        // Tournée d'un quart vers la gauche, « à droite » s'enfonce dans l'image.
+        let side = Pose { pan: -60.0, ..still }.slid(1.0, 0.0);
+        assert!(side.x > 0.4 && side.z > 0.8, "{side:?}");
+        // Elle ne passe pas derrière l'image, et ne perd pas ce qu'elle regarde.
+        let far = Pose::around(70.0, 0.0).turned(40.0, 0.0);
+        assert!(far.pan >= -75.0 && far.z < 1.0, "{far:?}");
+    }
 
     fn shape(id: u64, w: f32, h: f32, c: u32) -> Layer {
         let mut l = Layer::new(id, "", Kind::Shape(ShapeProps::new(ShapeKind::Rect, w, h)), 0.0, 4.0);

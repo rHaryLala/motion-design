@@ -9,8 +9,7 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::presets::{LoopPreset, Preset};
 use motion_core::{
-    BannerStyle,
-    Aspect, Color, DecorStyle, Fill, Hook, Kind, Pace, PhotoLook, Project, Ramp, Scene, ShapeKind, templates,
+    Aspect, BannerStyle, Camera, Color, DecorStyle, Fill, Hook, Kind, Move, Pace, PhotoLook, Pose, Project, Ramp, Scene, ShapeKind, templates,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -43,6 +42,7 @@ enum Moment {
     Enter,
     Loop,
     Exit,
+    Camera,
 }
 
 const TILE: (f32, f32) = (150.0, 104.0);
@@ -178,12 +178,18 @@ fn imports(app: &mut App, ui: &mut Ui) {
 }
 
 fn motion(app: &mut App, ui: &mut Ui) {
-    hint(ui, "Glisse une animation sur un calque, dans l'image ou dans la timeline.");
-    segmented(ui, &mut app.library.moment, &[(Moment::Enter, "Entrée"), (Moment::Loop, "Boucle"), (Moment::Exit, "Sortie")]);
+    let film = app.library.moment == Moment::Camera;
+    hint(ui, match film {
+        true => "Clique sur un mouvement, ou glisse-le sur l'image : la caméra filme toute la scène, et les calques prennent de la profondeur.",
+        false => "Glisse une animation sur un calque, dans l'image ou dans la timeline.",
+    });
+    let all = [(Moment::Enter, "Entrée"), (Moment::Loop, "Boucle"), (Moment::Exit, "Sortie"), (Moment::Camera, "Caméra")];
+    segmented(ui, &mut app.library.moment, &all);
     let list: Vec<Drag> = match app.library.moment {
         Moment::Enter => Preset::ALL.iter().map(|p| Drag::Enter(*p)).collect(),
         Moment::Exit => Preset::ALL.iter().map(|p| Drag::Exit(*p)).collect(),
         Moment::Loop => LoopPreset::ALL.iter().map(|p| Drag::Loop(*p)).collect(),
+        Moment::Camera => Move::ALL.iter().map(|m| Drag::Camera(Some(m.0))).chain([Drag::Camera(None)]).collect(),
     };
     group(app, ui, "", &list);
 }
@@ -408,7 +414,11 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
     round_corners(ui.painter(), img, 6.0, PANEL);
     let short = label.split_once(" : ").map_or(label.as_str(), |x| x.1);
     caption(ui, r, img, short, resp.hovered());
-    act(app, ui, &resp, item, "");
+    let tip = match item {
+        Drag::Camera(m) => m.map_or(super::camera::FREE, |m| Move::ALL.iter().find(|x| x.0 == m).unwrap().2),
+        _ => "",
+    };
+    act(app, ui, &resp, item, tip);
 }
 
 const DEMO: f64 = 1.7;
@@ -420,6 +430,7 @@ fn still(item: Drag) -> f64 {
         Drag::Enter(_) => 0.3,
         Drag::Exit(_) => 1.35,
         Drag::Loop(_) => 0.35,
+        Drag::Camera(_) => 0.25,
         Drag::Effect(Effect::Shine) => 0.45,
         Drag::Effect(Effect::Fast) => 0.27,
         _ => 0.9,
@@ -500,6 +511,43 @@ fn cut_out(p: Project) -> Project {
     d.project
 }
 
+/// Quelques cartes en profondeur, filmées par la caméra.
+fn filmed(p: Project, m: Option<Move>) -> Project {
+    let mut d = Doc::new(p, None);
+    let (w, h) = (TILE.0 * 3.0, TILE.1 * 3.0);
+    let at = |x: f32, y: f32| Some(motion_core::vec2(w * x, h * y));
+    // Du plus loin au plus proche : le soleil, trois cartes, le titre, un premier plan.
+    let cards = [(0.72, 0.3, 0.26, 0.38, 0xD8F20A, 1.8), (0.2, 0.42, 0.24, 0.6, 0x46506E, 0.9), (0.82, 0.62, 0.26, 0.5, 0x5A6BB0, 0.45)];
+    let near = [(0.08, 0.98, 0.2, 0.34, 0xF0644B, -0.4)];
+    let card = |d: &mut Doc, (x, y, cw, ch, c, away): (f32, f32, f32, f32, u32, f32)| {
+        let kind = if away > 1.0 { ShapeKind::Ellipse } else { ShapeKind::Rect };
+        d.insert(Element::Shape(kind), None, 0.0);
+        let l = d.layer_mut().unwrap();
+        if let Kind::Shape(s) = &mut l.kind {
+            s.size = motion_core::vec2(if away > 1.0 { ch * h } else { cw * w }, ch * h).into();
+            s.radius = 14.0;
+        }
+        (l.fill, l.away) = (Fill::solid(Color::hex(c)), away);
+        l.pos = at(x, y).unwrap().into();
+    };
+    cards.into_iter().for_each(|c| card(&mut d, c));
+    d.insert(Element::Title, at(0.5, 0.55), 0.0);
+    let l = d.layer_mut().unwrap();
+    if let Kind::Text(t) = &mut l.kind {
+        (t.text, t.size) = ("Abc".into(), 120.0);
+    }
+    l.fill = Fill::solid(Color::hex(0xF4F4F6));
+    near.into_iter().for_each(|c| card(&mut d, c));
+    let mut c = m.map_or_else(Camera::default, Camera::from);
+    c.make.iter_mut().for_each(|m| m.force = 0.75);
+    if m.is_none() {
+        let key = |t: f64, v: Pose| motion_core::Key { t, v, ease: motion_core::Ease::Smooth };
+        c.path.keys = vec![key(0.0, Pose { z: -0.25, ..Pose::around(-28.0, 6.0) }), key(0.8, Pose { z: 0.3, x: 0.12, ..Pose::default() }), key(1.6, Pose::default())];
+    }
+    d.scene_mut().camera = Some(c);
+    d.project
+}
+
 /// Petit projet qui montre un élément, une animation ou un effet.
 fn demo(item: Drag) -> Project {
     let (w, h) = (TILE.0 as u32 * 3, TILE.1 as u32 * 3);
@@ -514,6 +562,9 @@ fn demo(item: Drag) -> Project {
     }
     if item == Drag::Effect(Effect::Cut) {
         return cut_out(p);
+    }
+    if let Drag::Camera(m) = item {
+        return filmed(p, m);
     }
     let mut d = Doc::new(p, None);
     let photo = matches!(item, Drag::Effect(Effect::Print | Effect::Mono | Effect::Cutout));

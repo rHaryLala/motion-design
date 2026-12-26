@@ -2,16 +2,18 @@
 
 use super::{captions, dropped, hovering};
 use crate::app::{App, Then, file_pos, is_project, is_sound, is_video};
+use crate::camera::Tool;
 use crate::doc::{Drag, Element, covers};
 use crate::theme::*;
 use crate::tie;
 use eframe::egui::*;
+use motion_core::camera::focal;
 use motion_core::captions::{Look, SIZES};
 use motion_core::follow::{self, resolve};
 use motion_core::geom::{Box2, Proj};
 use motion_core::scene::{content_area, layer_proj};
 use motion_core::video::For;
-use motion_core::{CutMode, FillMode, Hook, Kind, Layer, Project, Scene, Source, vec2 as v2};
+use motion_core::{CutMode, FillMode, Hook, Kind, Layer, Pose, Project, Scene, Source, vec2 as v2};
 use std::sync::Arc;
 
 type P = (f32, f32);
@@ -29,11 +31,13 @@ pub struct State {
     pub pick: Option<u64>,
     /// Calque dont on choisit l'objet à suivre en cliquant dessus.
     pub aim: Option<u64>,
+    /// Ce que fait la souris quand on tient la caméra.
+    pub tool: Tool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None }
+        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None, tool: Tool::default() }
     }
 }
 
@@ -60,12 +64,17 @@ struct Cam {
     k: f32,
     /// Grossissement dû à l'avancée lente de la caméra de la scène.
     drift: f32,
+    /// Du plan d'un calque à l'image, et retour, quand la caméra se déplace.
+    plane: Option<(Proj, Proj)>,
+    /// Grossissement qui en résulte au milieu du calque.
+    mag: f32,
     w: f32,
     h: f32,
 }
 
 impl Cam {
     fn to_screen(self, (x, y): P) -> Pos2 {
+        let (x, y) = self.plane.map_or((x, y), |p| p.0.map(x, y));
         let f = |v: f32, s: f32| ((v - s / 2.0) * self.drift + s / 2.0) * self.k;
         self.canvas.min + vec2(f(x, self.w), f(y, self.h))
     }
@@ -74,18 +83,45 @@ impl Cam {
     fn from_screen(self, p: Pos2) -> P {
         let d = (p - self.canvas.min) / self.k;
         let f = |v: f32, s: f32| (v - s / 2.0) / self.drift + s / 2.0;
-        (f(d.x, self.w), f(d.y, self.h))
+        let (x, y) = (f(d.x, self.w), f(d.y, self.h));
+        let Some((_, back)) = self.plane else { return (x, y) };
+        let q = Proj::unmap(&back, x, y);
+        // Presque à l'horizon du plan, un pixel vaut des kilomètres.
+        let far = 20.0 * (self.w + self.h);
+        (q.0.clamp(-far, far), q.1.clamp(-far, far))
+    }
+
+    /// Vrai si ce plan est celui de l'image, telle qu'on l'a composée.
+    fn is_flat(self) -> bool {
+        let same = |(x, y): P, (u, v): P| (x - u).abs() < 2.0 && (y - v).abs() < 2.0;
+        let all = [(0.0, 0.0), (self.w, 0.0), (self.w, self.h), (0.0, self.h)];
+        self.plane.is_none_or(|p| all.into_iter().all(|q| same(p.0.map(q.0, q.1), q)))
+    }
+
+    /// Contour d'un calque à l'écran, sans ce qui passe derrière la caméra.
+    fn outline(self, pts: [P; 4]) -> Vec<Pos2> {
+        let flat = Cam { plane: None, ..self };
+        self.plane.map_or(pts.to_vec(), |p| p.0.poly(&pts)).into_iter().map(|q| flat.to_screen(q)).collect()
+    }
+
+    /// Vrai si tous ces points sont devant la caméra.
+    fn faces(self, pts: [P; 4]) -> bool {
+        self.plane.is_none_or(|p| pts.iter().all(|q| p.0.faces(q.0, q.1)))
     }
 
     /// La même, pour un calque que la caméra de la scène approche. Rien s'il est derrière elle.
     fn on(self, app: &App, l: &Layer, lt: f64) -> Option<Cam> {
         let z = app.doc.project.lens(app.doc.scene(), l, lt)?;
-        Some(Cam { drift: self.drift * z.zoom, ..self })
+        if z.eye.is_none() {
+            return Some(Cam { drift: self.drift * z.zoom, ..self });
+        }
+        let p = z.plane((self.w / 2.0, self.h / 2.0));
+        Some(Cam { plane: Some((p, p.inverse()?)), mag: z.zoom, ..self })
     }
 
     /// Longueur, dans le projet, de `n` points de l'écran.
     fn px(self, n: f32) -> f32 {
-        n / (self.k * self.drift)
+        n / (self.k * self.drift * self.mag)
     }
 }
 
@@ -116,6 +152,8 @@ enum Grab {
     Words { look: Look, area: Box2, from: P },
     Size { look: Look, center: P, corner: P },
     Pan(Vec2),
+    /// La caméra, et où elle était.
+    Camera(Pose),
 }
 
 /// Contour d'un calque dans le repère du projet, dans le sens des aiguilles d'une montre.
@@ -263,7 +301,11 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
             app.stage.pan += (m - c) * (1.0 - app.stage.zoom / old);
         } else {
             let s = ui.input(|i| i.smooth_scroll_delta());
-            if app.stage.zoom > 1.0 {
+            if app.doc.camera().is_some() && app.play.is_none() {
+                if s.y != 0.0 {
+                    push(app, s.y / 900.0);
+                }
+            } else if app.stage.zoom > 1.0 {
                 app.stage.pan += s;
             }
         }
@@ -297,7 +339,7 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
     let lt = app.scene_time();
     let s = app.doc.scene();
     let drift = 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32;
-    let cam = Cam { canvas, k, drift, w, h };
+    let cam = Cam { canvas, k, drift, plane: None, mag: 1.0, w, h };
     app.stage.view = Some(cam);
 
     waiting(app, cam, &p);
@@ -312,7 +354,90 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
         }
         return;
     }
+    if app.doc.camera().is_some() {
+        return drive(app, ui, &resp, cam, &p);
+    }
     gestures(app, ui, &resp, cam, &p);
+}
+
+/// La caméra est choisie : la souris la conduit. Un clic sur un calque le choisit.
+fn drive(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) {
+    let lt = app.scene_time();
+    p.rect_stroke(cam.canvas, 0, Stroke::new(1.5, CAMERA_LIGHT), StrokeKind::Outside);
+    if resp.drag_started() {
+        app.stage.grab = match () {
+            _ if resp.drag_started_by(PointerButton::Middle) => Some(Grab::Pan(app.stage.pan)),
+            _ if resp.drag_started_by(PointerButton::Primary) => Some(Grab::Camera(app.doc.pose(lt))),
+            _ => None,
+        };
+    }
+    let mut said = None;
+    let d = resp.total_drag_delta().unwrap_or_default();
+    match app.stage.grab {
+        Some(Grab::Pan(from)) if resp.dragged() => app.stage.pan = from + d,
+        Some(Grab::Camera(from)) if resp.dragged() && d != Vec2::ZERO => {
+            let straight = ui.input(|i| i.modifiers.shift);
+            let d = match straight {
+                true if d.x.abs() > d.y.abs() => vec2(d.x, 0.0),
+                true => vec2(0.0, d.y),
+                false => d,
+            };
+            let to = steer(from, app.stage.tool, d, cam);
+            said = Some(match app.stage.tool {
+                Tool::Slide => "Glisse".into(),
+                Tool::Turn => format!("{:.0}° / {:.0}°", to.pan, to.tilt),
+                Tool::Push => format!("{:+.0} %", to.z * 100.0),
+            });
+            app.steer(to);
+        }
+        _ => {}
+    }
+    if resp.drag_stopped() {
+        app.stage.grab = None;
+    }
+
+    let mouse = ui.ctx().pointer_latest_pos().filter(|m| resp.rect.contains(*m));
+    if let (Some(s), Some(m)) = (said, mouse) {
+        tag_in(p, m + vec2(0.0, -30.0), cam, &s);
+    }
+    let under = mouse.and_then(|m| hit(&app.doc.project, app.doc.scene(), lt, cam.from_screen(m), cam.px(3.0)));
+    if app.stage.grab.is_none() && mouse.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        // Le décor n'est pas ce qu'on vise : seul un calque posé devant s'éclaire.
+        if let Some((l, own)) = under.and_then(|id| app.doc.scene().layer(id)).and_then(|l| Some((l, cam.on(app, l, lt)?)))
+            && !covers(&app.doc.project, l, lt - l.start)
+        {
+            let c = own.outline(quad(&app.doc.project, l, lt - l.start).pts);
+            p.add(Shape::closed_line(c, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7))));
+        }
+    } else if app.stage.grab.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    if resp.clicked()
+        && let Some(id) = under
+    {
+        app.doc.sel = Some(id);
+    }
+    resp.context_menu(|ui| super::camera::menu(app, ui));
+}
+
+/// Nouvelle place de la caméra quand la souris a glissé de `d` points d'écran depuis `from`.
+fn steer(from: Pose, tool: Tool, d: Vec2, cam: Cam) -> Pose {
+    match tool {
+        // L'image suit la souris : la caméra part de l'autre côté.
+        Tool::Slide => {
+            let k = from.reach() / (cam.k * focal(cam.w, cam.h) * from.zoom);
+            from.slid(-d.x * k, -d.y * k)
+        }
+        Tool::Turn => from.turned(-d.x / cam.canvas.width() * 90.0, d.y / cam.canvas.width() * 90.0),
+        Tool::Push => from.pushed(-d.y / cam.canvas.height() * 1.4),
+    }
+}
+
+/// Avance un peu : un cran de molette.
+fn push(app: &mut App, by: f32) {
+    let p = app.doc.pose(app.scene_time()).pushed(by);
+    app.steer(p);
 }
 
 /// Dit sur l'image quels fonds sont en train de partir.
@@ -408,8 +533,9 @@ fn picking(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bo
         app.stage.pick = None;
         return false;
     };
+    let Some(cam) = cam.on(app, l, lt) else { return true };
     let q = quad(&app.doc.project, l, lt - l.start);
-    p.add(Shape::closed_line(q.pts.map(|x| cam.to_screen(x)).to_vec(), Stroke::new(1.5, LIME)));
+    p.add(Shape::closed_line(cam.outline(q.pts), Stroke::new(1.5, LIME)));
     let Some(m) = ui.ctx().pointer_latest_pos().filter(|m| resp.rect.contains(*m)) else { return true };
     let at = cam.from_screen(m);
     let color = q.proj.inverse().filter(|_| q.contains(at, 0.0)).and_then(|inv| {
@@ -459,6 +585,8 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
             Some(l) => aim(app, cam, p, l, &l.name),
             None => frame_hint(p, cam.canvas, "Vise un calque"),
         }
+    } else if matches!(item, Drag::Camera(_)) {
+        frame_hint(p, cam.canvas, &item.label());
     } else {
         p.rect_stroke(cam.canvas, 0, Stroke::new(2.5, LIME), StrokeKind::Outside);
     }
@@ -472,7 +600,7 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
                 let pos = cam.canvas.contains(at).then_some(v2(at_p.0.round(), at_p.1.round()));
                 app.insert(e, pos);
             }
-            Drag::Template(_) => app.use_item(item),
+            Drag::Template(_) | Drag::Camera(_) => app.use_item(item),
             _ => match target {
                 Some(id) => app.drop_on(id, item),
                 None => app.fail("Dépose l'effet sur un calque : un texte, une forme, une photo…"),
@@ -486,9 +614,9 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
 fn aim(app: &App, cam: Cam, p: &Painter, l: &Layer, s: &str) {
     let lt = app.scene_time();
     let Some(cam) = cam.on(app, l, lt) else { return };
-    let pts = quad(&app.doc.project, l, lt - l.start).pts.map(|x| cam.to_screen(x));
-    p.add(Shape::convex_polygon(pts.to_vec(), LIME.gamma_multiply(0.18), Stroke::new(2.5, LIME)));
-    let top = pts.into_iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let pts = cam.outline(quad(&app.doc.project, l, lt - l.start).pts);
+    let Some(top) = pts.iter().copied().min_by(|a, b| a.y.total_cmp(&b.y)) else { return };
+    p.add(Shape::convex_polygon(pts, LIME.gamma_multiply(0.18), Stroke::new(2.5, LIME)));
     tag(p, top - vec2(0.0, 16.0), s);
 }
 
@@ -594,9 +722,9 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
         let shown = seen(&app.doc.project, l, t);
         let tag = matches!(l.kind, Kind::Label(_));
         if shown {
-            p.add(Shape::closed_line(c.to_vec(), Stroke::new(1.5, LIME)));
+            p.add(Shape::closed_line(cam.outline(q.pts), Stroke::new(1.5, LIME)));
         }
-        if !l.locked {
+        if !l.locked && cam.faces(q.pts) {
             let near = |a: Pos2, r: f32| mouse.is_some_and(|m| m.distance(a) < r);
             // Un calque accroché compte sa position depuis l'objet : à l'écran, on part de l'endroit où il est.
             let (pos, scale) = (resolve(&app.doc.project, l, t).pos.at(t), l.scale.at(t));
@@ -722,8 +850,8 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
         && app.doc.sel != under
         && let Some(own) = whole.on(app, l, lt)
     {
-        let c = quad(&app.doc.project, l, lt - l.start).pts.map(|x| own.to_screen(x));
-        p.add(Shape::closed_line(c.to_vec(), Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7))));
+        let c = own.outline(quad(&app.doc.project, l, lt - l.start).pts);
+        p.add(Shape::closed_line(c, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7))));
         cursor = CursorIcon::PointingHand;
     }
     if mouse.is_some() && cursor != CursorIcon::Default && app.stage.grab.is_none() {
@@ -811,11 +939,12 @@ fn place_words(app: &mut App, cam: Cam, at: P, free: bool, p: &Painter) -> bool 
 }
 
 /// Lignes d'aimantation : bords et centre de l'image, centres des autres calques.
-fn snap(app: &App, lt: f64, area: Box2, d: P, tol: f32) -> (P, Vec<(bool, f32)>) {
+fn snap(app: &App, lt: f64, area: Box2, d: P, cam: Cam) -> (P, Vec<(bool, f32)>) {
+    let tol = cam.px(7.0);
     let (w, h) = (app.doc.project.width as f32, app.doc.project.height as f32);
     let (mut xs, mut ys) = (vec![0.0, w / 2.0, w], vec![0.0, h / 2.0, h]);
     // En profondeur, un bord ou un voisin n'est pas à la même distance : seul le milieu a un sens.
-    if app.doc.travels() && app.doc.layer().is_some_and(|l| app.doc.scene().depth_of(l).is_some()) {
+    if !cam.is_flat() || app.doc.travels() && app.doc.layer().is_some_and(|l| app.doc.scene().depth_of(l).is_some()) {
         (xs, ys) = (vec![w / 2.0], vec![h / 2.0]);
     }
     let deep = xs.len() == 1;
@@ -880,7 +1009,7 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
         Grab::Move { pos, from, area } => {
             let mut d = sub(at, *from);
             if !free {
-                (d, lines) = snap(app, lt, *area, d, cam.px(7.0));
+                (d, lines) = snap(app, lt, *area, d, cam);
             }
             Set::Pos(v2(round(pos.x + d.0), round(pos.y + d.1)))
         }
@@ -913,14 +1042,14 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
         Grab::Texts { center, from, area } => {
             let mut d = sub(at, *from);
             if !free {
-                (d, lines) = snap(app, lt, *area, d, cam.px(7.0));
+                (d, lines) = snap(app, lt, *area, d, cam);
             }
             Set::Texts((center.0 + d.0, center.1 + d.1))
         }
         Grab::Letters { size, corner, fixed } => {
             Set::Letters(round(size * along(sub(at, *fixed), sub(*corner, *fixed)).max(0.05)).max(8.0))
         }
-        Grab::Pan(_) | Grab::Words { .. } | Grab::Size { .. } => return,
+        Grab::Pan(_) | Grab::Camera(_) | Grab::Words { .. } | Grab::Size { .. } => return,
     };
     for (vertical, v) in lines {
         let (a, b) = if vertical { ((v, 0.0), (v, cam.h)) } else { ((0.0, v), (cam.w, v)) };
@@ -1012,6 +1141,37 @@ fn clock(t: f64) -> String {
     format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
 }
 
+/// Ce que fait la souris quand on tient la caméra : à la place du bouton qui enregistre un mouvement.
+fn tools(app: &mut App, ui: &mut Ui) {
+    let wide = ui.available_width() > 285.0;
+    ui.spacing_mut().item_spacing.x = 3.0;
+    for (tool, name) in Tool::ALL.into_iter().rev() {
+        let w = if wide { 88.0 } else { 34.0 };
+        let (r, b) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+        let on = app.stage.tool == tool;
+        ui.painter().rect_filled(r, 6, if on { CAMERA_LIGHT } else if b.hovered() { HOVER } else { CARD });
+        let c = if on { Color32::from_rgb(0x06, 0x1C, 0x24) } else { TEXT };
+        let pic = match tool {
+            Tool::Slide => Icon::Move,
+            Tool::Turn => Icon::Orbit,
+            Tool::Push => Icon::Forward,
+        };
+        icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(17.0, 0.0), Vec2::splat(17.0)), pic, c);
+        if wide {
+            ui.painter().text(r.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, name, FontId::new(12.5, bold()), c);
+        }
+        b.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, name));
+        let tip = match tool {
+            Tool::Slide => "Glisse la souris sur l'image : la caméra se déplace de côté",
+            Tool::Turn => "Glisse la souris sur l'image : la caméra tourne autour",
+            Tool::Push => "Glisse la souris vers le haut : la caméra avance. La molette aussi.",
+        };
+        if b.on_hover_text(format!("{tip}\nLa touche C change d'outil.")).clicked() {
+            app.stage.tool = tool;
+        }
+    }
+}
+
 fn transport(app: &mut App, ui: &mut Ui) {
     ui.horizontal_centered(|ui| {
         let d = app.doc.project.duration();
@@ -1041,6 +1201,9 @@ fn transport(app: &mut App, ui: &mut Ui) {
             if ui.button(format!("{z:.0} %")).on_hover_text("Ajuster à la fenêtre").clicked() {
                 (app.stage.zoom, app.stage.pan) = (1.0, Vec2::ZERO);
             }
+            if app.doc.camera().is_some() {
+                return tools(app, ui);
+            }
             // Petite fenêtre : le libellé se raccourcit pour laisser lire le temps.
             let wide = ui.available_width() > 215.0;
             let (text, col) = match (app.rec, wide) {
@@ -1067,9 +1230,42 @@ mod tests {
     #[test]
     fn screen_and_project_positions_are_inverse_of_each_other() {
         let canvas = Rect::from_min_size(pos2(120.0, 40.0), vec2(270.0, 480.0));
-        let c = Cam { canvas, k: 0.25, drift: 1.04, w: 1080.0, h: 1920.0 };
-        let p = c.from_screen(c.to_screen((321.0, 1234.0)));
-        assert!((p.0 - 321.0).abs() < 0.01 && (p.1 - 1234.0).abs() < 0.01);
+        let flat = Cam { canvas, k: 0.25, drift: 1.04, plane: None, mag: 1.0, w: 1080.0, h: 1920.0 };
+        let mut d = Doc::new(Project::blank(Aspect::Tall), None);
+        d.insert(Element::Title, None, 0.0);
+        d.film(None).unwrap();
+        d.put_pose(0.0, Pose { x: 0.1, z: 0.2, ..Pose::around(30.0, 10.0) });
+        let z = d.project.lens(d.scene(), &d.scene().layers[0], 0.0).unwrap();
+        let plane = z.plane((540.0, 960.0));
+        for c in [flat, Cam { plane: Some((plane, plane.inverse().unwrap())), ..flat }] {
+            let p = c.from_screen(c.to_screen((321.0, 1234.0)));
+            assert!((p.0 - 321.0).abs() < 0.1 && (p.1 - 1234.0).abs() < 0.1, "{p:?}");
+            assert_eq!(c.is_flat(), c.plane.is_none());
+        }
+        assert!(Cam { plane: Some((Proj([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]), plane)), ..flat }.is_flat());
+    }
+
+    #[test]
+    fn what_the_hand_holds_follows_it() {
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0));
+        let cam = Cam { canvas, k: 0.5, drift: 1.0, plane: None, mag: 1.0, w: 1920.0, h: 1080.0 };
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let id = d.insert(Element::Title, None, 0.0);
+        d.film(None).unwrap();
+        d.scene_mut().layer_mut(id).unwrap().away = 0.0;
+        let seen = |d: &Doc| {
+            let l = d.scene().layer(id).unwrap();
+            d.project.lens(d.scene(), l, 0.0).unwrap().over((960.0, 540.0), (960.0, 540.0))
+        };
+        d.put_pose(0.0, steer(Pose::default(), Tool::Slide, vec2(100.0, -40.0), cam));
+        let (x, y) = seen(&d);
+        assert!((x - 1160.0).abs() < 1.0 && (y - 460.0).abs() < 1.0, "{x} {y}");
+        // Tourner garde au milieu ce qu'on regarde.
+        d.put_pose(0.0, steer(Pose::default(), Tool::Turn, vec2(200.0, 60.0), cam));
+        let (x, y) = seen(&d);
+        assert!((x - 960.0).abs() < 1.0 && (y - 540.0).abs() < 1.0, "{x} {y}");
+        assert!(d.pose(0.0).pan > 10.0);
+        assert!(steer(Pose::default(), Tool::Push, vec2(0.0, -100.0), cam).z > 0.1);
     }
 
     #[test]

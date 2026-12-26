@@ -107,6 +107,9 @@ pub fn c32(c: Color) -> Color32 {
 
 /// Couleur des sons dans la timeline.
 pub const CAPTION: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x3C);
+/// La caméra : sa ligne, et ce qui la montre sur l'image.
+pub const CAMERA: Color32 = Color32::from_rgb(0x2C, 0x8F, 0xA8);
+pub const CAMERA_LIGHT: Color32 = Color32::from_rgb(0x4C, 0xC3, 0xE0);
 pub const SOUND: Color32 = Color32::from_rgb(0xE8, 0x5D, 0x9E);
 
 /// Couleur d'un type de calque dans la timeline.
@@ -176,6 +179,17 @@ pub enum Icon {
     ZoomOut,
     /// Lame de rasoir.
     Blade,
+    // Mouvements de caméra.
+    Forward,
+    Back,
+    Slide,
+    Rise,
+    Orbit,
+    Dive,
+    Hand,
+    Free,
+    /// Quatre flèches : déplacer.
+    Move,
 }
 
 /// Dessine une icône, décrite sur une grille de 24.
@@ -232,6 +246,47 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
             if i == Icon::ZoomIn {
                 line(&[(10.5, 7.5), (10.5, 13.5)]);
             }
+        }
+        Icon::Forward => {
+            line(&[(12.0, 20.0), (12.0, 4.5)]);
+            line(&[(6.0, 10.5), (12.0, 4.5), (18.0, 10.5)]);
+        }
+        Icon::Back => {
+            line(&[(12.0, 4.0), (12.0, 19.5)]);
+            line(&[(6.0, 13.5), (12.0, 19.5), (18.0, 13.5)]);
+        }
+        Icon::Slide => {
+            line(&[(4.0, 12.0), (19.5, 12.0)]);
+            line(&[(13.5, 6.0), (19.5, 12.0), (13.5, 18.0)]);
+        }
+        Icon::Rise => {
+            line(&[(12.0, 16.0), (12.0, 3.5)]);
+            line(&[(6.5, 9.0), (12.0, 3.5), (17.5, 9.0)]);
+            line(&[(5.0, 20.5), (19.0, 20.5)]);
+        }
+        Icon::Orbit => {
+            arc(12.0, 9.0, 2.6, 0.0, 360.0);
+            line(&[(3.0, 11.0), (4.5, 14.5), (8.0, 17.0), (12.0, 17.8), (16.0, 17.0), (20.0, 13.5)]);
+            line(&[(15.6, 12.6), (20.3, 13.2), (20.0, 18.0)]);
+        }
+        Icon::Dive => {
+            line(&[(5.0, 4.0), (16.0, 15.0)]);
+            line(&[(8.0, 15.0), (16.0, 15.0), (16.0, 7.0)]);
+            line(&[(4.0, 20.5), (20.0, 20.5)]);
+        }
+        Icon::Move => {
+            line(&[(12.0, 3.5), (12.0, 20.5)]);
+            line(&[(3.5, 12.0), (20.5, 12.0)]);
+            line(&[(9.0, 6.5), (12.0, 3.5), (15.0, 6.5)]);
+            line(&[(9.0, 17.5), (12.0, 20.5), (15.0, 17.5)]);
+            line(&[(6.5, 9.0), (3.5, 12.0), (6.5, 15.0)]);
+            line(&[(17.5, 9.0), (20.5, 12.0), (17.5, 15.0)]);
+        }
+        Icon::Hand => line(&[(2.5, 13.0), (5.0, 9.0), (8.0, 14.5), (11.5, 8.0), (14.5, 15.0), (17.5, 10.0), (21.5, 12.5)]),
+        Icon::Free => {
+            line(&[(5.0, 18.5), (8.0, 13.0), (12.5, 12.5), (15.5, 10.5), (18.5, 5.5)]);
+            p.circle_filled(at(5.0, 18.5), 2.6 * k, c);
+            p.circle_filled(at(18.5, 5.5), 2.6 * k, c);
         }
         Icon::Play => full(&[(7.0, 4.5), (20.0, 12.0), (7.0, 19.5)]),
         Icon::Pause => {

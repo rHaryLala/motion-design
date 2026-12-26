@@ -134,6 +134,8 @@ pub enum Drag {
     Effect(Effect),
     Element(Element),
     Template(usize),
+    /// Un mouvement de caméra pour la scène. Rien : la caméra libre.
+    Camera(Option<Move>),
     Layer(u64),
     Scene(u64),
     /// Un bruitage du logiciel, ou un de « Mes sons ».
@@ -150,6 +152,7 @@ impl Drag {
             Drag::Effect(e) => Effect::ALL.iter().find(|x| x.0 == *e).unwrap().1.into(),
             Drag::Element(e) => e.label().into(),
             Drag::Template(i) => templates::ALL[*i].name.into(),
+            Drag::Camera(m) => format!("Caméra : {}", m.map_or("Libre", Move::label)),
             Drag::Layer(_) => "Calque".into(),
             Drag::Scene(_) => "Scène".into(),
             Drag::Sfx(s) => s.label().into(),
@@ -251,6 +254,7 @@ enum Clip {
     Layer(Layer, Option<Media>, Vec<(Sound, Arc<Audio>)>, Option<Tie>),
     Sound(Sound, Arc<Audio>),
     Caption(String, Option<Look>),
+    Camera(Camera),
 }
 
 impl Doc {
@@ -299,7 +303,7 @@ impl Doc {
         }
         self.scene = self.scene.min(self.project.scenes.len() - 1);
         self.project.place_cues();
-        if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() {
+        if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() && self.camera().is_none() {
             self.sel = None;
         }
     }
@@ -748,6 +752,7 @@ impl Doc {
             self.scene_mut().layers.push(l);
         }
         self.sel = Some(id);
+        self.come_front(id);
         id
     }
 
@@ -844,6 +849,7 @@ impl Doc {
         l.pos = at.unwrap_or(vec2(w / 2.0, h / 2.0)).into();
         self.scene_mut().layers.push(l);
         self.sel = Some(id);
+        self.come_front(id);
         id
     }
 
@@ -905,6 +911,7 @@ impl Doc {
         let at = if full { backs } else { layers.len() };
         self.scene_mut().layers.insert(at, l);
         self.sel = Some(id);
+        self.come_front(id);
         id
     }
 
@@ -989,7 +996,9 @@ impl Doc {
         // La liste est affichée à l'envers : le premier de la liste est le dernier dessiné.
         let slot = ls.len() - to.min(ls.len());
         let l = ls.remove(i);
-        ls.insert(if slot > i { slot - 1 } else { slot }, l);
+        let (to, away) = (if slot > i { slot - 1 } else { slot }, l.away);
+        ls.insert(to, l);
+        self.settle_away(to, away);
     }
 
     /// `now` : instant affiché, dans la scène. Ce qui suivait un calque supprimé reste où il est à cet instant.
@@ -998,7 +1007,13 @@ impl Doc {
             self.project.drop_caption(self.sel.unwrap_or_default(), self.piece);
             self.sel = None;
         }
+        if self.camera().is_some() {
+            return self.unfilm();
+        }
         if let Some(id) = self.sel.take() {
+            if let Some(c) = &mut self.scene_mut().camera {
+                c.focus.retain(|f| f.on != id);
+            }
             self.project.unhook_from(self.scene, &[id], now);
             self.scene_mut().layers.retain(|l| l.id != id);
             self.project.sounds.retain(|s| s.id != id);
@@ -1152,6 +1167,10 @@ impl Doc {
     }
 
     fn keys(&self) -> Vec<f64> {
+        if let Some(c) = self.camera() {
+            let from = self.project.scene_start(self.scene);
+            return c.keys(self.scene().duration).into_iter().map(|k| from + k.t).collect();
+        }
         let Some(l) = self.layer() else { return Vec::new() };
         let from = self.project.scene_start(self.scene) + l.start;
         let mut out: Vec<f64> = Prop::ALL.iter().flat_map(|p| l.key_times(*p)).map(|t| from + t).collect();
@@ -1172,6 +1191,11 @@ impl Doc {
 
     /// Adoucit l'arrivée et le départ des images clés à cet instant de la scène. Faux s'il n'y en a pas.
     pub fn soften(&mut self, t: f64, frame: f64) -> bool {
+        if self.camera().is_some() {
+            let Some(i) = self.pose_key(t, frame) else { return false };
+            self.ease_pose(i, Ease::Smooth);
+            return true;
+        }
         let Some(l) = self.layer_mut().filter(|l| !l.locked) else { return false };
         let at = t - l.start;
         let mut found = false;
@@ -1198,7 +1222,9 @@ impl Doc {
             (false, false) => i.saturating_sub(1),
         };
         let l = ls.remove(i);
+        let away = l.away;
         ls.insert(to, l);
+        self.settle_away(to, away);
     }
 
     /// Renvoie le nom de ce qui a été copié. `now` : instant affiché, dans la scène.
@@ -1213,6 +1239,10 @@ impl Doc {
         if let Some((c, s)) = self.caption().zip(self.shown()) {
             self.clipboard = Some(Clip::Caption(s.text.clone(), c.look.clone()));
             return Some(s.text);
+        }
+        if let Some(c) = self.camera() {
+            self.clipboard = Some(Clip::Camera(c.clone()));
+            return Some("Caméra".into());
         }
         let l = self.layer().cloned()?;
         let name = l.name.clone();
@@ -1254,6 +1284,7 @@ impl Doc {
                 }
                 return;
             }
+            Some(Clip::Camera(c)) => return self.film_like(c),
             None => return,
         };
         // Le collage peut se faire dans un autre projet, où ce numéro désigne autre chose.
@@ -1291,8 +1322,10 @@ impl Doc {
             }
             self.project.sounds.push(s);
         }
-        self.sel = Some(l.id);
+        let id = l.id;
+        self.sel = Some(id);
         self.scene_mut().layers.push(l);
+        self.come_front(id);
     }
 
     // ------------------------------------------------------------ sous-titres

@@ -10,7 +10,7 @@ use crate::ui::{captions, export, help, home, inspector, library, retouch, sound
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
-use motion_core::{Aspect, Asset, Audio, CutMode, Hook, Kind, Layer, Project, Scene, Video, cue};
+use motion_core::{Aspect, Asset, Audio, CutMode, Hook, Kind, Layer, Move, Pose, Project, Scene, Video, cue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -529,6 +529,9 @@ impl App {
         let empty = self.doc.scene().layers.is_empty();
         let length = if let Media::Video(v) = &m { Some(v.duration) } else { None };
         let id = self.doc.import(m, on, at, if on.is_some() { self.scene_time() } else { 0.0 });
+        if on.is_none() && at.is_some() {
+            self.doc.keep_seen(id, self.scene_time());
+        }
         if self.doc.fits.iter().any(|f| f.of(id)) {
             self.say("Ta photo se détoure toute seule. Encore un instant…");
         }
@@ -975,6 +978,9 @@ impl App {
         // Un nom arrive à l'instant affiché ; le reste dure toute la scène.
         let t = if matches!(e, Element::Banner(_)) { self.scene_time() } else { 0.0 };
         let id = self.doc.insert(e, at, t);
+        if at.is_some() {
+            self.doc.keep_seen(id, self.scene_time());
+        }
         self.write_name(id);
         if e == Element::Label {
             let now = self.scene_time();
@@ -1019,8 +1025,29 @@ impl App {
         }
     }
 
+    /// Pose une caméra dans la scène, ou change son mouvement, et le montre.
+    pub fn film(&mut self, kind: Option<Move>) {
+        match self.doc.film(kind) {
+            Err(why) => self.fail(why),
+            Ok(()) if kind.is_some() => self.preview(0.0, self.doc.scene().duration.min(6.0)),
+            Ok(()) => self.say("Place la tête de lecture, puis déplace la caméra sur l'image : une image clé se pose toute seule."),
+        }
+    }
+
+    /// Met la caméra dans cette pose, à l'instant affiché.
+    pub fn steer(&mut self, to: Pose) {
+        let ready = self.doc.camera().and_then(|c| c.make);
+        self.doc.put_pose(self.scene_time(), to);
+        // Une suite de crans de molette compte pour une seule étape d'annulation.
+        self.typed = Some(Instant::now());
+        if let Some(m) = ready {
+            self.say(format!("« {} » devient libre : ses images clés sont dans la timeline.", m.kind.label()));
+        }
+    }
+
     pub fn use_item(&mut self, item: Drag) {
         match item {
+            Drag::Camera(m) => self.film(m),
             // Un second clic arrête un son long ; un bruitage repart du début.
             Drag::Sfx(_) | Drag::Mine(_) => match self.mine.ear.take() {
                 Some((d, since, secs)) if d == item && secs > 4.0 && since.elapsed().as_secs_f64() < secs => self.player.hush(),

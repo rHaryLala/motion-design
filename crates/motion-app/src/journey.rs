@@ -94,6 +94,8 @@ impl Doc {
         let ratios: Vec<f32> = all.iter().map(|id| self.ratio(*id)).collect();
         let (travel, seats) = cloud::seats(&ratios, w, h);
         self.scene_mut().travel = travel;
+        // La traversée est elle-même un mouvement de caméra.
+        self.unfilm();
         for (id, s) in all.iter().zip(seats) {
             self.sit(*id, s);
         }

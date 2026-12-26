@@ -213,6 +213,8 @@ impl App {
             Do::Arrow(x, y) => self.arrow(x, y),
             Do::Frames(n) => self.seek(now + n * frame),
             Do::Cut => self.split(),
+            // Caméra choisie, C passe d'un outil à l'autre, comme dans After Effects.
+            Do::Blade(true) if self.doc.camera().is_some() => self.stage.tool = self.stage.tool.next(),
             Do::Blade(on) => self.timeline.blade = on,
             Do::Trim(e) => self.on_choice(|a| a.doc.trim(e, now)),
             Do::Bring(e) => self.on_choice(|a| a.doc.bring(e, now)),

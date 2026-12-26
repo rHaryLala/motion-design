@@ -1,7 +1,8 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
 
-use super::{captions, film, sounds, timeline};
+use super::{camera, captions, film, sounds, timeline};
 use crate::app::{App, Pick};
+use crate::camera::CAMERA;
 use crate::doc::{Drag, Effect, Element};
 use crate::theme::*;
 use crate::tie;
@@ -67,6 +68,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Some(_) if app.doc.sound().is_some() => sounds::panel(app, ui),
                 Some(_) if app.doc.layer().is_some() => layer(app, ui),
                 Some(_) if app.doc.caption().is_some() => captions::panel(app, ui),
+                Some(_) if app.doc.camera().is_some() => camera::panel(app, ui),
                 _ => scene(app, ui),
             }
             if at == app.doc.scene {
@@ -189,7 +191,7 @@ pub(super) fn slide64(ui: &mut Ui, name: &str, v: &mut f64, lo: f64, hi: f64) ->
 }
 
 /// Losange qui pose ou retire une image clé.
-fn key_button(ui: &mut Ui, animated: bool, here: bool) -> bool {
+pub(super) fn key_button(ui: &mut Ui, animated: bool, here: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(17.0, 24.0), Sense::click());
     let c = match (animated, resp.hovered()) {
         (_, true) => Color32::WHITE,
@@ -533,6 +535,9 @@ fn layer(app: &mut App, ui: &mut Ui) {
         if app.doc.travels() && l.follow.is_none() {
             let now = at.t + l.start;
             section(ui, "Profondeur", |ui| depth(ui, &mut l, app.doc.scene(), now));
+        }
+        if app.doc.filmed() && l.follow.is_none() {
+            section(ui, "Profondeur", |ui| camera::depth(ui, &mut l));
         }
         section(ui, "Position", |ui| place(ui, &mut l, at));
     });
@@ -1295,19 +1300,8 @@ fn key_section(ui: &mut Ui, l: &mut Layer, at: At, frame: f64) {
     let names: Vec<&str> = here.iter().map(|(p, _)| p.label()).collect();
     section(ui, "Image clé", |ui| {
         ui.label(weak(names.join(", ")).size(12.0));
-        let now = l.key_ease(here[0].0, here[0].1);
-        let cols = 5.0;
-        let w = ((ui.available_width() - 6.0 * (cols - 1.0)) / cols).floor();
-        for row in Ease::ALL.chunks(cols as usize) {
-            ui.horizontal(|ui| {
-                for e in row {
-                    if ease_tile(ui, *e, now == Some(*e), w) {
-                        for (p, t) in &here {
-                            l.set_key_ease(*p, *t, *e);
-                        }
-                    }
-                }
-            });
+        if let Some(e) = ease_grid(ui, l.key_ease(here[0].0, here[0].1)) {
+            here.iter().for_each(|(p, t)| l.set_key_ease(*p, *t, e));
         }
         if ui.button("Retirer cette image clé").clicked() {
             for (p, t) in &here {
@@ -1315,6 +1309,23 @@ fn key_section(ui: &mut Ui, l: &mut Layer, at: At, frame: f64) {
             }
         }
     });
+}
+
+/// Les allures possibles entre deux images clés. Rend celle qu'on choisit.
+pub(super) fn ease_grid(ui: &mut Ui, now: Option<Ease>) -> Option<Ease> {
+    let cols = 6.0;
+    let w = ((ui.available_width() - 6.0 * (cols - 1.0)) / cols).floor();
+    let mut new = None;
+    for row in Ease::ALL.chunks(cols as usize) {
+        ui.horizontal(|ui| {
+            for e in row {
+                if ease_tile(ui, *e, now == Some(*e), w) {
+                    new = Some(*e);
+                }
+            }
+        });
+    }
+    new
 }
 
 fn ease_tile(ui: &mut Ui, e: Ease, on: bool, w: f32) -> bool {
@@ -1420,6 +1431,17 @@ fn scene(app: &mut App, ui: &mut Ui) {
         .iter()
         .filter_map(|l| if let Kind::Image(p) = &l.kind { Some((l.id, p.asset, p.video.is_some())) } else { None })
         .collect();
+    if !app.doc.travels() && !app.doc.scene().layers.is_empty() {
+        section(ui, "Caméra", |ui| {
+            if !app.doc.filmed() {
+                ui.label(weak("Choisis un mouvement : les calques se rangent en profondeur tout seuls.").size(12.0));
+            }
+            camera::moves(app, ui);
+            if app.doc.filmed() && wide_button(ui, "Régler la caméra") {
+                app.doc.sel = Some(CAMERA);
+            }
+        });
+    }
     journey(app, ui, &photos);
     if !photos.is_empty() {
         section(ui, "Photos et vidéos de la scène", |ui| {
