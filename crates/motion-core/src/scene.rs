@@ -39,6 +39,8 @@ pub struct Item {
     pub blur: f32,
     /// Zone visible, en pixels de sortie.
     pub clip: Option<[Pt; 4]>,
+    /// 1 = tout blanc.
+    pub flash: f32,
 }
 
 /// Cadrage : passage des pixels du projet à ceux de l'image rendue, et caméra de la scène.
@@ -455,6 +457,7 @@ fn push(
         alpha: fx.alpha,
         blur: fx.blur * c.view.k * c.view.zoom,
         clip,
+        flash: fx.flash,
     });
 }
 
@@ -724,6 +727,17 @@ pub(crate) fn rnd(seed: u32, i: u32, j: u32) -> f32 {
     (x >> 8) as f32 / (1u32 << 24) as f32
 }
 
+fn rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<Path> {
+    polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)])
+}
+
+/// Colonnes et rangées de carreaux presque carrés, avec `n` carreaux sur le petit côté.
+pub fn tiles(w: f32, h: f32, n: f32) -> (u32, u32) {
+    let side = (w.min(h) / n.clamp(1.0, 40.0)).max(1.0);
+    let count = |v: f32| ((v / side).round() as u32).max(1);
+    (count(w), count(h))
+}
+
 fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
     use std::f32::consts::TAU;
     let fx = {
@@ -851,6 +865,37 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
             let end = if two { c2 } else { c1.alpha(0) };
             let paint = Paint::Radial { c: (0.0, 0.0), r, stops: vec![(0.0, c1), (1.0, end)] };
             put(b.finish(), paint, 1.0);
+        }
+        DecorStyle::Tiles => {
+            let (cols, rows) = tiles(w, h, n as f32);
+            let (cw, ch) = (w / cols as f32, h / rows as f32);
+            let corner = |i: u32| ((i % cols) as f32 * cw - w / 2.0, (i / cols) as f32 * ch - h / 2.0);
+            let all = cols * rows;
+            for i in 0..all {
+                let r = |j| rnd(d.seed, i, j);
+                let glow = 0.5 + 0.5 * (t * (0.5 + 0.9 * r(0)) + r(1) * TAU).sin();
+                let (x, y) = corner(i);
+                put(rect_path(x, y, cw, ch), Paint::Solid(pick((r(2) * 2.0) as u32)), glow * glow * (0.15 + 0.85 * r(3)));
+            }
+            // Quelques cadres vides s'allument sur un carreau, puis sur un autre.
+            let half = cw.min(ch) * 0.022 * d.scale;
+            for k in 0..all.div_ceil(14) {
+                let turn = t * 0.42 + rnd(d.seed, k, 90);
+                let (x, y) = corner((rnd(d.seed, k, 91 + turn as u32) * all as f32) as u32);
+                let mut b = PathBuilder::new();
+                for (e, back) in [(0.0, false), (half * 2.0, true)] {
+                    let (x0, y0, x1, y1) = (x + e, y + e, x + cw - e, y + ch - e);
+                    let mut c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+                    if back {
+                        c.reverse();
+                    }
+                    b.move_to(c[0].0, c[0].1);
+                    c[1..].iter().for_each(|p| b.line_to(p.0, p.1));
+                    b.close();
+                }
+                let seen = (turn.fract() * TAU / 2.0).sin();
+                put(b.finish(), Paint::Solid(c1.alpha(c1.a.saturating_mul(2).max(120))), seen);
+            }
         }
         DecorStyle::Blobs => {
             for i in 0..n {

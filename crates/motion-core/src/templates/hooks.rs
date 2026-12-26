@@ -340,13 +340,14 @@ pub fn before(b: &mut Build, _: u32) {
     b.scene("Avant / Après", 5.0, Fill::solid(BLACK), TransitionKind::Whip, Dir::Left);
     let (w, h) = (b.w, b.h);
     let (at, dur) = (1.0, 1.8);
-    let full = |x: f32| Mount { x, ..Mount::new(MountStyle::Full) };
-    let l = b.print(Picture::Books, full(-0.3), w, h, w / 2.0, h / 2.0);
+    let full = |x: f32, y: f32| Mount { x, y, ..Mount::new(MountStyle::Full) };
+    let up = b.by(-1.0, -0.36, -1.0);
+    let l = b.print(Picture::Class, full(-0.55, 0.0), w, h, w / 2.0, h / 2.0);
     l.name = "Photo avant".into();
     if let Kind::Image(i) = &mut l.kind {
         i.look = PhotoLook { tone: PhotoTone::Mono, contrast: 0.15, ..PhotoLook::default() };
     }
-    let l = b.print(Picture::Graduates, full(0.0), w, h, w / 2.0, h / 2.0);
+    let l = b.print(Picture::Graduate, full(0.0, up), w, h, w / 2.0, h / 2.0);
     l.name = "Photo après".into();
     l.enter = Some(Motion::new(Preset::Wipe, dur).dir(Dir::Right).delay(at));
     b.hit(Sfx::LongWhoosh, 0.6, 0.0);

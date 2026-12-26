@@ -137,6 +137,15 @@ pub fn render(p: &Project, t: f64, o: &Options) -> Pixmap {
                         first(1.0, &mut dst, Some(r));
                     }
                 }
+                TransitionKind::Mosaic => {
+                    content(&mut dst, p, s, lt, cam(lt), o);
+                    let mut b = Pixmap::new(o.width, o.height).unwrap();
+                    if !o.transparent {
+                        background(&mut b, &n.background, 0.0);
+                    }
+                    content(&mut b, p, n, 0.0, view, o);
+                    mosaic(&mut dst, &b, q, tr.dir, s.id as u32, scene::tiles(view.w, view.h, 4.0));
+                }
                 TransitionKind::Cut => unreachable!(),
             }
         }
@@ -151,6 +160,44 @@ pub fn render(p: &Project, t: f64, o: &Options) -> Pixmap {
 fn smooth(x: f32, a: f32, b: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Passe de `dst` à `next` carreau par carreau, du côté d'où l'on vient ; quelques-uns s'allument en blanc.
+fn mosaic(dst: &mut Pixmap, next: &Pixmap, q: f32, dir: Dir, seed: u32, (cols, rows): (u32, u32)) {
+    const SPAN: f32 = 0.25;
+    let (w, h) = (dst.width(), dst.height());
+    let part = |c: u32, n: u32| c as f32 / (n - 1).max(1) as f32;
+    let along = |i: u32| match dir {
+        Dir::Right => part(i % cols, cols),
+        Dir::Left => 1.0 - part(i % cols, cols),
+        Dir::Down => part(i / cols, rows),
+        Dir::Up => 1.0 - part(i / cols, rows),
+    };
+    // L'ordre est mélangé, mais les départs sont réguliers : l'onde n'avance jamais par paquets.
+    let mut order: Vec<(f32, u32)> = (0..cols * rows).map(|i| (0.6 * along(i) + 0.4 * scene::rnd(seed, i, 0), i)).collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (rank, &(_, i)) in order.iter().enumerate() {
+        let (cx, cy) = (i % cols, i / cols);
+        let r = |j| scene::rnd(seed, i, j);
+        let start = part(rank as u32, cols * rows) * (1.0 - SPAN);
+        let c = ((q - start) / SPAN).clamp(0.0, 1.0);
+        if c <= 0.0 {
+            continue;
+        }
+        let (mix, white) = if r(1) < 0.2 {
+            (smooth(c, 0.0, 0.2), smooth(c, 0.0, 0.2) * (1.0 - smooth(c, 0.45, 1.0)))
+        } else {
+            (smooth(c, 0.0, 1.0), 0.22 * r(2) * (c * std::f32::consts::PI).sin())
+        };
+        let (x0, x1) = (cx * w / cols, (cx + 1) * w / cols);
+        for y in cy * h / rows..(cy + 1) * h / rows {
+            let span = (y * w + x0) as usize * 4..(y * w + x1) as usize * 4;
+            for (d, n) in dst.data_mut()[span.clone()].iter_mut().zip(&next.data()[span]) {
+                let v = *d as f32 + (*n as f32 - *d as f32) * mix;
+                *d = (v + (255.0 - v) * white).round() as u8;
+            }
+        }
+    }
 }
 
 fn content(dst: &mut Pixmap, p: &Project, s: &Scene, lt: f64, view: View, o: &Options) {
@@ -380,7 +427,7 @@ fn travel(a: &[Item], b: &[Item]) -> (f32, Option<(f32, f32)>) {
 
 fn item(dst: &mut Pixmap, off: (f32, f32), it: &Item, alpha: f32) {
     let alpha = alpha * it.alpha;
-    if it.clip.is_none() && it.blur < 0.4 {
+    if it.clip.is_none() && it.blur < 0.4 && it.flash < 0.002 {
         raw(dst, &it.proj.shifted(-off.0, -off.1), it, alpha);
         return;
     }
@@ -391,6 +438,12 @@ fn item(dst: &mut Pixmap, off: (f32, f32), it: &Item, alpha: f32) {
     let Some(mut pm) = Pixmap::new(w, h) else { return };
     let o = (off.0 + x as f32, off.1 + y as f32);
     raw(&mut pm, &it.proj.shifted(-o.0, -o.1), it, 1.0);
+    if it.flash >= 0.002 {
+        for c in pm.data_mut().chunks_exact_mut(4) {
+            let a = c[3] as f32;
+            c[..3].iter_mut().for_each(|v| *v = (*v as f32 + (a - *v as f32) * it.flash).round() as u8);
+        }
+    }
     if it.blur >= 0.4 {
         blur_pixmap(&mut pm, it.blur);
     }
@@ -1053,6 +1106,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_mosaic_brings_the_next_scene_square_by_square_with_white_flashes() {
+        let mut p = Project::empty("t", 1920, 1080);
+        let red = Fill::solid(Color::hex(0xB00000));
+        p.scenes.push(Scene::new(1, "a", 2.0, Fill::solid(Color::BLACK)));
+        p.scenes.push(Scene::new(2, "b", 2.0, red));
+        p.scenes[0].transition = Transition { kind: TransitionKind::Mosaic, dir: Dir::Right, dur: 1.0 };
+        let (cols, rows) = scene::tiles(1920.0, 1080.0, 4.0);
+        assert_eq!((cols, rows), (7, 4));
+        assert_eq!(scene::tiles(1080.0, 1920.0, 4.0), (4, 7));
+        let cells = |t: f64| -> Vec<[u8; 4]> {
+            let pm = shot(&p, t, 192);
+            (0..rows)
+                .flat_map(|j| (0..cols).map(move |i| (i, j)))
+                .map(|(i, j)| {
+                    let at = |dx: u32, dy: u32| px(&pm, (i * 192 + dx) / cols, (j * 108 + dy) / rows);
+                    // Un carreau est d'une seule couleur, jusqu'à ses bords.
+                    assert_eq!(at(20, 15), at(172, 93));
+                    at(96, 54)
+                })
+                .collect()
+        };
+        let mid = cells(1.5);
+        let old = mid.iter().filter(|c| c[0] < 10).count();
+        let new = mid.iter().filter(|c| c[0] > 160 && c[1] < 10).count();
+        assert!(old >= 5 && new >= 5, "{old} anciens, {new} nouveaux");
+        // Vers la droite : le côté gauche arrive avant le côté droit.
+        let side = |c: u32| (0..rows).map(|j| mid[(j * cols + c) as usize][0] as u32).sum::<u32>();
+        assert!(side(0) > side(6) + 200, "{} {}", side(0), side(6));
+        let white = (0..20).flat_map(|k| cells(1.0 + k as f64 * 0.05)).filter(|c| c[1] > 240).count();
+        assert!((3..60).contains(&white), "{white} carreaux blancs");
+        assert!(cells(2.0).iter().all(|c| *c == [0xB0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_flash_turns_white_whatever_its_shape_then_shows_its_colours() {
+        let mut l = rect(400.0, 400.0, Color::hex(0x0000C0));
+        if let Kind::Shape(s) = &mut l.kind {
+            s.shape = ShapeKind::Ellipse;
+        }
+        l.enter = Some(Motion::new(Preset::Flash, 1.0));
+        let p = project(vec![l]);
+        assert_eq!(px(&shot(&p, 0.2, 540), 270, 270), [255; 4]);
+        // Le blanc garde la forme du calque.
+        assert_eq!(px(&shot(&p, 0.2, 540), 180, 180), [0, 0, 0, 255]);
+        let half = px(&shot(&p, 0.65, 540), 270, 270);
+        assert!(half[0] > 60 && half[0] < 200, "{half:?}");
+        assert_eq!(px(&shot(&p, 1.0, 540), 270, 270), [0, 0, 0xC0, 255]);
+    }
+
+    #[test]
+    fn light_tiles_shine_square_by_square_and_change_with_time() {
+        let d = DecorProps { style: DecorStyle::Tiles, size: vec2(1080.0, 1080.0), count: 4, scale: 1.0, speed: 1.0, angle: 0.0, seed: 5 };
+        let mut l = Layer::new(1, "c", Kind::Decor(d), 0.0, 5.0);
+        l.pos = vec2(540.0, 540.0).into();
+        l.fill = Fill::solid(Color::WHITE);
+        let p = project(vec![l]);
+        let see = |t: f64| {
+            let pm = shot(&p, t, 432);
+            let c: Vec<u8> = (0..16u32).map(|i| px(&pm, (i % 4) * 108 + 54, (i / 4) * 108 + 54)[0]).collect();
+            (0..16u32).for_each(|i| assert_eq!(px(&pm, (i % 4) * 108 + 40, (i / 4) * 108 + 70)[0], c[i as usize]));
+            c
+        };
+        let (a, b) = (see(1.0), see(3.0));
+        assert!(a.iter().max().unwrap() - a.iter().min().unwrap() > 40, "{a:?}");
+        assert_ne!(a, b);
     }
 
     #[test]

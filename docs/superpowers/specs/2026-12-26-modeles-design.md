@@ -14,6 +14,8 @@ Trois groupes de plus à l'accueil et dans l'onglet « Scènes », avant les anc
   Félicitations aux diplômés.
 - **Hooks** : Notification, Recherche, Surligneur, Stop, 3 choses à savoir, Avant / Après.
 - **Histoires** : Album photo, Papier déchiré, Parcours, Chapitres.
+- **Intro mosaïque** (ajout, famille Université Zurcher) : transition par carreaux, vignettes qui jaillissent en blanc,
+  carreaux de lumière ; les trois se glissent aussi dans n'importe quel projet.
 
 Les hooks ont déjà leurs bruitages ; ils se retirent et se règlent comme les autres. Les autres modèles en ont quelques-uns.
 
@@ -35,7 +37,8 @@ Pièces réutilisables dans tout projet :
   Seuls figurent le nom, la devise du logo (Spiritus, Mens, Manus, Service), Antsirabe et le site.
 - Verset : Psaume 23, 1, traduction Louis Segond 1910 (domaine public).
 - Un hook montre son message en moins d'une seconde. Le logo n'ouvre pas un hook.
-- Les photos d'exemple sont des dessins faits pour le logiciel, sans visage : aucun droit à demander.
+- Les photos d'exemple sont de vraies photos : celles du campus et des diplômés, fournies par l'utilisateur (accord des personnes montrées à obtenir avant toute diffusion),
+  et deux photos du domaine public. Les personnes ne sont jamais placées dans un lieu ou un groupe où elles n'étaient pas.
 
 ## Approches
 

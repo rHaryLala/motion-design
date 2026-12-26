@@ -222,7 +222,7 @@ pub fn transition_controls(app: &mut App, ui: &mut Ui, i: usize) -> bool {
     let t = &mut app.doc.project.scenes[i].transition;
     let mut changed = false;
     changed |= segmented(ui, &mut t.kind, &TransitionKind::ALL);
-    if matches!(t.kind, TransitionKind::Whip | TransitionKind::Panel) {
+    if matches!(t.kind, TransitionKind::Whip | TransitionKind::Panel | TransitionKind::Mosaic) {
         changed |= segmented(ui, &mut t.dir, &Dir::ALL);
     }
     if t.kind != TransitionKind::Cut {

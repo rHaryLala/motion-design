@@ -535,6 +535,7 @@ impl Doc {
                     DecorStyle::Confetti => 90,
                     DecorStyle::Grid => 20,
                     DecorStyle::Blobs => 5,
+                    DecorStyle::Tiles => 4,
                     _ => 14,
                 };
                 let d = DecorProps {

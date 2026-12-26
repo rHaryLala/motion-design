@@ -34,6 +34,19 @@ fn button(b: &mut Build, s: &str, w: f32, h: f32, x: f32, y: f32, at: f32) {
     l.enter = enter(Preset::Fade, 0.3, at + 0.2);
 }
 
+/// Photo posée en haut (ou à droite en 16:9), qui se fond dans la couleur du reste sur une part `soft`.
+fn banner(b: &mut Build, p: Picture, m: Mount, (w, h, x, y): (f32, f32, f32, f32), back: Color, soft: f32) {
+    let wide = b.a == Aspect::Wide;
+    let l = b.print(p, m, w, h, x, y);
+    l.enter = Some(Motion::new(Preset::Wipe, 0.7).dir(if wide { Dir::Left } else { Dir::Down }));
+    b.hit(Sfx::Whoosh, 0.5, 0.0);
+    // Deux pixels de plus, pour ne pas laisser voir le bord de la photo.
+    let (fw, fh) = if wide { (w * soft + 2.0, h) } else { (w, h * soft + 2.0) };
+    let l = b.shape("Fondu de la photo", ShapeKind::Rect, fw, fh, back, 0.0, 0.0);
+    l.fill = if wide { Fill::linear(back, back.alpha(0), 0.0) } else { Fill::linear(back.alpha(0), back, 90.0) };
+    l.pos = if wide { vec2(x - w / 2.0 + fw / 2.0 - 2.0, y) } else { vec2(x, y + h / 2.0 - fh / 2.0 + 2.0) }.into();
+}
+
 // ---------------------------------------------------------------- logo animé
 
 pub fn logo(b: &mut Build, _: u32) {
@@ -87,10 +100,9 @@ pub fn logo(b: &mut Build, _: u32) {
 pub fn open(b: &mut Build, _: u32) {
     b.scene("Annonce", 3.0, Fill::solid(NAVY), TransitionKind::Panel, Dir::Left);
     b.s.transition.dur = 0.45;
-    b.backdrop(Picture::Campus, 1.14, 1.02);
     let wide = b.a == Aspect::Wide;
-    // Le bas (ou la gauche) s'assombrit pour porter le texte.
-    b.veil(Fill::linear(if wide { NIGHT.alpha(250) } else { NIGHT.alpha(20) }, if wide { NIGHT.alpha(30) } else { NIGHT.alpha(252) }, if wide { 0.0 } else { 90.0 }));
+    let place = b.by((1080.0, 1040.0, 540.0, 520.0), (1060.0, 1080.0, 1390.0, 540.0), (1080.0, 600.0, 540.0, 300.0));
+    banner(b, Picture::Gate, Mount { y: 1.0, ..Mount::new(MountStyle::Full) }, place, NAVY, 0.16);
     let (x, fit, size) = b.by((540.0, 930.0, 150.0), (120.0, 900.0, 150.0), (540.0, 940.0, 142.0));
     let align = if wide { Align::Left } else { Align::Center };
     let [y0, y1, y2] = b.by([1130.0, 1275.0, 1450.0], [440.0, 590.0, 765.0], [610.0, 738.0, 900.0]);
@@ -106,7 +118,6 @@ pub fn open(b: &mut Build, _: u32) {
     let l = b.text("INSCRIPTIONS", TITLE, 900, size, WHITE, x, y1);
     tune(l, align, -15.0, fit);
     l.enter = Some(Motion::new(Preset::Reveal, 0.6).by(Unit::Letter, 0.5).delay(0.25));
-    b.hit(Sfx::Whoosh, 0.5, 0.0);
     let (bw, bh) = (size * 4.9, size * 1.16);
     let bx = if wide { x + bw / 2.0 } else { x };
     let l = b.shape("Bande dorée", ShapeKind::Rect, bw, bh, SUN, bx, y2);
@@ -200,15 +211,9 @@ pub fn contact(b: &mut Build, _: u32) {
 
 pub fn event(b: &mut Build, _: u32) {
     b.scene("Événement", 5.0, Fill::solid(NAVY), TransitionKind::Whip, Dir::Up);
-    let (pw, ph, px, py) = b.by((1080.0, 1010.0, 540.0, 505.0), (1000.0, 1080.0, 1420.0, 540.0), (1080.0, 560.0, 540.0, 280.0));
-    let wide = b.a == Aspect::Wide;
-    // Une photo plus grande que sa place, pour qu'elle glisse sans découvrir son bord.
-    let l = b.print(Picture::Students, Mount { y: 0.3, ..Mount::new(MountStyle::Full) }, pw, ph, px, py);
-    l.enter = Some(Motion::new(Preset::Wipe, 0.7).dir(if wide { Dir::Left } else { Dir::Down }));
-    b.hit(Sfx::Whoosh, 0.5, 0.0);
-    let l = b.shape("Fondu de la photo", ShapeKind::Rect, if wide { 420.0 } else { pw }, if wide { ph } else { ph * 0.55 }, NAVY, 0.0, 0.0);
-    l.fill = if wide { Fill::linear(NAVY, NAVY.alpha(0), 0.0) } else { Fill::linear(NAVY.alpha(0), NAVY, 90.0) };
-    l.pos = if wide { vec2(px - pw / 2.0 + 205.0, py) } else { vec2(px, ph * 0.735) }.into();
+    let place = b.by((1080.0, 1010.0, 540.0, 505.0), (1000.0, 1080.0, 1420.0, 540.0), (1080.0, 560.0, 540.0, 280.0));
+    let x = b.by(-0.8, 0.0, 0.0);
+    banner(b, Picture::Sport, Mount { x, ..Mount::new(MountStyle::Full) }, place, NAVY, 0.45);
     let (dx, dy, ds) = b.by((235.0, 920.0, 330.0), (285.0, 260.0, 300.0), (180.0, 520.0, 230.0));
     let l = b.shape("Date", ShapeKind::Rect, ds, ds, SUN, dx, dy);
     round(l, ds * 0.1);
@@ -305,8 +310,8 @@ pub fn portrait(b: &mut Build, _: u32) {
 pub fn thought(b: &mut Build, _: u32) {
     b.scene("Pensée", 7.0, Fill::solid(NIGHT), TransitionKind::Fade, Dir::Up);
     b.s.transition.dur = 0.8;
-    b.backdrop(Picture::Baobabs, 1.02, 1.16);
-    b.veil(Fill::linear(NIGHT.alpha(110), NIGHT.alpha(205), 90.0));
+    b.backdrop(Picture::Church, 1.02, 1.12);
+    b.veil(Fill::linear(NIGHT.alpha(95), NIGHT.alpha(240), 90.0));
     let l = b.decor(DecorStyle::Particles, 22, Fill::linear(SUN.alpha(150), WHITE.alpha(80), 0.0));
     l.enter = enter(Preset::Fade, 1.4, 0.3);
     let (w, h, m) = (b.w, b.h, 54.0);
@@ -354,7 +359,7 @@ pub fn congrats(b: &mut Build, _: u32) {
     let (px, py, d) = b.by((540.0, 640.0, 740.0), (1390.0, 540.0, 800.0), (540.0, 370.0, 540.0));
     let l = b.decor(DecorStyle::Rays, 18, Fill::radial(SUN.alpha(80), SUN.alpha(0)));
     l.pos = vec2(px, py).into();
-    let l = b.print(Picture::Graduates, Mount::new(MountStyle::Full), d, d, px, py);
+    let l = b.print(Picture::Graduate, Mount { y: 0.6, zoom: 1.3, ..Mount::new(MountStyle::Full) }, d, d, px, py);
     round(l, d / 2.0);
     l.enter = enter(Preset::Pop, 0.7, 0.05);
     let o = d * 1.09;
@@ -387,11 +392,11 @@ pub fn congrats(b: &mut Build, _: u32) {
 pub fn graduate(b: &mut Build, _: u32) {
     b.scene("Un diplômé", 2.8, Fill::solid(PAPER), TransitionKind::Whip, Dir::Left);
     let (px, py, pw) = b.by((540.0, 740.0, 720.0), (560.0, 530.0, 680.0), (540.0, 370.0, 480.0));
-    let m = Mount { y: -0.4, tape: true, ..Mount::new(MountStyle::Polaroid) };
+    let m = Mount { y: -0.7, tape: true, ..Mount::new(MountStyle::Polaroid) };
     let back = b.shape("Fond de la photo", ShapeKind::Ellipse, pw * 1.5, pw * 1.5, SUN.alpha(120), px, py);
     back.enter = enter(Preset::Pop, 0.6, 0.0);
     confetti(b, 60, GOLD, NAVY);
-    let l = b.print(Picture::Portrait, m, pw, pw * 1.2, px, py);
+    let l = b.print(Picture::FaceA, m, pw, pw * 1.2, px, py);
     l.rot = (-3.0).into();
     l.shadow = soft(90, 20.0, 40.0);
     l.enter = Some(Motion::new(Preset::Bounce, 0.7).amount(1.0).delay(0.1));

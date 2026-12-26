@@ -102,8 +102,10 @@ fn scenes(app: &mut App, ui: &mut Ui) {
                     let img = Rect::from_min_size(r.min, vec2(w, h));
                     template_image(app, i, a, img, resp.hovered(), ui.painter());
                     round_corners(ui.painter(), img, 6.0, PANEL);
-                    caption(ui, r, img, templates::ALL[i].name, resp.hovered());
-                    act(app, ui, &resp, Drag::Template(i), templates::ALL[i].about);
+                    let t = &templates::ALL[i];
+                    let cut = caption(ui, r, img, t.name, resp.hovered());
+                    let tip = if cut { format!("{}\n{}", t.name, t.about) } else { t.about.into() };
+                    act(app, ui, &resp, Drag::Template(i), &tip);
                 }
             });
         }
@@ -254,18 +256,10 @@ fn sound_tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         p.rect_filled(q, 5, if add.hovered() { LIME } else { CARD });
         icon(p, q.shrink(5.0), Icon::Plus, if add.hovered() { DARK } else { TEXT });
     }
-    // Un nom trop long se lit en entier dans la bulle.
-    let f = FontId::proportional(11.0);
-    let whole = p.layout_no_wrap(name.clone(), f.clone(), TEXT).size().x;
-    let mut short = name.clone();
-    while p.layout_no_wrap(format!("{short}…"), f.clone(), TEXT).size().x > size.x && whole > size.x {
-        short.pop();
-    }
-    let short = if whole > size.x { format!("{}…", short.trim_end()) } else { short };
-    caption(ui, r, img, &short, hot);
+    let cut = caption(ui, r, img, &name, hot);
     let tip = match shape {
         Some(Err(e)) => e.clone(),
-        _ if whole > size.x => name.clone(),
+        _ if cut => name.clone(),
         _ => String::new(),
     };
     add.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Poser {name}")));
@@ -332,13 +326,25 @@ fn group(app: &mut App, ui: &mut Ui, title: &str, items: &[Drag]) {
     }
 }
 
-fn caption(ui: &Ui, r: Rect, img: Rect, s: &str, on: bool) {
+/// Nom sous une vignette, abrégé s'il est trop long. Renvoie alors vrai : il se lit en entier dans la bulle.
+fn caption(ui: &Ui, r: Rect, img: Rect, s: &str, on: bool) -> bool {
     if on {
         ui.painter().rect_stroke(img, 6, Stroke::new(1.5, LIME), StrokeKind::Inside);
     }
     let p = ui.painter().with_clip_rect(r.expand(3.0).intersect(ui.clip_rect()));
     let c = if on { TEXT } else { WEAK };
-    p.text(pos2(img.center().x, img.bottom() + 9.0), Align2::CENTER_CENTER, s, FontId::proportional(11.0), c);
+    let f = FontId::proportional(11.0);
+    let width = |s: String| p.layout_no_wrap(s, f.clone(), c).size().x;
+    let cut = width(s.into()) > img.width() + 4.0;
+    let mut short = s.to_string();
+    if cut {
+        while !short.is_empty() && width(format!("{short}…")) > img.width() {
+            short.pop();
+        }
+        short = format!("{}…", short.trim_end());
+    }
+    p.text(pos2(img.center().x, img.bottom() + 9.0), Align2::CENTER_CENTER, short, f, c);
+    cut
 }
 
 /// Clic ou début de glissement sur une tuile.

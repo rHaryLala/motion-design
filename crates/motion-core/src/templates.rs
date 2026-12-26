@@ -11,6 +11,7 @@ use crate::{Ease, Key};
 use std::sync::{Arc, OnceLock};
 
 mod hooks;
+mod mosaic;
 mod school;
 mod stories;
 
@@ -29,6 +30,12 @@ pub const ALL: &[Template] = &[
         about: "Pour ouvrir ou finir une vidéo",
         group: "Université Zurcher",
         build: |a| one("Logo animé", a, school::logo),
+    },
+    Template {
+        name: "Intro mosaïque",
+        about: "L'image arrive par carreaux, avec tes visages",
+        group: "Université Zurcher",
+        build: |a| project("Intro mosaïque", a, &[mosaic::dark, mosaic::program, mosaic::faces, mosaic::meeting, mosaic::call]),
     },
     Template {
         name: "Inscriptions ouvertes",
@@ -239,29 +246,48 @@ pub fn logo() -> Arc<Asset> {
     .clone()
 }
 
-/// Photos d'exemple : des dessins à remplacer par les siennes.
+/// Photos d'exemple, à remplacer par les siennes.
 #[derive(Clone, Copy)]
 enum Picture {
     Baobabs,
-    Campus,
-    Graduates,
-    Students,
-    Books,
     Fields,
+    /// Le campus vu du ciel, au coucher du soleil.
+    Campus,
+    /// Le mur d'entrée, au nom de l'université.
+    Gate,
+    Road,
+    Church,
+    Library,
+    Class,
+    Sport,
+    Graduate,
     /// Détouré.
     Portrait,
+    /// Quatre visages cadrés à la même hauteur.
+    FaceA,
+    FaceB,
+    FaceC,
+    FaceD,
 }
 
 fn picture(p: Picture) -> Arc<Asset> {
-    static CACHE: [OnceLock<Arc<Asset>>; 7] = [const { OnceLock::new() }; 7];
+    static CACHE: [OnceLock<Arc<Asset>>; 15] = [const { OnceLock::new() }; 15];
     let (name, file): (&str, &[u8]) = match p {
         Picture::Baobabs => ("Baobabs", include_bytes!("../assets/pictures/baobabs.jpg")),
-        Picture::Campus => ("Campus", include_bytes!("../assets/pictures/campus.jpg")),
-        Picture::Graduates => ("Diplômés", include_bytes!("../assets/pictures/diplomes.jpg")),
-        Picture::Students => ("Étudiants", include_bytes!("../assets/pictures/etudiants.jpg")),
-        Picture::Books => ("Livres", include_bytes!("../assets/pictures/livres.jpg")),
         Picture::Fields => ("Rizières", include_bytes!("../assets/pictures/rizieres.jpg")),
+        Picture::Campus => ("Campus", include_bytes!("../assets/pictures/campus.jpg")),
+        Picture::Gate => ("Entrée du campus", include_bytes!("../assets/pictures/entree.jpg")),
+        Picture::Road => ("Chemin", include_bytes!("../assets/pictures/chemin.jpg")),
+        Picture::Church => ("Église", include_bytes!("../assets/pictures/eglise.jpg")),
+        Picture::Library => ("Bibliothèque", include_bytes!("../assets/pictures/livres.jpg")),
+        Picture::Class => ("Étudiants", include_bytes!("../assets/pictures/etudiants.jpg")),
+        Picture::Sport => ("Match", include_bytes!("../assets/pictures/sport.jpg")),
+        Picture::Graduate => ("Diplômé", include_bytes!("../assets/pictures/diplome.jpg")),
         Picture::Portrait => ("Portrait", include_bytes!("../assets/pictures/portrait.webp")),
+        Picture::FaceA => ("Visage 1", include_bytes!("../assets/pictures/visage1.jpg")),
+        Picture::FaceB => ("Visage 2", include_bytes!("../assets/pictures/visage2.jpg")),
+        Picture::FaceC => ("Visage 3", include_bytes!("../assets/pictures/visage3.jpg")),
+        Picture::FaceD => ("Visage 4", include_bytes!("../assets/pictures/visage4.jpg")),
     };
     CACHE[p as usize].get_or_init(|| Arc::new(Asset::decode(name, file.to_vec()).expect("photo fournie valide"))).clone()
 }

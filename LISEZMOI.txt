@@ -19,12 +19,19 @@ POUR COMMENCER
 
 LES MODÈLES
 Ils sont rangés par famille : Université Zurcher, Hooks, Histoires, Affiches, Titres, News.
-Les photos dessinées sont des exemples : clique dessus, puis « Remplacer la photo ». La tienne prend sa place,
+Les photos sont des exemples : clique dessus, puis « Remplacer la photo ». La tienne prend sa place,
 dans le même cadre et avec le même mouvement.
 Les textes à changer se reconnaissent : « Prénom Nom », « 00 mois », « 20XX »…
 Les modèles des trois premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
 Pour enchaîner plusieurs modèles dans une vidéo : onglet « Scènes », glisse-les dans la bande des scènes.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
+Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
+
+LES INTROS EN MOSAÏQUE
+Le modèle « Intro mosaïque » montre l'effet complet. Pour fabriquer la tienne :
+- entre deux scènes, choisis la transition « Mosaïque » : la scène suivante arrive par carreaux ;
+- dans l'onglet « Animer », glisse « Flash blanc » sur une photo ou une vidéo : elle jaillit d'un éclair blanc ;
+- dans l'onglet « Éléments », glisse « Carreaux de lumière » sur l'image.
 
 PHOTOS EN PAPIER ET SURLIGNEUR
 Onglet « Effets » : glisse « Polaroid » ou « Photo déchirée » sur une photo ou une vidéo,

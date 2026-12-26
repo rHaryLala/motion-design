@@ -23,15 +23,17 @@ pub enum Preset {
     Typewriter,
     Tracking,
     Draw,
+    Flash,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 16] = [
+    pub const ALL: [Preset; 17] = [
         Preset::Blur,
         Preset::Reveal,
         Preset::Slide,
         Preset::Fade,
         Preset::Whip,
+        Preset::Flash,
         Preset::Pop,
         Preset::ZoomIn,
         Preset::ZoomOut,
@@ -63,6 +65,7 @@ impl Preset {
             Preset::Typewriter => "Machine à écrire",
             Preset::Tracking => "Espacement",
             Preset::Draw => "Tracé",
+            Preset::Flash => "Flash blanc",
         }
     }
 
@@ -151,6 +154,8 @@ impl Motion {
         // Mesuré sur les images : la moitié du calque est en place (voir tests/bruitages.rs).
         let part = match self.preset {
             Preset::Typewriter => 0.0,
+            // Le blanc jaillit tout de suite : c'est lui qu'on remarque.
+            Preset::Flash => 0.05,
             Preset::Flip => 0.22,
             Preset::Pop => 0.34,
             // Le premier contact avec le sol.
@@ -252,6 +257,8 @@ pub struct Fx {
     pub spread: f32,
     /// Portion du contour dessinée.
     pub draw: f32,
+    /// 1 = entièrement blanc, en gardant la forme.
+    pub flash: f32,
 }
 
 impl Default for Fx {
@@ -269,6 +276,7 @@ impl Default for Fx {
             clip: None,
             spread: 0.0,
             draw: 1.0,
+            flash: 0.0,
         }
     }
 }
@@ -287,6 +295,7 @@ impl Fx {
         self.clip = self.clip.or(o.clip);
         self.spread += o.spread;
         self.draw *= o.draw;
+        self.flash = self.flash.max(o.flash);
         self
     }
 }
@@ -408,6 +417,10 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
             fx.alpha = p;
         }
         Preset::Draw => fx.draw = ease(Ease::Smooth),
+        Preset::Flash => {
+            fx.alpha = (p * 12.0).min(1.0);
+            fx.flash = 1.0 - Ease::Smooth.apply(((p - 0.3) / 0.7).max(0.0));
+        }
     }
     fx
 }

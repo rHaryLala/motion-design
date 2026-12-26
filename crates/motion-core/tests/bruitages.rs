@@ -39,6 +39,11 @@ fn the_strong_moment_falls_when_half_of_the_title_is_in_place() {
                 assert!(out || t == 0.5);
                 continue;
             }
+            if preset == Preset::Flash {
+                // Le bruit tombe avec le blanc, qui jaillit d'un coup.
+                assert!(if out { 3.5 - t < 0.1 } else { t - 0.5 < 0.1 });
+                continue;
+            }
             if preset == Preset::Bounce {
                 assert!(away(&p, t) < 0.3, "{:.2}", away(&p, t));
                 continue;

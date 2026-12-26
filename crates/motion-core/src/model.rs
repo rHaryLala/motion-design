@@ -607,10 +607,11 @@ pub enum DecorStyle {
     Rays,
     Blobs,
     Confetti,
+    Tiles,
 }
 
 impl DecorStyle {
-    pub const ALL: [(DecorStyle, &'static str); 7] = [
+    pub const ALL: [(DecorStyle, &'static str); 8] = [
         (DecorStyle::Blobs, "Dégradé vivant"),
         (DecorStyle::Particles, "Particules"),
         (DecorStyle::Confetti, "Confettis"),
@@ -618,6 +619,7 @@ impl DecorStyle {
         (DecorStyle::Stripes, "Bandes"),
         (DecorStyle::Grid, "Grille"),
         (DecorStyle::Rays, "Rayons"),
+        (DecorStyle::Tiles, "Carreaux de lumière"),
     ];
     pub fn label(self) -> &'static str {
         Self::ALL.iter().find(|(k, _)| *k == self).unwrap().1
@@ -1357,13 +1359,15 @@ pub enum TransitionKind {
     Whip,
     Panel,
     Zoom,
+    Mosaic,
 }
 
 impl TransitionKind {
-    pub const ALL: [(TransitionKind, &'static str); 5] = [
+    pub const ALL: [(TransitionKind, &'static str); 6] = [
         (TransitionKind::Whip, "Balayage"),
         (TransitionKind::Panel, "Volet"),
         (TransitionKind::Zoom, "Zoom"),
+        (TransitionKind::Mosaic, "Mosaïque"),
         (TransitionKind::Fade, "Fondu"),
         (TransitionKind::Cut, "Coupe"),
     ];

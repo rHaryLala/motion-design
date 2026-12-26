@@ -41,7 +41,7 @@ pub fn album(b: &mut Build, _: u32) {
         [(300.0, 600.0, -7.0), (740.0, 660.0, 5.0), (1175.0, 590.0, -4.0), (1610.0, 655.0, 7.0)],
         [(290.0, 410.0, -6.0), (780.0, 425.0, 5.0), (310.0, 835.0, 5.0), (790.0, 845.0, -4.0)],
     );
-    let shots = [(Picture::Fields, "le voyage"), (Picture::Students, "les copains"), (Picture::Baobabs, "ce soir-là"), (Picture::Campus, "le retour")];
+    let shots = [(Picture::Fields, "le voyage"), (Picture::Sport, "les copains"), (Picture::Baobabs, "ce soir-là"), (Picture::Campus, "le retour")];
     for (i, ((x, y, rot), (pic, words))) in spots.into_iter().zip(shots).enumerate() {
         let at = 0.7 + 0.75 * i as f32;
         let m = Mount { tape: i % 2 == 0, ..Mount::new(MountStyle::Polaroid) };
@@ -141,7 +141,7 @@ pub fn scrap(b: &mut Build, _: u32) {
     let (x2, y2, w2) = b.by((740.0, 1290.0, 560.0), (1450.0, 330.0, 520.0), (815.0, 760.0, 430.0));
     moon(b, RED, w2 * 1.2, x2, y2);
     torn(b, Picture::Campus, w, h, x, y, -3.0, 0.15, 4);
-    torn(b, Picture::Books, w2, w2, x2, y2, 5.0, 0.6, 9);
+    torn(b, Picture::Library, w2, w2, x2, y2, 5.0, 0.6, 9);
     let (tx, ty, s, tw) = b.by((440.0, 1560.0, 88.0, 800.0), (1390.0, 780.0, 92.0, 860.0), (400.0, 950.0, 72.0, 690.0));
     strip(b, "Raconte la suite ici", HAND, s * 1.15, WHITE, INK, tx, ty, tw, -2.0, 1.0, 6);
     b.cut(Sfx::Whoosh, 0.5);
@@ -151,7 +151,10 @@ pub fn ending(b: &mut Build, _: u32) {
     sheet(b, "La morale", 3.0, TEAL);
     let (x, y, w, h) = b.by((540.0, 1180.0, 820.0, 780.0), (1350.0, 560.0, 820.0, 800.0), (540.0, 720.0, 720.0, 560.0));
     moon(b, MUSTARD, w * 1.05, x, y);
-    torn(b, Picture::Students, w, h, x, y, -2.5, 0.2, 7);
+    torn(b, Picture::Graduate, w, h, x, y, -2.5, 0.2, 7);
+    if let Some(Layer { kind: Kind::Image(ImageProps { mount: Some(m), .. }), .. }) = b.s.layers.last_mut() {
+        (m.zoom, m.y) = (1.25, 0.5);
+    }
     let (tx, ty, s) = b.by((540.0, 480.0, 124.0), (500.0, 430.0, 124.0), (540.0, 180.0, 100.0));
     strip(b, "Et depuis,", SERIF, s, PAPER, INK, tx - s * 0.9, ty, s * 5.8, -3.0, 0.5, 11);
     strip(b, "tout a changé.", SERIF, s, RED, WHITE, tx, ty + s * 1.55, s * 7.3, 2.0, 0.8, 12);
@@ -172,9 +175,9 @@ pub fn journey(b: &mut Build, _: u32) {
     let wide = b.a == Aspect::Wide;
     let steps = [
         (Picture::Fields, "20XX", "Le départ"),
-        (Picture::Books, "20XX", "Les études"),
-        (Picture::Students, "20XX", "Les rencontres"),
-        (Picture::Graduates, "Aujourd'hui", "Et maintenant…"),
+        (Picture::Library, "20XX", "Les études"),
+        (Picture::Sport, "20XX", "Les rencontres"),
+        (Picture::Graduate, "Aujourd'hui", "Et maintenant…"),
     ];
     let (from, end) = (0.5, 4.7);
     // La ligne avance, et chaque étape apparaît quand elle l'atteint.
@@ -197,7 +200,9 @@ pub fn journey(b: &mut Build, _: u32) {
         let l = b.shape("Contour", ShapeKind::Ellipse, d + 18.0, d + 18.0, CORAL, x, y);
         l.enter = enter(Preset::Pop, 0.5, at);
         b.hit(Sfx::Pop, 0.5, 0.0);
-        let l = b.print(pic, Mount::new(MountStyle::Full), d, d, x, y);
+        // Dans un petit rond, on se rapproche du visage.
+        let (zoom, up) = if i == 3 { (2.3, -0.14) } else { (1.0, 0.0) };
+        let l = b.print(pic, Mount { zoom, y: up, ..Mount::new(MountStyle::Full) }, d, d, x, y);
         round(l, d / 2.0);
         l.enter = enter(Preset::Pop, 0.5, at + 0.05);
         let (ax, y1, y2, align, fit) = if wide {
@@ -274,7 +279,7 @@ pub fn scene_one(b: &mut Build, _: u32) {
 }
 
 pub fn next(b: &mut Build, _: u32) {
-    film(b, "À suivre", 3.2, Picture::Books, 1.02, 1.12, 225);
+    film(b, "À suivre", 3.2, Picture::Road, 1.02, 1.12, 225);
     let (x, y, w) = (b.w / 2.0, b.h * b.by(0.46, 0.5, 0.5), b.w);
     let size = b.by(190.0, 200.0, 170.0);
     let l = b.text("À suivre…", SERIF, 700, size, WHITE, x, y);
