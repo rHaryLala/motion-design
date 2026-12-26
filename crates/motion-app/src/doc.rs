@@ -1,6 +1,7 @@
 //! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
 //! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
 
+use crate::swap::{self, Fit, Trial};
 use motion_core::audio::MIN_SOUND;
 use motion_core::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
 use motion_core::*;
@@ -172,6 +173,10 @@ pub struct Doc {
     redo: Vec<Project>,
     saved: Project,
     clipboard: Option<Clip>,
+    /// Photos dont le sujet prendra la place d'un autre, une fois reconnu.
+    pub fits: Vec<Fit>,
+    /// Couleur en cours d'essai.
+    pub trial: Option<Trial>,
 }
 
 /// Image ou vidéo venue d'un fichier.
@@ -239,6 +244,8 @@ impl Doc {
             undo: Vec::new(),
             redo: Vec::new(),
             clipboard: None,
+            fits: Vec::new(),
+            trial: None,
         }
     }
 
@@ -288,6 +295,22 @@ impl Doc {
         }
         self.redo.clear();
         true
+    }
+
+    /// Vrai si quelque chose a changé depuis la dernière étape.
+    pub fn moved(&self) -> bool {
+        self.project != self.committed
+    }
+
+    /// Range l'état courant dans la dernière étape.
+    pub fn absorb(&mut self) {
+        self.committed = self.project.clone();
+    }
+
+    /// Revient à la dernière étape.
+    pub fn restore(&mut self) {
+        self.project = self.committed.clone();
+        self.tidy();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -555,10 +578,21 @@ impl Doc {
                     ShapeKind::Cross => (u * 0.2, u * 0.2),
                     ShapeKind::Paper => (u * 0.6, u * 0.18),
                     ShapeKind::Tape => (u * 0.26, u * 0.07),
+                    ShapeKind::Barcode => (u * 0.26, u * 0.08),
+                    ShapeKind::Corners | ShapeKind::Handles => (u * 0.5, u * 0.5),
                     _ => (u * 0.4, u * 0.4),
                 };
-                let c = if k == ShapeKind::Tape { motion_core::paper::TAPE } else { Color::hex(0xFF3A0A) };
-                (Kind::Shape(ShapeProps::new(k, sw, sh)), Fill::solid(c))
+                let c = match k {
+                    ShapeKind::Tape => motion_core::paper::TAPE,
+                    k if k.is_detail() => ink,
+                    _ => Color::hex(0xFF3A0A),
+                };
+                let mut s = ShapeProps::new(k, sw, sh);
+                if k.is_detail() {
+                    // Trait de 4 pixels en Full HD ; chaque code-barres a ses propres traits.
+                    (s.inner, s.sides) = ((u / 1080.0 * 0.2).clamp(0.05, 1.0), id as u32);
+                }
+                (Kind::Shape(s), Fill::solid(c))
             }
             Element::Decor(style) => {
                 full = true;
@@ -624,6 +658,10 @@ impl Doc {
             // Sur une vidéo claire, un trait blanc a besoin d'une ombre.
             l.shadow = Some(Shadow { color: Color::BLACK.alpha(110), offset: vec2(0.0, u * 0.003), blur: u * 0.013 });
         }
+        if matches!(e, Element::Shape(k) if k.is_detail()) {
+            // C'est tout leur intérêt : ils se dessinent.
+            l.enter = Some(Motion::new(Preset::Draw, 0.8f32.min(l.len() as f32 * 0.5)));
+        }
         if e == Element::Shape(ShapeKind::Cross) {
             l.stroke = Some(Stroke { color: Color::hex(0xFF3A0A), width: u * 0.004 });
             l.fill = Fill::none();
@@ -667,6 +705,20 @@ impl Doc {
             && let Some(Kind::Image(_)) = self.scene().layer(id).map(|l| &l.kind)
         {
             let was = self.media_of(self.scene().layer(id).unwrap());
+            let l = self.scene().layer(id).unwrap();
+            let Kind::Image(p) = &l.kind else { unreachable!() };
+            // Une photo entière qui remplace un sujet détouré se détoure à son tour, et prend sa place.
+            let (mut mode, mut stand) = (p.cut.mode, None);
+            if let (Some(Media::Image(a)), Media::Image(b)) = (&was, &m)
+                && p.mount.is_none()
+                && mode != CutMode::Key
+            {
+                if a.has_holes() && !b.has_holes() {
+                    mode = CutMode::Auto;
+                }
+                stand = swap::place(a, p.cut.mode, p.size.v).filter(|_| mode == CutMode::Auto);
+            }
+            self.fits.retain(|f| !f.of(id));
             // Ce qui suivait un objet de l'ancienne image reste où il est.
             if !was.as_ref().is_some_and(|w| w.same(&m)) {
                 self.project.unhook_from(self.scene, &[id], t);
@@ -703,9 +755,11 @@ impl Doc {
                 Some(m) => (m.x, m.y, m.zoom) = (0.0, 0.0, 1.0),
                 None => p.size.map(|s| *s = fitted(*s, iw, ih)),
             }
-            let mode = p.cut.mode;
             let start = l.start;
             self.set_cut(id, mode, start);
+            if let Some(b) = stand {
+                self.fit_later(id, b);
+            }
             self.sel = Some(id);
             return id;
         }

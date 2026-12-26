@@ -13,6 +13,9 @@ export CFLAGS_x86_64_pc_windows_gnu=-D__LP64__
 export CXXSTDLIB_x86_64_pc_windows_gnu=static=stdc++
 libs=$(dirname "$($cxx -print-file-name=libstdc++.a)")
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$libs -C link-arg=-static"
+# Toujours dans ce dossier, avec les réglages du projet : sinon on emballerait un ancien .exe.
+export CARGO_TARGET_DIR="$PWD/target"
+unset $(env | sed -n 's/^\(CARGO_PROFILE_[A-Z0-9_]*\)=.*/\1/p') CARGO_INCREMENTAL 2>/dev/null || true
 cargo build --release --target $t -p motion-app
 exe=target/$t/release/MotionDesign.exe
 # Une DLL absente de Windows empêcherait le démarrage : on refuse de livrer.

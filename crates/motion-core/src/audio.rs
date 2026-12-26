@@ -18,7 +18,7 @@ use symphonia::core::meta::MetadataOptions;
 
 /// Cadence de travail, celle de la vidéo : les sons y sont ramenés à l'ouverture.
 pub const RATE: u32 = 48_000;
-pub const EXTENSIONS: [&str; 9] = ["mp3", "wav", "m4a", "aac", "ogg", "oga", "flac", "aif", "aiff"];
+pub const EXTENSIONS: [&str; 10] = ["mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff"];
 /// Au-delà, un son occuperait trop de mémoire.
 const MAX_MINUTES: usize = 20;
 /// Échantillons résumés par une valeur de l'onde : 5 ms.
@@ -278,6 +278,9 @@ pub struct Sound {
     /// Un bruitage : son moment fort, et ce à quoi il est attaché.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue: Option<Cue>,
+    /// La voix sur laquelle les mots de la vidéo sont calés.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub voice: bool,
 }
 
 pub const MIN_SOUND: f64 = 0.1;
@@ -301,6 +304,7 @@ impl Sound {
             muted: false,
             beat: None,
             cue: None,
+            voice: false,
         }
     }
 

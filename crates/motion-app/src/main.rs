@@ -7,6 +7,7 @@ mod engine;
 mod journey;
 mod mine;
 mod sound;
+mod swap;
 mod theme;
 mod tie;
 mod ui;

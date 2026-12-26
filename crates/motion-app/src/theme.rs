@@ -429,6 +429,18 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
 
 // ---------------------------------------------------------------- couleur
 
+/// Couleurs toujours proposées dans la palette.
+const READY: [(u32, &str); 8] = [
+    (0x232E65, "Bleu Zurcher"),
+    (0xC59A45, "Or Zurcher"),
+    (0x0A7F56, "Émeraude"),
+    (0xFF3A0A, "Orange vif"),
+    (0xF6C52A, "Jaune"),
+    (0xF1E3C6, "Papier"),
+    (0x141414, "Noir"),
+    (0xFFFFFF, "Blanc"),
+];
+
 /// Pastille de couleur ; un clic ouvre la palette. `swatches` : couleurs déjà dans le projet.
 pub fn color_button(ui: &mut Ui, c: &mut Color, swatches: &[Color], size: Vec2) -> bool {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -455,19 +467,27 @@ pub fn color_button(ui: &mut Ui, c: &mut Color, swatches: &[Color], size: Vec2) 
             *c = to(h);
         }
         ui.data_mut(|d| d.insert_temp(id, h));
-        if !swatches.is_empty() {
-            ui.label(weak("Couleurs du projet").small());
+        let mut row = |ui: &mut Ui, title: &str, list: &mut dyn Iterator<Item = (Color, &str)>| {
+            ui.label(weak(title).small());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                for s in swatches {
+                for (s, name) in list {
                     let (r, resp) = ui.allocate_exact_size(vec2(23.0, 23.0), Sense::click());
-                    ui.painter().rect(r, 5, c32(*s), Stroke::new(1.0, Color32::from_gray(90)), StrokeKind::Inside);
+                    ui.painter().rect(r, 5, c32(s), Stroke::new(1.0, Color32::from_gray(90)), StrokeKind::Inside);
+                    if !name.is_empty() {
+                        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+                    }
+                    let resp = if name.is_empty() { resp } else { resp.on_hover_text(name) };
                     if resp.clicked() {
                         *c = s.alpha(c.a.max(1));
                     }
                 }
             });
+        };
+        if !swatches.is_empty() {
+            row(ui, "Couleurs du projet", &mut swatches.iter().map(|s| (*s, "")));
         }
+        row(ui, "Couleurs prêtes", &mut READY.iter().map(|(h, n)| (Color::hex(*h), *n)));
         ui.horizontal(|ui| {
             ui.label("Code");
             let id = ui.scope_id().with("hex");

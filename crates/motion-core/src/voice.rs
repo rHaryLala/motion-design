@@ -1,5 +1,6 @@
 //! Caler la vidéo sur une voix : une ligne écrite par scène, et chaque mot apparaît quand il est dit.
 
+use crate::audio::Sound;
 use crate::model::*;
 use crate::presets::{Motion, Preset};
 use crate::scene::content_area;
@@ -14,8 +15,6 @@ const INTRO: f64 = 0.5;
 const REST: f64 = 1.5;
 /// Pause supposée avant une ligne qu'on n'a pas eu le temps de taper.
 const BREATH: f64 = 0.45;
-/// Deux mots ne tombent jamais ensemble, même si le doigt a rebondi.
-const APART: f64 = 0.04;
 /// Largeur visée d'une ligne, en lettres, et nombre de lignes au-dessus de la dernière.
 const ROW: usize = 18;
 const ROWS: usize = 3;
@@ -42,6 +41,37 @@ pub fn rows(line: &str) -> String {
     out.iter().map(|r| r.join(" ")).collect::<Vec<_>>().join("\n")
 }
 
+/// Coupe un texte en lignes courtes : à la ponctuation d'abord, puis tous les sept mots au plus.
+pub fn cut(text: &str) -> String {
+    const MOST: usize = 7;
+    let mut out: Vec<String> = Vec::new();
+    for line in lines(text) {
+        let mut part: Vec<&str> = Vec::new();
+        let mut parts = Vec::new();
+        for w in words(&line) {
+            part.push(w);
+            let least = if w.ends_with(['.', '!', '?', '…', ';', ':']) { 1 } else if w.ends_with(',') { 3 } else { usize::MAX };
+            if part.len() >= least {
+                parts.push(std::mem::take(&mut part));
+            }
+        }
+        parts.push(part);
+        for part in parts.iter().filter(|p| !p.is_empty()) {
+            let mut rest = &part[..];
+            for left in (1..=part.len().div_ceil(MOST)).rev() {
+                let mut n = rest.len().div_ceil(left);
+                // « le », « de » ou « à » va avec le mot d'après.
+                while left > 1 && n > 3 && rest[n - 1].chars().count() < 3 {
+                    n -= 1;
+                }
+                out.push(rest[..n].join(" "));
+                rest = &rest[n..];
+            }
+        }
+    }
+    out.join("\n")
+}
+
 impl Scene {
     /// Le texte dont les mots sont minutés.
     pub fn phrase(&self) -> Option<&Layer> {
@@ -51,6 +81,22 @@ impl Scene {
     fn phrase_mut(&mut self) -> Option<&mut Layer> {
         self.layers.iter_mut().find(|l| l.speech().is_some())
     }
+
+    /// Le mot géant d'une affiche répète la fin de sa phrase : quand elle passe de `old` à `new`, il la suit.
+    /// `w` : largeur de l'image, où il doit tenir.
+    pub fn follow(&mut self, old: &str, new: &str, w: f32) {
+        let (Some(old), Some(new)) = (ending(old), ending(new)) else { return };
+        if old == new {
+            return;
+        }
+        for l in self.layers.iter_mut().filter(|l| l.speech().is_none()) {
+            let Some(t) = l.text().filter(|t| t.text.trim().to_lowercase() == old.to_lowercase()) else { continue };
+            // « CHANCE » reste en capitales, « chance » reste en minuscules.
+            let capitals = t.text.chars().any(char::is_alphabetic) && t.text == t.text.to_uppercase();
+            let text = if capitals { new.to_uppercase() } else { new.into() };
+            retitle(l, &text, w);
+        }
+    }
 }
 
 impl Project {
@@ -58,6 +104,11 @@ impl Project {
     pub fn script(&self) -> String {
         let of = |s: &Scene| s.phrase().and_then(Layer::text).map(|t| words(&t.text).join(" "));
         self.scenes.iter().filter_map(of).collect::<Vec<_>>().join("\n")
+    }
+
+    /// La voix sur laquelle la vidéo est calée.
+    pub fn voice(&self) -> Option<&Sound> {
+        self.sounds.iter().find(|s| s.voice)
     }
 
     /// Nombre de scènes qui recevront la phrase : celles qui en ont une, sinon toutes.
@@ -77,20 +128,22 @@ impl Project {
         }
         let moments = moments(&lines, taps);
         self.fit_scenes(lines.len());
-        let h = self.height as f32;
+        let (w, h) = (self.width as f32, self.height as f32);
         for (line, s) in lines.iter().zip(self.scenes.iter_mut().filter(|s| s.phrase().is_some())) {
             let l = s.phrase_mut().unwrap();
             // Une ligne inchangée garde ses rangées.
-            if l.text().is_some_and(|t| words(&t.text) != words(line)) {
-                write(l, &rows(line), h);
-            }
+            let Some(old) = l.text().map(|t| t.text.clone()).filter(|t| words(t) != words(line)) else { continue };
+            write(l, &rows(line), h);
+            s.follow(&old, line, w);
         }
-        // Silence du début : une demi-seconde suffit.
-        let from = (moments[0][0] - INTRO).max(0.0);
+        // Silence du début : une demi-seconde suffit, et l'image arrive toujours un peu avant le premier mot.
+        let first = moments[0][0];
+        let from = (first - INTRO).max((first - LEAD).min(0.0));
         let start = self.place_words(&moments, from);
-        if let Some(s) = sound.and_then(|id| self.sounds.iter_mut().find(|s| s.id == id)) {
+        self.sounds.iter_mut().for_each(|s| s.voice = Some(s.id) == sound);
+        if let Some(s) = self.sounds.iter_mut().find(|s| s.voice) {
             let total = self.audios.get(&s.audio).map_or(s.offset + s.len, |a| a.duration());
-            (s.start, s.offset, s.cue, s.looped) = (start, from.min(total - 0.1).max(0.0), None, false);
+            (s.start, s.offset, s.cue, s.looped) = (start - from.min(0.0), from.min(total - 0.1).max(0.0), None, false);
             s.len = (total - s.offset).max(0.1);
             s.fade_out = 0.0;
         }
@@ -182,7 +235,8 @@ fn moments(lines: &[String], taps: &[f64]) -> Vec<Vec<f64>> {
         for i in 0..words(line).len() {
             let pause = if i == 0 { BREATH } else { SPOKEN_GAP as f64 };
             let t = taps.next().map(|t| (t - HAND).max(0.0)).unwrap_or_else(|| last.map_or(INTRO, |l| l + pause));
-            let t = last.map_or(t, |l| t.max(l + APART));
+            // Même si le doigt a rebondi, deux mots ne tombent pas ensemble.
+            let t = last.map_or(t, |l| t.max(l + SPOKEN_APART as f64));
             last = Some(t);
             row.push(t);
         }
@@ -213,6 +267,28 @@ fn write(l: &mut Layer, text: &str, h: f32) {
     for k in &mut l.pos.keys {
         k.v.y += dy;
     }
+}
+
+/// Le dernier mot d'une phrase, sans sa ponctuation.
+fn ending(text: &str) -> Option<&str> {
+    let bare = |w: &&str| !w.is_empty();
+    words(text).into_iter().rev().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).find(bare)
+}
+
+/// Change le mot d'un grand titre. Trop long pour l'image de largeur `w`, il rétrécit ; il retrouve sa taille
+/// avec un mot plus court. Un mot qui débordait exprès garde son débord.
+fn retitle(l: &mut Layer, text: &str, w: f32) {
+    let (area, x, k) = (content_area(l, 0.0), l.pos.v.x, l.scale.v.x.max(0.01));
+    let Kind::Text(t) = &mut l.kind else { return };
+    if l.name == t.text {
+        l.name = text.into();
+    }
+    if t.fit <= 0.0 {
+        // De combien le mot actuel pourrait grandir avant de toucher un bord, à une petite marge près.
+        let room = ((x - w * 0.02) / -area.x0.min(-1.0)).min((w * 0.98 - x) / area.x1.max(1.0)) / k;
+        t.fit = area.w() * room.max(1.0);
+    }
+    t.text = text.into();
 }
 
 /// Donne sa durée à une scène. Ce qui bougeait jusqu'à la fin continue de le faire.
@@ -275,7 +351,7 @@ fn blank(p: &Project, i: usize, id: u64) -> Layer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::{Audio, RATE, Sound, wav};
+    use crate::audio::{Audio, RATE, wav};
     use crate::templates;
     use std::sync::Arc;
 
@@ -320,6 +396,20 @@ mod tests {
     }
 
     #[test]
+    fn a_paragraph_is_cut_where_one_breathes() {
+        let text = "Ce n'est jamais une question de chance. Tu travailles, tu tombes, tu te relèves et tu avances vers le jour où tout devient possible !";
+        let cut = cut(text);
+        assert_eq!(cut.lines().next().unwrap(), "Ce n'est jamais une question de chance.");
+        assert_eq!(words(&cut), words(text));
+        for l in cut.lines() {
+            assert!(words(l).len() <= 8, "{l}");
+            assert!(words(l).last().unwrap().chars().count() > 2, "{l}");
+        }
+        assert_eq!(super::cut("un deux\n\ntrois"), "un deux\ntrois");
+        assert_eq!(super::cut("  "), "");
+    }
+
+    #[test]
     fn every_word_shows_when_the_voice_says_it() {
         let (mut p, id) = recorded(20.0);
         let text = "un deux trois\nquatre cinq\nsix sept huit";
@@ -337,6 +427,24 @@ mod tests {
         assert!((s.offset - 1.42).abs() < 1e-6 && s.start == 0.0 && s.cue.is_none());
         assert!((p.duration() - all[7] - REST).abs() < 1e-3);
         assert!((s.offset + s.len - 20.0).abs() < 1e-3);
+        assert_eq!(p.voice().map(|s| s.id), Some(id));
+    }
+
+    #[test]
+    fn a_voice_that_starts_at_once_waits_for_the_picture() {
+        let (mut p, id) = recorded(5.0);
+        let taps = [0.1, 0.6, 1.0];
+        p.speak("un deux\ntrois", &taps, Some(id)).unwrap();
+        let s = p.voice().unwrap();
+        assert!(s.offset == 0.0 && s.start > 0.1 && s.start <= LEAD, "{s:?}");
+        let all = heard(&p).concat();
+        assert!((all[0] - LEAD).abs() < 1e-3);
+        for (t, tap) in all.iter().zip(taps) {
+            assert!((t - s.start - (tap - HAND)).abs() < 1e-3, "{t} {tap}");
+        }
+        // Sans enregistrement, le premier appui est à zéro.
+        p.speak("un deux\ntrois", &[0.0, 0.5, 0.9], None).unwrap();
+        assert!((heard(&p).concat()[0] - LEAD).abs() < 1e-3 && p.voice().is_none());
     }
 
     #[test]
@@ -429,6 +537,34 @@ mod tests {
         p.speak(&script, &[], None).unwrap();
         assert_eq!((text(&p, 0), text(&p, 1).as_str()), (old, "vouloir"));
         assert!((top(&p) - before).abs() < 0.1, "{} au lieu de {before}", top(&p));
+    }
+
+    #[test]
+    fn the_giant_word_follows_the_end_of_the_phrase() {
+        let giants = |s: &Scene| -> Vec<String> {
+            let big = s.layers.iter().filter(|l| l.speech().is_none()).filter_map(Layer::text);
+            big.filter(|t| t.size > 200.0).map(|t| t.text.clone()).collect()
+        };
+        for (a, _) in Aspect::ALL {
+            let t = templates::ALL.iter().find(|t| t.name == "Affiches animées").unwrap();
+            let mut p = (t.build)(a);
+            let before = p.clone();
+            p.speak("un\nla plus belle des persévérances !\ntrois\nquatre\ncinq\nquelle fierté", &[], None).unwrap();
+            assert_eq!(giants(&p.scenes[1]), ["PERSÉVÉRANCES"]);
+            assert_eq!(giants(&p.scenes[5]), ["fierté"; 3]);
+            // Un mot plus long rétrécit : il tient dans l'image, ou garde la largeur du mot qui en débordait exprès.
+            let wide = |s: &Scene| -> f32 {
+                let big = |l: &&Layer| l.speech().is_none() && l.text().is_some_and(|t| t.size > 200.0);
+                s.layers.iter().filter(big).map(|l| (content_area(l, 0.0).x1 - content_area(l, 0.0).x0) * l.scale.v.x).fold(0.0, f32::max)
+            };
+            let (now, was) = (wide(&p.scenes[1]), wide(&before.scenes[1]));
+            assert!(now <= was.max(p.width as f32 * 0.96) + 0.5 && now > was * 0.9, "{a:?} {now} {was}");
+            p.speak(&before.script(), &[], None).unwrap();
+            for (i, s) in p.scenes.iter().enumerate() {
+                let same = |s: &Scene| s.layers.iter().filter(|l| l.speech().is_none()).map(|l| (l.text().map(|t| t.text.clone()), content_area(l, 0.0))).collect::<Vec<_>>();
+                assert_eq!(same(s), same(&before.scenes[i]), "{a:?} {i}");
+            }
+        }
     }
 
     #[test]

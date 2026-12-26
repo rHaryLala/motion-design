@@ -6,7 +6,7 @@ use crate::doc::{Drag, Element};
 use crate::engine::preview_fps;
 use crate::theme::*;
 use eframe::egui::*;
-use motion_core::{Dir, follow, Hook, Layer, MIN_SCENE, Prop, TransitionKind};
+use motion_core::{Dir, follow, Hook, Kind, Layer, MIN_SCENE, Prop, TransitionKind};
 use std::sync::Arc;
 
 pub struct State {
@@ -221,8 +221,10 @@ fn transition(app: &mut App, ui: &mut Ui, i: usize) {
 pub fn transition_controls(app: &mut App, ui: &mut Ui, i: usize) -> bool {
     let t = &mut app.doc.project.scenes[i].transition;
     let mut changed = false;
-    changed |= segmented(ui, &mut t.kind, &TransitionKind::ALL);
-    if matches!(t.kind, TransitionKind::Whip | TransitionKind::Panel | TransitionKind::Mosaic) {
+    for row in TransitionKind::ALL.chunks(4) {
+        changed |= segmented(ui, &mut t.kind, row);
+    }
+    if matches!(t.kind, TransitionKind::Whip | TransitionKind::Glide | TransitionKind::Panel | TransitionKind::Mosaic) {
         changed |= segmented(ui, &mut t.dir, &Dir::ALL);
     }
     if t.kind != TransitionKind::Cut {
@@ -677,7 +679,11 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
 
     // Entrée et sortie : zones plus sombres, dont le bord se tire.
     let shade = Color32::from_black_alpha(80);
-    let enter = l.enter.as_ref().map(|m| ((m.delay + m.dur) as f64).min(l.len()));
+    let said: Vec<(f64, String)> = l.speech().map_or(Vec::new(), |(t, _)| {
+        let all = motion_core::text::words(&t.text).into_iter().enumerate();
+        all.map(|(i, w)| (t.said(i) as f64, w.to_string())).collect()
+    });
+    let enter = l.enter.as_ref().filter(|_| said.is_empty()).map(|m| ((m.delay + m.dur) as f64).min(l.len()));
     let exit = l.exit.as_ref().map(|m| (m.dur as f64).min(l.len()));
     if let (Some(d), Some(m)) = (enter, &l.enter) {
         let a = pos2(ax.x(l.start + (m.delay as f64).min(d)), bar.bottom());
@@ -694,7 +700,7 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     }
     let tx = bar.left().max(zone.left()) + 9.0;
     let mut parts: Vec<&str> = Vec::new();
-    if let Some(m) = &l.enter {
+    if let Some(m) = l.enter.as_ref().filter(|_| said.is_empty()) {
         parts.push(m.preset.label());
     }
     if let Some(m) = &l.exit {
@@ -713,13 +719,21 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
         let q = Rect::from_center_size(pos2(tx + g.size().x / 2.0, bar.center().y), g.size() + vec2(10.0, 2.0));
         p.with_clip_rect(bar.shrink(2.0).intersect(p.clip_rect())).rect_filled(q, 4, Color32::from_black_alpha(130));
     }
-    p.with_clip_rect(bar.intersect(p.clip_rect())).text(
-        pos2(tx, bar.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::new(11.5, bold()),
-        ink,
-    );
+    let font = FontId::new(11.5, bold());
+    let inside = p.with_clip_rect(bar.intersect(p.clip_rect()));
+    if said.is_empty() {
+        inside.text(pos2(tx, bar.center().y), Align2::LEFT_CENTER, label, font.clone(), ink);
+    }
+    // Une phrase dite montre ses mots, chacun à son instant, s'il a la place de se lire.
+    for (i, (t, w)) in said.iter().enumerate() {
+        let x = ax.x(l.start + t);
+        let room = said.get(i + 1).map_or(bar.right(), |n| ax.x(l.start + n.0)) - x;
+        inside.vline(x, Rangef::new(bar.top() + 3.0, bar.bottom() - 3.0), Stroke::new(1.5, Color32::from_white_alpha(if on { 230 } else { 130 })));
+        let g = inside.layout_no_wrap(w.clone(), font.clone(), ink);
+        if g.size().x + 7.0 <= room {
+            inside.galley(pos2(x + 5.0, bar.center().y - g.size().y / 2.0), g, ink);
+        }
+    }
     if on {
         p.rect_stroke(bar, 6, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
     }
@@ -812,6 +826,31 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
             app.doc.sel = Some(id);
             app.preview(l.end - d - 0.3, l.end);
         }
+    }
+    // Repères des mots : la moitié basse de la barre, pour laisser le haut à ses bords.
+    for (i, (t, w)) in said.iter().enumerate() {
+        let x = ax.x(l.start + t);
+        let q = Rect::from_x_y_ranges(x - 4.0..=x + 4.0, bar.center().y - 1.0..=bar.bottom()).intersect(zone);
+        if q.width() <= 0.0 {
+            continue;
+        }
+        let k = ui.interact(q, ui.scope_id().with(("mot", id, i)), sense);
+        if k.hovered() || k.dragged() {
+            p.vline(x, bar.y_range(), Stroke::new(3.0, LIME));
+        }
+        if k.dragged() {
+            let v = (origin(ui, &k, *t) + moved(&k)).min(l.len() - 0.05);
+            change = Some(Box::new(move |l| {
+                if let Kind::Text(t) = &mut l.kind {
+                    t.say(i, (v * 100.0).round() as f32 / 100.0);
+                }
+            }));
+        }
+        if k.clicked() || k.drag_stopped() {
+            app.doc.sel = Some(id);
+            app.preview_word(l.start + t);
+        }
+        k.on_hover_cursor(CursorIcon::ResizeHorizontal).on_hover_text(format!("« {w} » : tire pour changer son moment"));
     }
     let resizing = |r: &Response| r.hovered() || r.dragged();
     if resizing(&left) || resizing(&right) {

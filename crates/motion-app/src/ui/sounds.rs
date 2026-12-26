@@ -718,10 +718,20 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         switch(ui, "Répéter jusqu'à la fin de la vidéo", &mut looped);
         ui.label(weak(format!("Fichier de {}", clock(total))));
     });
+    let mut words = false;
+    section(ui, "Voix", |ui| {
+        ui.label(weak(if s.voice {
+            "Les mots de la vidéo sont calés sur cette voix."
+        } else {
+            "Si c'est ta voix, chaque mot de ta phrase peut apparaître quand tu le dis."
+        }));
+        let name = if s.voice { "Refaire le calage des mots…" } else { "Caler les mots sur ce son…" };
+        words = ui.add(Button::new(name).min_size(vec2(ui.available_width(), 30.0))).clicked();
+    });
     let beat = app.doc.project.beat_of(&s);
     let (mut sync, mut hit) = (false, false);
     // Un bruitage n'a pas de rythme à montrer.
-    if beat.is_some() || total > 6.0 {
+    if !s.voice && (beat.is_some() || total > 6.0) {
         let on = app.tap.sound == s.id && app.reading();
         let audio = app.doc.project.audios.get(&s.audio).cloned();
         let taps = on.then_some(app.tap.at.len());
@@ -779,6 +789,9 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
     if hit {
         tap(app, id);
+    }
+    if words {
+        app.open_voice(Some(id));
     }
     if sync {
         app.sync(id);

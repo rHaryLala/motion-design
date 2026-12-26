@@ -372,8 +372,23 @@ impl TextProps {
             _ => 0.0,
         }
     }
+
+    /// Déplace le mot `i`, sans qu'il croise ses voisins.
+    pub fn say(&mut self, i: usize, t: f32) {
+        let n = crate::text::words(&self.text).len();
+        let all: Vec<f32> = (0..n).map(|k| self.said(k)).collect();
+        if i >= n {
+            return;
+        }
+        let lo = if i > 0 { all[i - 1] + SPOKEN_APART } else { 0.0 };
+        let hi = all.get(i + 1).map_or(f32::MAX, |t| t - SPOKEN_APART);
+        self.spoken = all;
+        self.spoken[i] = t.min(hi).max(lo);
+    }
 }
 
+/// Deux mots ne tombent jamais ensemble.
+pub const SPOKEN_APART: f32 = 0.04;
 /// Entre deux mots dont on ne connaît pas l'instant.
 pub const SPOKEN_GAP: f32 = 0.3;
 
@@ -1065,6 +1080,9 @@ impl Layer {
             let p = self.props_mut();
             with_prop!(p, prop, a => a.shift_keys(dt), ())
         }
+        if let Kind::Text(t) = &mut self.kind {
+            t.spoken.iter_mut().for_each(|t| *t += dt as f32);
+        }
     }
 
     /// Passage de vidéo montré par ce calque.
@@ -1255,6 +1273,32 @@ impl Asset {
     /// Sujet de la photo, s'il est déjà reconnu.
     pub fn mask_ready(&self) -> Option<&Mask> {
         self.mask.get()?.as_ref().ok()
+    }
+
+    /// Ce que l'image montre vraiment, de (0, 0) à (1, 1) : gauche, haut, droite, bas. Le contour de son sujet s'il
+    /// est reconnu et que `cut` le demande, sinon celui de ses points visibles.
+    pub fn bounds(&self, cut: bool) -> Option<[f32; 4]> {
+        let find = |w: usize, h: usize, seen: &dyn Fn(usize) -> bool| {
+            let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+            for i in (0..w * h).filter(|i| seen(*i)) {
+                let (x, y) = (i % w, i / w);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+            (x1 > x0).then(|| [x0 as f32 / w as f32, y0 as f32 / h as f32, x1 as f32 / w as f32, y1 as f32 / h as f32])
+        };
+        if cut {
+            let m = self.mask_ready()?;
+            return find(m.w, m.h, &|i| m.data[i] > 127);
+        }
+        let small = self.level(400.0 / self.image.width().max(self.image.height()) as f32);
+        find(small.width() as usize, small.height() as usize, &|i| small.pixels()[i].alpha() > 127)
+    }
+
+    /// Vrai si l'image a des parties vides : son sujet est déjà détouré.
+    pub fn has_holes(&self) -> bool {
+        let small = self.level(200.0 / self.image.width().max(self.image.height()) as f32);
+        let empty = small.pixels().iter().filter(|p| p.alpha() < 40).count();
+        empty * 50 > small.pixels().len()
     }
 
     /// Vrai s'il n'y a plus rien à attendre.
@@ -2306,6 +2350,55 @@ mod tests {
         p.scenes[0].set_duration(8.0);
         assert_eq!(p.scenes[0].layers[0].end, 3.0);
         assert_eq!(p.scenes[0].layers[1].end, 8.0);
+    }
+
+    #[test]
+    fn a_word_moves_between_its_neighbours() {
+        let mut t = TextProps::new("un deux trois", "Inter Tight", 400, 80.0);
+        t.spoken = vec![0.2, 0.9];
+        t.say(1, 0.5);
+        assert_eq!(t.spoken, [0.2, 0.5, 0.9 + SPOKEN_GAP]);
+        t.say(1, 9.0);
+        assert_eq!(t.spoken[1], 0.9 + SPOKEN_GAP - SPOKEN_APART);
+        t.say(1, 0.0);
+        assert_eq!(t.spoken[1], 0.2 + SPOKEN_APART);
+        t.say(0, -3.0);
+        t.say(7, 2.0);
+        assert_eq!((t.spoken[0], t.spoken.len()), (0.0, 3));
+    }
+
+    #[test]
+    fn words_keep_their_moment_when_the_start_is_trimmed() {
+        let mut l = text_layer(1);
+        l.start = 1.0;
+        let Kind::Text(t) = &mut l.kind else { unreachable!() };
+        t.spoken = vec![0.5, 2.0];
+        l.trim_start(2.0);
+        assert_eq!(l.text().unwrap().spoken, [-0.5, 1.0]);
+        l.trim_start(1.0);
+        assert_eq!(l.text().unwrap().spoken, [0.5, 2.0]);
+    }
+
+    #[test]
+    fn the_part_of_a_picture_that_shows_is_measured() {
+        let mut img = tiny_skia::Pixmap::new(400, 200).unwrap();
+        assert_eq!((Asset::plain(img.clone()).bounds(false), Asset::plain(img.clone()).has_holes()), (None, true));
+        for (i, p) in img.data_mut().chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i % 400, i / 400);
+            if (100..300).contains(&x) && y >= 50 {
+                p.copy_from_slice(&[9, 9, 9, 255]);
+            }
+        }
+        let a = Asset::plain(img.clone());
+        let b = a.bounds(false).unwrap();
+        for (x, y) in b.iter().zip([0.25, 0.25, 0.75, 1.0]) {
+            assert!((x - y).abs() < 0.01, "{b:?}");
+        }
+        assert!(a.has_holes() && a.bounds(true).is_none());
+        img.fill(tiny_skia::Color::WHITE);
+        let a = Asset::plain(img);
+        assert!(!a.has_holes());
+        assert_eq!(a.bounds(false), Some([0.0, 0.0, 1.0, 1.0]));
     }
 
     #[test]

@@ -34,6 +34,8 @@ struct Shared {
     cue: Mutex<Option<Cue>>,
     /// Son écouté seul, et son numéro : le même, relancé, repart du début.
     solo: Mutex<Option<(u64, Arc<Mix>)>>,
+    /// Quand le dernier son écouté seul est sorti des haut-parleurs, et son numéro.
+    heard: Mutex<Option<(u64, Instant)>>,
     trouble: Mutex<Option<String>>,
 }
 
@@ -89,6 +91,16 @@ impl Player {
         self.solos += 1;
         self.waiting = true;
         *lock(&self.shared.solo) = Some((self.solos, Arc::new(Mix::solo(a))));
+        _ = self.tx.send(Msg::Open);
+    }
+
+    /// Instant où le son lancé par `listen` a vraiment commencé à s'entendre.
+    pub fn heard(&self) -> Option<Instant> {
+        lock(&self.shared.heard).filter(|h| h.0 == self.solos).map(|h| h.1)
+    }
+
+    /// Ouvre la carte son d'avance : le prochain son part aussitôt.
+    pub fn wake(&self) {
         _ = self.tx.send(Msg::Open);
     }
 
@@ -165,6 +177,7 @@ fn build<T: SizedSample + FromSample<f32>>(
             let heard = Instant::now() + late.min(Duration::from_secs(1));
             r.fill(cue.as_ref(), heard, &mut buf);
             ear.add(lock(&shared.solo).clone(), heard, &mut buf);
+            *lock(&shared.heard) = ear.now.as_ref().map(|(n, c)| (*n, c.since));
             for (o, f) in out.chunks_mut(n).zip(&buf) {
                 for (c, v) in o.iter_mut().enumerate() {
                     *v = T::from_sample(match c {

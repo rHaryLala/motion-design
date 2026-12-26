@@ -8,6 +8,7 @@ pub mod retouch;
 pub mod sounds;
 pub mod stage;
 pub mod timeline;
+pub mod voice;
 
 use crate::doc::Drag;
 use eframe::egui::{DragAndDrop, Pos2, Rect, Ui};

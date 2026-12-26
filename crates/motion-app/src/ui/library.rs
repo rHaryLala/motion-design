@@ -118,8 +118,11 @@ fn elements(app: &mut App, ui: &mut Ui) {
     imports(app, ui);
     group(app, ui, templates::GROUPS[0], &[Drag::Element(Element::Logo)]);
     group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Label, Element::Ticker].map(Drag::Element));
-    let shapes: Vec<Drag> = ShapeKind::ALL.iter().map(|s| Drag::Element(Element::Shape(s.0))).collect();
-    group(app, ui, "Formes", &shapes);
+    for (name, detail) in [("Formes", false), ("Détails d'affiche", true)] {
+        let list = ShapeKind::ALL.iter().filter(|s| s.0.is_detail() == detail);
+        let list: Vec<Drag> = list.map(|s| Drag::Element(Element::Shape(s.0))).collect();
+        group(app, ui, name, &list);
+    }
     let mut decors: Vec<Drag> = DecorStyle::ALL.iter().map(|d| Drag::Element(Element::Decor(d.0))).collect();
     decors.push(Drag::Element(Element::Globe));
     group(app, ui, "Décors animés", &decors);
@@ -530,6 +533,9 @@ fn demo(item: Drag) -> Project {
         Kind::Shape(s) => {
             let k = if matches!(el, Element::Shape(ShapeKind::Cross)) { 2.6 } else { 1.5 };
             s.size.map(|s| *s = motion_core::vec2(s.x * k, s.y * k));
+            if s.shape.is_detail() {
+                s.inner = 0.36;
+            }
             if el == Element::Shape(ShapeKind::Line) {
                 s.size.map(|s| s.y = 8.0);
             }

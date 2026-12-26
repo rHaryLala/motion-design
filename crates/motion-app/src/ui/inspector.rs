@@ -6,13 +6,13 @@ use crate::doc::{Drag, Effect, Element};
 use crate::theme::*;
 use crate::tie;
 use eframe::egui::{self, *};
-use motion_core::presets::{LoopPreset, Preset, Unit};
+use motion_core::presets::{LoopPreset, Motion, Preset, Unit};
 use motion_core::follow;
 use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
     Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, ImageProps, Kind, LabelProps, MountStyle,
-    Layer, Next, PhotoTone, Prop, Ramp, ShapeKind, TextProps, TransitionKind, cloud, vec2 as v2,
+    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, TransitionKind, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
 
@@ -39,6 +39,7 @@ enum Act {
     Duplicate,
     See(f64, f64),
     Chase(Chase),
+    Voice,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -47,14 +48,43 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ScrollArea::vertical().id_salt(("reglages", id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 12.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let (at, before) = (app.doc.scene, spoken_text(app));
             match id {
                 Some(_) if app.doc.sound().is_some() => sounds::panel(app, ui),
                 Some(_) if app.doc.layer().is_some() => layer(app, ui),
                 _ => scene(app, ui),
             }
+            if at == app.doc.scene {
+                giant(app, ui, before);
+            }
             ui.add_space(24.0);
         });
     });
+}
+
+/// La phrase de l'affiche ouverte, avec son calque.
+fn spoken_text(app: &App) -> Option<(u64, String)> {
+    let l = app.doc.scene().phrase()?;
+    Some((l.id, l.text()?.text.clone()))
+}
+
+/// Quand la phrase vient d'être réécrite, le mot géant qui répète sa fin la suit.
+fn giant(app: &mut App, ui: &Ui, before: Option<(u64, String)>) {
+    let (Some((id, mut old)), Some((now, new))) = (before, spoken_text(app)) else { return };
+    if id != now || old == new {
+        return;
+    }
+    // Un champ vidé avant d'être réécrit ne fait pas oublier le mot à remplacer.
+    let kept = Id::unique(("phrase effacée", id));
+    if old.trim().is_empty() {
+        old = ui.data_mut(|d| d.remove_temp(kept)).unwrap_or(old);
+    }
+    if new.trim().is_empty() {
+        ui.data_mut(|d| d.insert_temp(kept, old));
+        return;
+    }
+    let w = app.doc.project.width as f32;
+    app.doc.scene_mut().follow(&old, &new, w);
 }
 
 // ---------------------------------------------------------------- briques
@@ -303,6 +333,10 @@ fn layer(app: &mut App, ui: &mut Ui) {
             Kind::Text(t) => {
                 section(ui, "Texte", |ui| text(ui, t, &mut app.focus_text, &mut l.name));
                 if t.ticker == 0.0 {
+                    let voice = section(ui, "Mot par mot", |ui| spoken(ui, t, &mut l.enter, l.end - l.start));
+                    if voice == Some(true) {
+                        act = Some(Act::Voice);
+                    }
                     section(ui, "Compteur", |ui| turning(ui, t, at.t, l.end - l.start));
                 }
             }
@@ -315,7 +349,9 @@ fn layer(app: &mut App, ui: &mut Ui) {
             }
             Kind::Shape(s) => {
                 section(ui, "Forme", |ui| {
-                    choice(ui, "Type", &mut s.shape, &ShapeKind::ALL);
+                    let detail = s.shape.is_detail();
+                    let list: Vec<_> = ShapeKind::ALL.into_iter().filter(|k| k.0.is_detail() == detail).collect();
+                    choice(ui, "Type", &mut s.shape, &list);
                     apair(ui, "Taille", &mut s.size, at, ["L  ", "H  "], false);
                     match s.shape {
                         ShapeKind::Rect => {
@@ -339,6 +375,13 @@ fn layer(app: &mut App, ui: &mut Ui) {
                         if num(ui, name, &mut s.inner, 2.0..=99.0, 100.0, " %") {
                             s.inner = s.inner.clamp(0.02, 0.995);
                         }
+                    }
+                    if s.shape == ShapeKind::Barcode {
+                        if ui.button("Autre code").clicked() {
+                            s.sides = s.sides.wrapping_add(1);
+                        }
+                    } else if detail && num(ui, "Épaisseur", &mut s.inner, 1.0..=20.0, 20.0, "") {
+                        s.inner = s.inner.clamp(0.03, 1.0);
                     }
                     if s.shape == ShapeKind::Paper {
                         if num(ui, "Déchirure", &mut s.inner, 2.0..=100.0, 100.0, " %") {
@@ -471,6 +514,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
         Some(Act::Brush) => app.open_retouch(before.id),
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
+        Some(Act::Voice) => app.open_voice(None),
         Some(Act::Chase(c)) => {
             let (id, now) = (before.id, app.scene_time());
             match c {
@@ -637,6 +681,37 @@ fn text(ui: &mut Ui, t: &mut TextProps, focus: &mut bool, name: &mut String) {
     }
 }
 
+/// Un texte dit par une voix : ses mots arrivent un à un. Renvoie vrai pour ouvrir « Ma voix ».
+fn spoken(ui: &mut Ui, t: &mut TextProps, enter: &mut Option<Motion>, len: f64) -> bool {
+    let mut on = !t.spoken.is_empty();
+    if switch(ui, "Un mot après l'autre", &mut on) {
+        let n = motion_core::text::words(&t.text).len().max(1);
+        // Même un long texte est dit avant la fin du calque.
+        let gap = SPOKEN_GAP.min((len as f32 - 0.6).max(0.1) / n as f32);
+        t.spoken = if on { (0..n).map(|i| 0.1 + i as f32 * gap).collect() } else { Vec::new() };
+        if on && enter.is_none() {
+            *enter = Some(Motion::new(Preset::Blur, 0.3));
+        }
+    }
+    let mut voice = false;
+    if on {
+        ui.label(weak("Tire les repères des mots sur la barre du calque pour changer leur moment.").size(12.0));
+        voice = wide_button(ui, "Caler les mots sur ma voix…");
+    }
+    if t.text.contains('\n') || t.punch.is_some() {
+        let mut big = t.punch.is_some();
+        if switch(ui, "Dernière ligne à part", &mut big) {
+            t.punch = big.then(|| Punch { scale: 1.5, weight: t.weight.max(800) });
+        }
+    }
+    if let Some(p) = &mut t.punch {
+        num(ui, "Sa taille", &mut p.scale, 50.0..=400.0, 100.0, " %");
+        p.scale = p.scale.clamp(0.2, 8.0);
+        heavy(ui, "Sa graisse", &t.font, &mut p.weight);
+    }
+    voice
+}
+
 /// Le texte qui en devient un autre : 2026, puis 2027.
 fn turning(ui: &mut Ui, t: &mut TextProps, now: f64, len: f64) {
     let mut on = t.next.is_some();
@@ -662,15 +737,16 @@ fn face(ui: &mut Ui, font: &mut String, heavy: &mut u16) {
         label(ui, "Police", LABEL);
         font_picker(ui, font);
     });
-    if let Some(f) = fonts().families.iter().find(|f| f.name == *font) {
-        let near = |w: u16| f.weights.iter().copied().min_by_key(|x| x.abs_diff(w)).unwrap_or(w);
-        let mut w = near(*heavy);
-        if f.weights.len() > 1 {
-            let list: Vec<(u16, &str)> = f.weights.iter().map(|w| (*w, weight(*w))).collect();
-            if choice(ui, "Graisse", &mut w, &list) {
-                *heavy = w;
-            }
-        }
+    self::heavy(ui, "Graisse", font, heavy);
+}
+
+/// Graisses que possède la police.
+fn heavy(ui: &mut Ui, name: &str, font: &str, now: &mut u16) {
+    let Some(f) = fonts().families.iter().find(|f| f.name == *font).filter(|f| f.weights.len() > 1) else { return };
+    let mut w = f.weights.iter().copied().min_by_key(|x| x.abs_diff(*now)).unwrap_or(*now);
+    let list: Vec<(u16, &str)> = f.weights.iter().map(|w| (*w, weight(*w))).collect();
+    if choice(ui, name, &mut w, &list) {
+        *now = w;
     }
 }
 
@@ -870,6 +946,8 @@ fn place(ui: &mut Ui, l: &mut Layer, at: At) {
 
 fn motions(ui: &mut Ui, l: &mut Layer, act: &mut Option<Act>) {
     let is_text = matches!(l.kind, Kind::Text(_));
+    // Les mots d'une phrase dite arrivent à leur instant : ni attente, ni cascade.
+    let said = l.speech().is_some();
     let len = l.len() as f32;
     let (start, end, rest) = (l.start, l.end, l.rest_time());
     for exit in [false, true] {
@@ -904,13 +982,13 @@ fn motions(ui: &mut Ui, l: &mut Layer, act: &mut Option<Act>) {
                 *act = Some(Act::See(a, b));
             }
             let Some(m) = m else { return };
-            num(ui, "Durée", &mut m.dur, 0.1..=3.0, 1.0, " s");
+            num(ui, if said && !exit { "Par mot" } else { "Durée" }, &mut m.dur, 0.1..=3.0, 1.0, " s");
             m.dur = m.dur.clamp(0.05, len);
-            if !exit {
+            if !exit && !said {
                 num(ui, "Attente", &mut m.delay, 0.0..=4.0, 1.0, " s");
                 m.delay = m.delay.clamp(0.0, (len - 0.05).max(0.0));
             }
-            if is_text {
+            if is_text && (exit || !said) {
                 choice(ui, "Par", &mut m.unit, &Unit::ALL);
                 if m.unit != Unit::Whole {
                     num(ui, "Cascade", &mut m.stagger, 0.0..=100.0, 100.0, " %");
@@ -1133,17 +1211,31 @@ fn scene(app: &mut App, ui: &mut Ui) {
     });
 
     // Tous les textes au même endroit : le moyen le plus rapide de personnaliser un modèle.
-    let texts: Vec<u64> =
-        app.doc.scene().layers.iter().filter(|l| l.text().is_some() && !l.locked).map(|l| l.id).collect();
+    // La phrase d'une affiche passe avant ses petites mentions.
+    let mut texts: Vec<&Layer> = app.doc.scene().layers.iter().filter(|l| l.text().is_some() && !l.locked).collect();
+    texts.sort_by_key(|l| l.speech().is_none());
+    // Un mot répété s'écrit une seule fois et change partout. La phrase, elle, reste toujours à part.
+    let mut groups: Vec<(Vec<u64>, &str)> = Vec::new();
+    for l in texts {
+        let t = l.text().unwrap();
+        let alone = l.speech().is_some() || t.next.is_some() || t.text.trim().is_empty();
+        match groups.iter_mut().find(|g| !alone && g.1 == t.text) {
+            Some(g) => g.0.push(l.id),
+            None => groups.push((vec![l.id], if alone { "" } else { &t.text })),
+        }
+    }
+    let texts: Vec<Vec<u64>> = groups.into_iter().map(|g| g.0).collect();
     if !texts.is_empty() {
         section(ui, "Textes de la scène", |ui| {
-            for id in texts {
+            for ids in texts {
+                let id = ids[0];
                 let l = app.doc.scene_mut().layer_mut(id).unwrap();
                 let Kind::Text(t) = &mut l.kind else { continue };
                 let old = t.text.replace('\n', " ");
                 let rows = t.text.lines().count().max(1);
                 let e = TextEdit::multiline(&mut t.text).id_salt(id).desired_rows(rows).desired_width(f32::INFINITY);
-                if ui.add(e).changed() && l.name == old {
+                let new = ui.add(e).changed().then(|| t.text.clone());
+                if new.is_some() && l.name == old {
                     l.name = t.text.replace('\n', " ");
                 }
                 if let Some(n) = &mut t.next {
@@ -1152,6 +1244,19 @@ fn scene(app: &mut App, ui: &mut Ui) {
                         ui.add(TextEdit::singleline(&mut n.text).id_salt((id, "ensuite")).desired_width(f32::INFINITY));
                     });
                 }
+                for (twin, new) in ids[1..].iter().zip(std::iter::repeat(new)) {
+                    if let (Some(Kind::Text(t)), Some(new)) = (app.doc.scene_mut().layer_mut(*twin).map(|l| &mut l.kind), new) {
+                        t.text = new;
+                    }
+                }
+            }
+        });
+    }
+    if app.doc.project.scenes.iter().any(|s| s.phrase().is_some()) {
+        section(ui, "Ma voix", |ui| {
+            ui.label(weak("Importe ton enregistrement et écris ta phrase : chaque mot apparaît quand tu le dis.").size(12.0));
+            if wide_button(ui, "Caler les mots sur ma voix…") {
+                app.open_voice(None);
             }
         });
     }
@@ -1178,16 +1283,15 @@ fn scene(app: &mut App, ui: &mut Ui) {
             ui.label(weak("Changer une couleur ici la change partout.").size(12.0));
             let mut swap = None;
             ui.horizontal_wrapped(|ui| {
-                // Les teintes translucides (ombres, voiles) se règlent sur leur calque.
-                for c in sw.iter().filter(|c| c.a == 255) {
-                    let mut x = *c;
+                // Les teintes translucides (ombres, voiles) suivent leur couleur pleine.
+                for (c, mut x) in app.doc.colours() {
                     if color_button(ui, &mut x, &[], vec2(32.0, 32.0)) {
-                        swap = Some((*c, x));
+                        swap = Some((c, x));
                     }
                 }
             });
             if let Some((a, b)) = swap {
-                app.doc.project.replace_color(a, b);
+                app.doc.recolour(a, b);
             }
         });
     }

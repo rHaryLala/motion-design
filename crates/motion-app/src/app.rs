@@ -5,7 +5,7 @@ use crate::engine::{Engine, preview_fps};
 use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
-use crate::ui::{export, home, inspector, library, retouch, sounds, stage, timeline};
+use crate::ui::{export, home, inspector, library, retouch, sounds, stage, timeline, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -50,6 +50,8 @@ enum FileMsg {
     /// Vidéo choisie à la place de celle qu'on ne trouvait plus.
     Found(Result<Media, String>, Arc<Video>),
     Sound(Result<Arc<Audio>, String>, Option<u64>),
+    /// Enregistrement choisi dans « Ma voix ».
+    Voice(Result<Arc<Audio>, String>),
     /// Bruitage lu, et son moment fort.
     Cue(Result<(Arc<Audio>, f64), String>, Then),
     /// Fichiers à garder dans « Mes sons ».
@@ -84,6 +86,7 @@ pub enum Dialog {
     Unsaved(Next),
     Shortcuts,
     Retouch,
+    Voice,
     /// Des vidéos du projet ne sont plus là où elles étaient.
     Lost,
 }
@@ -135,7 +138,7 @@ pub struct App {
     /// Toute modification pose une image clé.
     pub rec: bool,
     pub engine: Engine,
-    player: Player,
+    pub player: Player,
     pub thumbs: Thumbs,
     pub stage: stage::State,
     pub library: library::State,
@@ -146,6 +149,7 @@ pub struct App {
     pub home: home::State,
     pub dialog: Dialog,
     pub retouch: Option<retouch::State>,
+    pub voice: Option<voice::State>,
     /// Projet dont les détourages de vidéo ont été demandés.
     cut_for: Option<Project>,
     /// Demande de placer le curseur dans le champ de texte du calque choisi.
@@ -208,6 +212,7 @@ impl App {
             home: home::State::new(),
             dialog: Dialog::None,
             retouch: None,
+            voice: None,
             cut_for: None,
             focus_text: false,
             ppp: 1.0,
@@ -253,7 +258,7 @@ impl App {
         self.timeline = Default::default();
         self.export.path = None;
         self.dialog = Dialog::None;
-        (self.retouch, self.cut_for) = (None, None);
+        (self.retouch, self.voice, self.cut_for) = (None, None, None);
         self.autosave = (Instant::now(), self.doc.project.clone());
         self.go_scene(opening(&self.doc.project));
         self.prepare_videos();
@@ -316,6 +321,25 @@ impl App {
         if self.retouch.is_some() {
             self.dialog = Dialog::Retouch;
         }
+    }
+
+    /// Ouvre « Ma voix », pour caler les mots de la vidéo sur un enregistrement.
+    pub fn open_voice(&mut self, on: Option<u64>) {
+        self.play = None;
+        self.player.hush();
+        self.mine.ear = None;
+        self.doc.commit();
+        self.voice = Some(voice::State::new(self, on));
+        self.dialog = Dialog::Voice;
+    }
+
+    pub fn ask_voice(&mut self) {
+        self.ask(|d, tx| {
+            let d = d.set_title("Choisir l'enregistrement de ta voix").add_filter("Sons", &EXTENSIONS);
+            if let Some(p) = d.pick_file() {
+                _ = tx.send(FileMsg::Voice(mine::read(&p)));
+            }
+        });
     }
 
     /// Prépare le son des vidéos ralenties ou accélérées, une fois la souris relâchée : pendant qu'on tire
@@ -482,7 +506,10 @@ impl App {
     fn add(&mut self, m: Media, on: Option<u64>, at: Option<motion_core::Vec2>) {
         let empty = self.doc.scene().layers.is_empty();
         let length = if let Media::Video(v) = &m { Some(v.duration) } else { None };
-        self.doc.import(m, on, at, if on.is_some() { self.scene_time() } else { 0.0 });
+        let id = self.doc.import(m, on, at, if on.is_some() { self.scene_time() } else { 0.0 });
+        if self.doc.fits.iter().any(|f| f.of(id)) {
+            self.say("Ta photo se détoure toute seule. Encore un instant…");
+        }
         self.prepare_videos();
         if let Some(d) = length {
             // La scène a pu changer de durée : on reste dedans.
@@ -673,6 +700,14 @@ impl App {
         let (a, b) = (s + a.clamp(0.0, d), s + b.clamp(0.0, d - 0.001));
         let back = self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time);
         self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(back), loud: false });
+    }
+
+    /// Fait entendre le passage de la vidéo qui entoure un mot, puis revient à l'image de départ.
+    pub fn preview_word(&mut self, lt: f64) {
+        let t = self.doc.project.scene_start(self.doc.scene) + lt;
+        let (a, b) = ((t - 0.7).max(0.0), (t + 0.6).min(self.doc.project.duration() - 0.001));
+        self.player.hush();
+        self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(self.time), loud: true });
     }
 
     /// Joue le moment où tombe un bruitage, avec le son.
@@ -1136,6 +1171,8 @@ impl App {
                     self.doc.add_sound(a, on, self.time);
                 }
                 FileMsg::Sound(Ok(_), _) => {}
+                FileMsg::Voice(Ok(a)) => self.voice.iter_mut().for_each(|s| s.take(a.clone())),
+                FileMsg::Voice(Err(e)) => self.fail(e),
                 FileMsg::Sound(Err(e), _) => self.fail(e),
                 FileMsg::Media(Err(e), ..) | FileMsg::Found(Err(e), _) => self.fail(e),
             }
@@ -1143,6 +1180,14 @@ impl App {
         // Fichiers glissés depuis l'Explorateur.
         let files = ctx.input(|i| i.raw.dropped_files.clone());
         if files.is_empty() {
+            return;
+        }
+        if self.dialog == Dialog::Voice {
+            // Un enregistrement lâché sur la fenêtre « Ma voix » est cette voix.
+            let list = files.iter().map(|f| f.path().to_path_buf());
+            if let Some(p) = list.into_iter().find(|p| is_sound(p)) {
+                self.in_background(move |tx| _ = tx.send(FileMsg::Voice(mine::read(&p))));
+            }
             return;
         }
         if self.over_mine(ctx) {
@@ -1327,6 +1372,7 @@ impl App {
             }
             Dialog::Lost => self.lost(ctx),
             Dialog::Retouch => retouch::show(self, ctx),
+            Dialog::Voice => voice::show(self, ctx),
             Dialog::Shortcuts => {
                 let r = Modal::new(Id::unique("aide")).frame(modal()).show(ctx, |ui| {
                     ui.set_width(560.0);
@@ -1343,6 +1389,7 @@ impl App {
                             "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
                             "Glisse « Étiquette » sur un objet : le point le suit, relié à ton titre. « Suivre un objet » fait de même pour un texte, une photo ou un logo.",
                             "Modèle « Rétrospective » : dépose toutes tes photos d'un coup, ou leur dossier. La caméra les traverse.",
+                            "Modèle « Affiches animées » : « Caler les mots sur ma voix » fait apparaître chaque mot quand tu le dis.",
                             "Onglet « Sons » : clique pour écouter un bruitage, glisse-le sur un titre et il tombe quand le titre arrive. Il le suit partout.",
                             "Tes propres sons : importe-les dans « Mes sons », ils y restent pour tous tes projets.",
                             "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
@@ -1620,6 +1667,10 @@ impl eframe::App for App {
 
         if self.open {
             self.doc.tidy();
+            self.doc.settle();
+            if !Popup::is_any_open(&ctx) {
+                self.doc.trial = None;
+            }
             // Une étape d'annulation par geste terminé, pas par pixel ni par lettre.
             let down = ctx.input(|i| i.pointer.any_down());
             if ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Key { .. }))) {
