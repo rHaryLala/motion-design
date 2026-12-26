@@ -19,5 +19,6 @@ rust_h265 = "0.5.0"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 fdk-aac = "0.8.0"
 flate2 = "1"
-rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format", "contrib"] }
 rten-tensor = "0.28"
+motion-voice = { path = "../motion-voice" }

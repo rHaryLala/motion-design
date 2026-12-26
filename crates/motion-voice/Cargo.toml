@@ -1,0 +1,4 @@
+[package]
+name = "motion-voice"
+version.workspace = true
+edition.workspace = true

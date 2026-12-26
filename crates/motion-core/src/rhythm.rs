@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// Analyse à 24 kHz : au-delà, il n'y a rien d'utile au rythme.
 const HALF: usize = 2;
-const WINDOW: usize = 512;
+pub(crate) const WINDOW: usize = 512;
 /// 5 ms.
 const HOP: usize = 120;
 /// Mesures d'attaque par seconde.
@@ -359,7 +359,7 @@ fn attacks(pcm: &[[i16; 2]]) -> Vec<f32> {
 }
 
 /// Transformée de Fourier rapide, sur place.
-fn fft(z: &mut [(f32, f32); WINDOW], wheel: &[(f32, f32)]) {
+pub(crate) fn fft(z: &mut [(f32, f32); WINDOW], wheel: &[(f32, f32)]) {
     let bits = WINDOW.trailing_zeros();
     for i in 0..WINDOW {
         let j = i.reverse_bits() >> (usize::BITS - bits);

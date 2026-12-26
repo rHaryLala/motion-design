@@ -1399,6 +1399,7 @@ dependencies = [
  "fontdb",
  "image",
  "jpeg-encoder",
+ "motion-voice",
  "openh264",
  "rten",
  "rten-tensor",
@@ -1411,6 +1412,10 @@ dependencies = [
  "symphonia-opus",
  "tiny-skia",
 ]
+
+[[package]]
+name = "motion-voice"
+version = "0.1.0"
 
 [[package]]
 name = "moxcms"

@@ -1,0 +1,3 @@
+Deux phrases lues, pour vérifier que le moteur d'écoute comprend le français et l'anglais.
+Elles viennent de FLEURS (Google), https://huggingface.co/datasets/google/fleurs, licence CC BY 4.0.
+Elles ont seulement été compressées.
