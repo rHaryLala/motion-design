@@ -579,7 +579,7 @@ pub fn thought(b: &mut Build, _: u32) {
     let fit = b.by(966.0, 1700.0, 966.0);
     let [(y0, s0), (y1, s1), (y2, s2)] = b.by(
         [(470.0, 318.0), (775.0, 372.0), (1120.0, 422.0)],
-        [(188.0, 262.0), (410.0, 262.0), (690.0, 600.0)],
+        [(188.0, 262.0), (410.0, 262.0), (717.0, 590.0)],
         [(205.0, 300.0), (439.0, 300.0), (716.0, 423.0)],
     );
     let l = b.text("L'ÉTERNEL", BIG, 400, s0, PAPER, x, y0);
@@ -594,7 +594,7 @@ pub fn thought(b: &mut Build, _: u32) {
     tune(l, Align::Left, 0.0, fit);
     l.enter = Some(Motion::new(Preset::Reveal, 0.6).by(Unit::Letter, 0.3).delay(1.9));
     b.hit(Sfx::Impact, 0.55, 0.0);
-    let (tx, ty, size) = b.by((66.0, 1420.0, 92.0), (860.0, 430.0, 80.0), (64.0, 926.0, 50.0));
+    let (tx, ty, size) = b.by((66.0, 1420.0, 92.0), (860.0, 410.0, 80.0), (64.0, 926.0, 50.0));
     let l = b.text("JE NE MANQUERAI\nDE RIEN.", BOLD, 900, size, PAPER, tx, ty);
     tune(l, Align::Left, -30.0, per(a, 950.0, 980.0, 700.0));
     leading(l, 1.02);
