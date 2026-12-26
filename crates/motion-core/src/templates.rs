@@ -11,8 +11,8 @@ use crate::{Ease, Key};
 use std::sync::{Arc, OnceLock};
 
 mod hooks;
+mod intros;
 mod journey;
-mod mosaic;
 mod reel;
 mod school;
 mod stories;
@@ -27,32 +27,44 @@ pub struct Template {
 /// Bleu Zurcher, la couleur principale des modèles de l'université.
 pub const BLUE: Color = Color::hex(0x2246D2);
 
-pub const GROUPS: [&str; 6] = ["Université Zurcher", "Hooks", "Histoires", "Affiches", "Titres", "News"];
+pub const GROUPS: [&str; 7] = ["Université Zurcher", "Intros de logo", "Hooks", "Histoires", "Affiches", "Titres", "News"];
 
 pub const ALL: &[Template] = &[
     Template {
-        name: "Logo animé",
-        about: "Pour ouvrir ou finir une vidéo",
+        name: "Inscriptions",
+        about: "Le mot se répète et se découpe, puis les filières et le contact",
         group: "Université Zurcher",
-        build: |a| one("Logo animé", a, school::logo),
-    },
-    Template {
-        name: "Intro mosaïque",
-        about: "L'image arrive par carreaux, avec tes visages",
-        group: "Université Zurcher",
-        build: |a| project("Intro mosaïque", a, &[mosaic::dark, mosaic::program, mosaic::faces, mosaic::meeting, mosaic::call]),
-    },
-    Template {
-        name: "Inscriptions ouvertes",
-        about: "L'annonce, les filières et le contact",
-        group: "Université Zurcher",
-        build: |a| project("Inscriptions ouvertes", a, &[school::open, school::fields, school::contact]),
+        build: |a| project("Inscriptions", a, &[school::open, school::fields, school::contact]),
     },
     Template {
         name: "Événement",
-        about: "La date, l'heure et le lieu",
+        about: "Une photo plein cadre, un grand titre, puis la date et le lieu",
         group: "Université Zurcher",
-        build: |a| one("Événement", a, school::event),
+        build: |a| project("Événement", a, &[school::event, school::date]),
+    },
+    Template {
+        name: "Journal du campus",
+        about: "Un mur d'images comme au journal télévisé, puis tes informations",
+        group: "Université Zurcher",
+        build: |a| project("Journal du campus", a, &[school::wall, school::story]),
+    },
+    Template {
+        name: "Histoire",
+        about: "Une photo d'archive peinte au pinceau, et l'année qui tourne",
+        group: "Université Zurcher",
+        build: |a| project("Histoire", a, &[school::past, school::past]),
+    },
+    Template {
+        name: "Diplômés",
+        about: "Une personne détourée devant un titre géant, puis son portrait",
+        group: "Université Zurcher",
+        build: |a| project("Diplômés", a, &[school::graduates, school::graduate]),
+    },
+    Template {
+        name: "Pensée de la semaine",
+        about: "Un verset qui remplit l'image, mot après mot",
+        group: "Université Zurcher",
+        build: |a| one("Pensée de la semaine", a, school::thought),
     },
     Template {
         name: "Affiches Zurcher",
@@ -61,22 +73,28 @@ pub const ALL: &[Template] = &[
         build: reel::zurcher,
     },
     Template {
-        name: "Portrait d'étudiant",
-        about: "Une photo et une phrase qui marque",
-        group: "Université Zurcher",
-        build: |a| one("Portrait d'étudiant", a, school::portrait),
+        name: "Logo en relief",
+        about: "Gros plans sur les bords, puis le logo entier sur fond blanc",
+        group: "Intros de logo",
+        build: |a| project("Logo en relief", a, &[intros::close, intros::close, intros::whole]),
     },
     Template {
-        name: "Pensée de la semaine",
-        about: "Un verset ou une phrase, au calme",
-        group: "Université Zurcher",
-        build: |a| one("Pensée de la semaine", a, school::thought),
+        name: "Logo dessiné",
+        about: "Le trait se dessine sur un mur, puis les couleurs arrivent",
+        group: "Intros de logo",
+        build: |a| one("Logo dessiné", a, intros::drawn),
     },
     Template {
-        name: "Félicitations",
-        about: "Les diplômés, sous les confettis",
-        group: "Université Zurcher",
-        build: |a| project("Félicitations", a, &[school::congrats, school::graduate]),
+        name: "Logo cinéma",
+        about: "Une lumière chaude et de la poussière, dans le noir",
+        group: "Intros de logo",
+        build: |a| one("Logo cinéma", a, intros::cinema),
+    },
+    Template {
+        name: "Logo rapide",
+        about: "Deux secondes, pour ouvrir une vidéo courte",
+        group: "Intros de logo",
+        build: |a| one("Logo rapide", a, intros::quick),
     },
     Template {
         name: "Notification",
@@ -284,7 +302,8 @@ enum Picture {
     Class,
     Sport,
     Graduate,
-    /// Détouré.
+    /// Plus aucun modèle ne s'en sert, mais des projets déjà enregistrés la montrent.
+    #[allow(dead_code)]
     Portrait,
     /// Quatre visages cadrés à la même hauteur.
     FaceA,
@@ -552,6 +571,13 @@ impl Build<'_> {
     /// Le logo de l'université, toujours entier et à ses proportions.
     fn logo(&mut self, size: f32, x: f32, y: f32) -> &mut Layer {
         self.image("Logo Zurcher", logo(), size, size, None, x, y)
+    }
+
+    /// Sujet détouré, à sa hauteur `h`.
+    fn cutout(&mut self, p: Picture, h: f32, x: f32, y: f32) -> &mut Layer {
+        let a = picture(p);
+        let w = h * a.image.width() as f32 / a.image.height() as f32;
+        self.image("Photo", a, w, h, None, x, y)
     }
 
     fn sound(&mut self, s: Sfx, volume: f32, on: Hook, nudge: f64) {
@@ -1283,7 +1309,7 @@ mod tests {
     }
 
     fn new_ones() -> impl Iterator<Item = (&'static Template, Project)> {
-        let mine = ALL.iter().filter(|t| GROUPS[..3].contains(&t.group));
+        let mine = ALL.iter().filter(|t| GROUPS[..4].contains(&t.group));
         mine.flat_map(|t| Aspect::ALL.map(|(a, _)| (t, (t.build)(a))))
     }
 
@@ -1300,6 +1326,10 @@ mod tests {
                     seen += 1;
                     let z = i.size.at(0.0);
                     assert!((z.x / z.y - 1.0).abs() < 1e-6 && i.mount.is_none() && i.look == PhotoLook::default(), "{}", t.name);
+                    // Un gros plan est coupé exprès : l'intro montre ensuite le logo entier.
+                    if z.x > p.width.min(p.height) as f32 * 1.5 {
+                        continue;
+                    }
                     let q = crate::scene::layer_proj(&p, l, l.len());
                     let b = crate::scene::content_area(l, l.len()).mapped(&q);
                     let inside = b.x0 > 15.0 && b.y0 > 15.0 && b.x1 < p.width as f32 - 15.0 && b.y1 < p.height as f32 - 15.0;
@@ -1307,7 +1337,7 @@ mod tests {
                 }
             }
         }
-        assert!(seen >= 18, "{seen} logos");
+        assert!(seen >= 24, "{seen} logos");
     }
 
     #[test]
@@ -1353,8 +1383,8 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), n);
         // Ajouté deux fois, le logo n'est qu'une fois dans le fichier.
-        let mut q = build("Logo animé");
-        q.insert_from(build("Logo animé"), 1);
+        let mut q = build("Pensée de la semaine");
+        q.insert_from(build("Pensée de la semaine"), 1);
         assert_eq!(q.assets.len(), 1);
     }
 }

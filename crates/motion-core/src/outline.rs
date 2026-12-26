@@ -97,7 +97,8 @@ impl Outline {
             // Les grands traits partent les premiers et prennent leur temps.
             let from = 0.55 * (i as f32 / n).sqrt();
             let dur = 0.25 + 0.2 * (l.len / 2.0).min(1.0);
-            let p = crate::Ease::Smooth.apply(((part - from) / dur).clamp(0.0, 1.0));
+            // Le crayon part tout de suite et ralentit en finissant son trait.
+            let p = crate::Ease::Out.apply(((part - from) / dur).clamp(0.0, 1.0));
             if p <= 0.0 {
                 continue;
             }

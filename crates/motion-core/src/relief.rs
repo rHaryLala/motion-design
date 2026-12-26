@@ -37,8 +37,9 @@ pub struct Lit {
     /// Vers la lumière, puis à mi-chemin entre elle et l'œil.
     to: [f32; 3],
     half: [f32; 3],
-    /// Éclairage d'une surface plate vue de face.
+    /// Éclairage d'une surface plate, et le reflet qu'elle prendrait en se tournant vers la lumière.
     flat: f32,
+    sheen: f32,
     /// Centre de la tache de lumière, compté depuis le centre de l'image, en côtés de l'image.
     spot: (f32, f32),
     dim: f32,
@@ -73,7 +74,9 @@ impl Relief {
             light: [l.r, l.g, l.b].map(|v| v as f32 / 255.0),
             to,
             half,
-            flat: RISE / (1.0f32 + RISE * RISE).sqrt(),
+            // Tournée vers la lumière, une surface plate garde sa couleur au lieu de blanchir.
+            flat: (RISE / (1.0f32 + RISE * RISE).sqrt()).max(to[2]),
+            sheen: half[2].max(0.0).powi(42) * 0.9,
             spot: (s * 0.43, -c * 0.43),
             dim: self.dim.clamp(0.0, 1.0),
             gloss: self.gloss.clamp(0.0, 2.0),
@@ -87,7 +90,7 @@ impl Lit {
     pub fn shine(&self, px: &mut [f32; 4], slope: [f32; 2], at: (f32, f32)) {
         let n = unit([-slope[0] * self.height, -slope[1] * self.height, 1.0]);
         let part = dot(n, self.to).max(0.0) / self.flat;
-        let edge = dot(n, self.half).max(0.0).powi(42) * 0.85 * self.gloss;
+        let edge = (dot(n, self.half).max(0.0).powi(42) - self.sheen).max(0.0) * 0.85 * self.gloss;
         // Reflets d'un métal poli : ils ne se voient que sur les couleurs moyennes et colorées, dorures en tête.
         let a = px[3].max(1.0);
         let col = [px[0] / a, px[1] / a, px[2] / a];
@@ -178,5 +181,26 @@ impl Slopes {
             let (top, low) = (v(a) + (v(b) - v(a)) * ax, v(c) + (v(d) - v(c)) * ax);
             (top + (low - top) * ay) / FINE
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flat_face_turned_to_the_light_keeps_its_colour() {
+        for turn in [-38.0f32, -15.0, 0.0, 15.0, 38.0] {
+            for angle in [-130.0f32, -90.0, 0.0, 90.0, 120.0] {
+                let (s, c) = turn.to_radians().sin_cos();
+                let plane = M3 { x: [c, 0.0, s], y: [0.0, 1.0, 0.0], z: [-s, 0.0, c], ..M3::ID };
+                let lit = Relief { angle: angle.into(), gloss: 1.0, ..Relief::default() }.at(0.0, &plane);
+                for v in [0.0f32, 90.0] {
+                    let mut px = [v, v, v, 255.0];
+                    lit.shine(&mut px, [0.0, 0.0], (0.0, 0.0));
+                    assert!(px[0] < v + 26.0, "{v} devient {} (incliné de {turn}, lumière à {angle})", px[0]);
+                }
+            }
+        }
     }
 }
