@@ -2,7 +2,7 @@
 //! Un son appartient à toute la vidéo ; la piste montre ce qu'on en entend dans la scène affichée.
 
 use super::inspector::{num, section, slide64};
-use super::{dropped, hovering, stage};
+use super::{captions, dropped, hovering, stage};
 use super::timeline::{Axis, nearest, stick, thinned};
 use crate::app::{App, Then};
 use crate::doc::Drag;
@@ -10,7 +10,7 @@ use crate::mine;
 use crate::theme::*;
 use eframe::egui::{self, *};
 use motion_core::cue::{self, arrives};
-use motion_core::{Beat, Hook, Sound};
+use motion_core::{Beat, Hook, Sound, Source};
 use motion_core::audio::MIN_SOUND;
 
 /// Tempo en train d'être tapé.
@@ -452,7 +452,7 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
         ui.close();
     }
     if ui.button("Couper à la tête de lecture (S)").clicked() {
-        app.doc.split(t);
+        app.split();
         ui.close();
     }
     if ui.button("Dupliquer").clicked() {
@@ -720,6 +720,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     });
     let mut words = false;
     section(ui, "Voix", |ui| {
+        captions::button(app, ui, Source::Sound(s.audio));
         ui.label(weak(if s.voice {
             "Les mots de la vidéo sont calés sur cette voix."
         } else {

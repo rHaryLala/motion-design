@@ -1,6 +1,6 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
 
-use super::{film, sounds, timeline};
+use super::{captions, film, sounds, timeline};
 use crate::app::{App, Pick};
 use crate::doc::{Drag, Effect, Element};
 use crate::theme::*;
@@ -52,6 +52,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             match id {
                 Some(_) if app.doc.sound().is_some() => sounds::panel(app, ui),
                 Some(_) if app.doc.layer().is_some() => layer(app, ui),
+                Some(_) if app.doc.caption().is_some() => captions::panel(app, ui),
                 _ => scene(app, ui),
             }
             if at == app.doc.scene {
@@ -222,7 +223,7 @@ fn acolor(ui: &mut Ui, name: &str, a: &mut Anim<Color>, at: At, sw: &[Color]) {
     });
 }
 
-fn color_row(ui: &mut Ui, name: &str, c: &mut Color, sw: &[Color]) {
+pub(super) fn color_row(ui: &mut Ui, name: &str, c: &mut Color, sw: &[Color]) {
     ui.horizontal(|ui| {
         label(ui, name, LABEL);
         let w = ui.available_width();
@@ -230,7 +231,7 @@ fn color_row(ui: &mut Ui, name: &str, c: &mut Color, sw: &[Color]) {
     });
 }
 
-fn choice<T: PartialEq + Copy>(ui: &mut Ui, name: &str, v: &mut T, list: &[(T, &str)]) -> bool {
+pub(super) fn choice<T: PartialEq + Copy>(ui: &mut Ui, name: &str, v: &mut T, list: &[(T, &str)]) -> bool {
     ui.horizontal(|ui| {
         label(ui, name, LABEL);
         let now = list.iter().find(|x| x.0 == *v).map_or("", |x| x.1);
@@ -732,7 +733,7 @@ fn turning(ui: &mut Ui, t: &mut TextProps, now: f64, len: f64) {
 }
 
 /// Police et graisse.
-fn face(ui: &mut Ui, font: &mut String, heavy: &mut u16) {
+pub(super) fn face(ui: &mut Ui, font: &mut String, heavy: &mut u16) {
     ui.horizontal(|ui| {
         label(ui, "Police", LABEL);
         font_picker(ui, font);

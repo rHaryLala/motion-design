@@ -3,6 +3,7 @@
 
 use crate::swap::{self, Fit, Trial};
 use motion_core::audio::MIN_SOUND;
+use motion_core::captions::{Caption, Look, Shown};
 use motion_core::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
 use motion_core::*;
 use std::path::PathBuf;
@@ -164,9 +165,13 @@ const HISTORY: usize = 200;
 pub struct Doc {
     pub project: Project,
     pub path: Option<PathBuf>,
-    /// Scène affichée, et calque ou son choisi.
+    /// Scène affichée, et calque, son ou sous-titre choisi.
     pub scene: usize,
     pub sel: Option<u64>,
+    /// Quand la voix d'un sous-titre est coupée ou passe deux fois : le morceau choisi.
+    pub piece: usize,
+    /// Les sous-titres sont à redécouper, une fois le geste fini.
+    recut: bool,
     /// État après la dernière action terminée.
     committed: Project,
     undo: Vec<Project>,
@@ -230,6 +235,7 @@ struct Tie {
 enum Clip {
     Layer(Layer, Option<Media>, Vec<(Sound, Arc<Audio>)>, Option<Tie>),
     Sound(Sound, Arc<Audio>),
+    Caption(String, Option<Look>),
 }
 
 impl Doc {
@@ -241,6 +247,8 @@ impl Doc {
             path,
             scene: 0,
             sel: None,
+            piece: 0,
+            recut: false,
             undo: Vec::new(),
             redo: Vec::new(),
             clipboard: None,
@@ -276,7 +284,7 @@ impl Doc {
         }
         self.scene = self.scene.min(self.project.scenes.len() - 1);
         self.project.place_cues();
-        if self.layer().is_none() && self.sound().is_none() {
+        if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() {
             self.sel = None;
         }
     }
@@ -322,6 +330,7 @@ impl Doc {
     }
 
     pub fn undo(&mut self) {
+        self.settle_captions();
         self.commit();
         if let Some(p) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.project, p));
@@ -893,6 +902,10 @@ impl Doc {
 
     /// `now` : instant affiché, dans la scène. Ce qui suivait un calque supprimé reste où il est à cet instant.
     pub fn delete(&mut self, now: f64) {
+        if self.caption().is_some() {
+            self.project.drop_caption(self.sel.unwrap_or_default(), self.piece);
+            self.sel = None;
+        }
         if let Some(id) = self.sel.take() {
             self.project.unhook_from(self.scene, &[id], now);
             self.scene_mut().layers.retain(|l| l.id != id);
@@ -931,8 +944,22 @@ impl Doc {
         self.scene_mut().layers.insert(i + 1, l);
     }
 
-    pub fn split(&mut self, t: f64) {
-        let Some(id) = self.sel else { return };
+    /// Coupe en deux ce qui est choisi. Faux si un sous-titre ne peut pas l'être là.
+    pub fn split(&mut self, t: f64) -> bool {
+        let Some(id) = self.sel else { return true };
+        if self.caption().is_some() {
+            let at = self.project.scene_start(self.scene) + t;
+            let new = self.project.split_caption(id, self.piece, at);
+            if new.is_some() {
+                (self.sel, self.piece) = (new, 0);
+            }
+            return new.is_some();
+        }
+        self.split_other(id, t);
+        true
+    }
+
+    fn split_other(&mut self, id: u64, t: f64) {
         let new = self.project.new_id();
         let at = self.project.scene_start(self.scene) + t;
         if let Some(i) = self.project.sounds.iter().position(|s| s.id == id) {
@@ -966,6 +993,10 @@ impl Doc {
             self.clipboard = Some(Clip::Sound(s.clone(), a.clone()));
             return Some(name);
         }
+        if let Some((c, s)) = self.caption().zip(self.shown()) {
+            self.clipboard = Some(Clip::Caption(s.text.clone(), c.look.clone()));
+            return Some(s.text);
+        }
         let l = self.layer().cloned()?;
         let name = l.name.clone();
         let media = self.media_of(&l);
@@ -993,6 +1024,17 @@ impl Doc {
                 }
                 self.sel = Some(s.id);
                 self.project.sounds.push(s);
+                return;
+            }
+            Some(Clip::Caption(text, look)) => {
+                let at = self.project.scene_start(self.scene) + t;
+                if let Some(id) = self.project.add_caption(at) {
+                    self.project.write_caption(id, 0, &text);
+                    if let Some(c) = self.project.captions.as_mut().and_then(|t| t.get_mut(id)) {
+                        c.look = look;
+                    }
+                    (self.sel, self.piece) = (Some(id), 0);
+                }
                 return;
             }
             None => return,
@@ -1034,6 +1076,73 @@ impl Doc {
         }
         self.sel = Some(l.id);
         self.scene_mut().layers.push(l);
+    }
+
+    // ------------------------------------------------------------ sous-titres
+
+    pub fn caption(&self) -> Option<&Caption> {
+        self.project.captions.as_ref()?.get(self.sel?)
+    }
+
+    /// Le sous-titre choisi, tel qu'il passe dans la vidéo.
+    pub fn shown(&self) -> Option<Shown> {
+        let c = self.caption()?.id;
+        self.project.subtitles().into_iter().find(|s| s.id == c && s.piece == self.piece)
+    }
+
+    pub fn pick(&mut self, s: &Shown) {
+        (self.sel, self.piece) = (Some(s.id), s.piece);
+    }
+
+    /// Après une retouche, le morceau tenu a pu changer de rang : on le retrouve à sa place.
+    pub fn pick_near(&mut self, t: f64) {
+        let far = |s: &Shown| (s.start - t).abs().min((s.end - t).abs());
+        let all = self.project.subtitles();
+        let own = || all.iter().filter(|s| Some(s.id) == self.sel);
+        if let Some(s) = own().chain(all.iter().filter(|_| own().next().is_none())).min_by(|a, b| far(a).total_cmp(&far(b))) {
+            self.pick(&s.clone());
+        }
+    }
+
+    /// L'apparence qu'on règle : celle du sous-titre choisi s'il a la sienne, sinon celle de tous.
+    pub fn look(&self) -> Option<&Look> {
+        self.project.look_of(self.caption()?.id)
+    }
+
+    pub fn set_look(&mut self, look: Look) {
+        let id = self.sel;
+        let Some(t) = &mut self.project.captions else { return };
+        match id.and_then(|id| t.get_mut(id)).and_then(|c| c.look.as_mut()) {
+            Some(own) => *own = look,
+            None => self.recut |= self.project.set_look(look),
+        }
+    }
+
+    /// Donne au sous-titre choisi sa propre apparence, ou lui rend celle de tous.
+    pub fn own_look(&mut self, own: bool) {
+        let id = self.sel;
+        let Some(t) = &mut self.project.captions else { return };
+        let all = t.look.clone();
+        if let Some(c) = id.and_then(|id| t.get_mut(id)) {
+            c.look = own.then_some(all);
+        }
+    }
+
+    /// Redécoupe selon le style. Le sous-titre choisi reste celui qu'on voit au même moment.
+    pub fn recut_captions(&mut self) {
+        let at = self.shown().map(|s| s.start);
+        self.project.recut();
+        self.recut = false;
+        if let Some(t) = at {
+            self.pick_near(t);
+        }
+    }
+
+    /// À la fin d'un geste : le découpage suit la nouvelle taille des lettres.
+    pub fn settle_captions(&mut self) {
+        if std::mem::take(&mut self.recut) {
+            self.recut_captions();
+        }
     }
 
     // ------------------------------------------------------------ sons
@@ -2045,6 +2154,73 @@ mod tests {
         let e = cue_on(&mut d, Sfx::Click, None, 0.2);
         d.add_sound(noise(1.0), None, 0.0);
         assert_eq!(d.cue_lanes(), [vec![a, b, e], vec![c]]);
+    }
+
+    /// Une voix de dix secondes, un mot par demi-seconde.
+    fn spoken() -> (Doc, Vec<Shown>) {
+        let mut d = doc();
+        d.project.scenes[0].duration = 12.0;
+        let id = d.add_sound(noise(10.0), None, 0.0);
+        let of = Source::Sound(d.sound_mut(id).unwrap().audio);
+        let word = |(i, w): (usize, &str)| {
+            let at = i as f64 * 0.5 + if i > 3 { 2.0 } else { 0.0 };
+            listen::Heard { text: w.into(), from: at, to: at + 0.4 }
+        };
+        let words: Vec<_> = "Nous sommes venus étudier. La vie est simple ici.".split(' ').enumerate().map(word).collect();
+        assert_eq!(d.project.caption_words(of, &words), 2);
+        d.commit();
+        let all = d.project.subtitles();
+        d.pick(&all[0]);
+        (d, all)
+    }
+
+    fn lines(d: &Doc) -> Vec<String> {
+        d.project.subtitles().into_iter().map(|s| s.text).collect()
+    }
+
+    #[test]
+    fn a_caption_is_cut_copied_deleted_and_restored_like_a_layer() {
+        let (mut d, all) = spoken();
+        d.tidy();
+        assert_eq!(d.shown().as_ref(), Some(&all[0]));
+        // Avant le premier mot, il n'y a rien à couper.
+        assert!(!d.split(0.01));
+        assert!(d.split(1.0) && d.commit());
+        assert_eq!(lines(&d), ["Nous sommes", "venus étudier.", "La vie est simple ici."]);
+        assert_eq!(d.shown().unwrap().text, "venus étudier.");
+        assert_eq!(d.copy(0.0).unwrap(), "venus étudier.");
+        d.delete(0.0);
+        assert!(d.commit() && d.sel.is_none());
+        assert_eq!(lines(&d), ["Nous sommes", "La vie est simple ici."]);
+        d.paste(8.0);
+        assert!((d.shown().unwrap().start - 8.0).abs() < 1e-6);
+        assert_eq!(lines(&d)[2], "venus étudier.");
+        (0..3).for_each(|_| d.undo());
+        assert_eq!(lines(&d), ["Nous sommes venus étudier.", "La vie est simple ici."]);
+        assert!(d.sel.is_none());
+        // Les autres calques et les sons n'ont pas bougé.
+        assert_eq!(d.project.sounds.len(), 1);
+    }
+
+    #[test]
+    fn a_style_changes_all_the_captions_or_only_one() {
+        let (mut d, _) = spoken();
+        let (w, h) = (d.project.width, d.project.height);
+        d.set_look(Look::new(Style::Single, w, h));
+        // Le découpage attend la fin du geste, et le choix reste au même endroit.
+        assert_eq!(lines(&d).len(), 2);
+        d.settle_captions();
+        assert!(lines(&d).len() > 2);
+        assert!(d.shown().unwrap().start < 0.1);
+        d.own_look(true);
+        let mine = Look { color: Color::hex(0xFF0000), ..d.look().unwrap().clone() };
+        d.set_look(mine.clone());
+        let id = d.sel.unwrap();
+        let other = d.project.subtitles().into_iter().find(|s| s.id != id).unwrap();
+        assert_eq!(d.project.look_of(id), Some(&mine));
+        assert_ne!(d.project.look_of(other.id), Some(&mine));
+        d.own_look(false);
+        assert_eq!(d.project.look_of(id), d.project.look_of(other.id));
     }
 
     #[test]

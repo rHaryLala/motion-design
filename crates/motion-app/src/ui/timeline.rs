@@ -1,6 +1,6 @@
 //! En bas : la bande des scènes, les calques de la scène affichée sur leur règle de temps, et les sons.
 
-use super::{dropped, film, hovering, sounds, stage};
+use super::{captions, dropped, film, hovering, sounds, stage};
 use crate::app::{App, Then};
 use crate::doc::{Drag, Element};
 use crate::engine::preview_fps;
@@ -16,6 +16,8 @@ pub struct State {
     rename: Option<(u64, String)>,
     /// Dernier calque choisi, pour l'amener à l'écran quand le choix change.
     seen: Option<u64>,
+    /// Passage de la vidéo à amener à l'écran.
+    pub(super) reveal: Option<(f64, f64)>,
     /// Musique qui donne le rythme de la vidéo, et ses temps, comptés depuis le début de la vidéo.
     pub(super) music: Option<u64>,
     pub(super) beats: Arc<Beats>,
@@ -35,7 +37,7 @@ impl Beats {
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, from: 0.0, rename: None, seen: None, music: None, beats: Default::default() }
+        State { zoom: 1.0, from: 0.0, rename: None, seen: None, reveal: None, music: None, beats: Default::default() }
     }
 }
 
@@ -275,18 +277,28 @@ fn layers(app: &mut App, ui: &mut Ui) {
 
     // Ctrl+molette : zoom autour de la souris ; molette horizontale ou Maj : défilement.
     let base = (track.width() - 16.0).max(50.0) / dur as f32;
+    // Une longue vidéo se grossit jusqu'à voir chaque mot.
+    let most = (240.0 / base).max(30.0);
     if let Some(m) = ui.ctx().pointer_latest_pos().filter(|m| track.contains(*m)) {
         let (z, s) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
         let st = &mut app.timeline;
         if z != 1.0 {
             let old = Axis { x0: track.left() + 4.0, from: st.from, px: base * st.zoom };
             let t = old.t(m.x);
-            st.zoom = (st.zoom * z).clamp(1.0, 30.0);
+            st.zoom = (st.zoom * z).clamp(1.0, most);
             st.from = t - ((m.x - old.x0) / (base * st.zoom)) as f64;
         }
         st.from -= (s.x / (base * st.zoom)) as f64;
     }
+    zoom_buttons(app, ui, pos2(track.left(), all.top() + 13.0), dur, most);
     let visible = dur / app.timeline.zoom as f64;
+    let (now, start) = (app.scene_time(), app.doc.project.scene_start(app.doc.scene));
+    if let Some(from) = app.timeline.reveal.take().and_then(|(a, b)| turned(app.timeline.from, visible, a - start, b - start)) {
+        app.timeline.from = from;
+    } else if app.reading() && turned(app.timeline.from, visible, now, now).is_some() {
+        // La vue tourne la page pour suivre la lecture.
+        app.timeline.from = now - visible * 0.03;
+    }
     app.timeline.from = app.timeline.from.clamp(0.0, (dur - visible).max(0.0));
     let ax = Axis { x0: track.left() + 4.0, from: app.timeline.from, px: base * app.timeline.zoom };
 
@@ -297,8 +309,10 @@ fn layers(app: &mut App, ui: &mut Ui) {
     (app.timeline.music, app.timeline.beats) = (music.map(|s| s.id), Arc::new(Beats(beats)));
 
     ruler(app, ui, all, track, ax);
-    let split = all.bottom() - sounds::height(app, all.height() - 26.0);
-    let body = Rect::from_min_max(pos2(all.left(), all.top() + 26.0), pos2(all.right(), split));
+    let split = all.bottom() - sounds::height(app, all.height() - 26.0 - captions::height(app));
+    let top = Rect::from_min_size(all.min + vec2(0.0, 26.0), vec2(all.width(), captions::height(app)));
+    captions::lane(app, ui, top, track, ax);
+    let body = Rect::from_min_max(pos2(all.left(), top.bottom()), pos2(all.right(), split));
     let mut ui2 = ui.new_child(UiBuilder::new().max_rect(body));
     let scene = app.doc.scene().id;
     ScrollArea::vertical().id_salt(("calques", scene, app.doc.project.name.as_str().to_owned())).auto_shrink([false, false]).show(&mut ui2, |ui| {
@@ -317,11 +331,39 @@ fn layers(app: &mut App, ui: &mut Ui) {
     ui.allocate_rect(all, Sense::hover());
 }
 
+/// Nouveau début de la vue pour montrer ce passage, s'il n'y est pas déjà.
+fn turned(from: f64, visible: f64, a: f64, b: f64) -> Option<f64> {
+    let mid = (a + b) / 2.0;
+    (mid < from || mid > from + visible).then(|| a - (visible * 0.15).min(((visible - (b - a)) / 2.0).max(0.0)))
+}
+
+/// Grossir la timeline autour de la tête de lecture, sans connaître Ctrl + molette.
+fn zoom_buttons(app: &mut App, ui: &mut Ui, right: Pos2, dur: f64, most: f32) {
+    let zoom = app.timeline.zoom;
+    for (x, i, k, tip) in [(-18.0, Icon::ZoomIn, 1.6, "Agrandir la timeline (Ctrl + molette)"), (-41.0, Icon::ZoomOut, 1.0 / 1.6, "Réduire la timeline")] {
+        let on = if k > 1.0 { zoom < most * 0.99 } else { zoom > 1.01 };
+        let r = Rect::from_center_size(right + vec2(x, 0.0), Vec2::splat(22.0));
+        let b = ui.interact(r, ui.scope_id().with(tip), if on { Sense::click() } else { Sense::hover() });
+        let c = if !on { Color32::from_gray(60) } else if b.hovered() { Color32::WHITE } else { WEAK };
+        icon(ui.painter(), r.shrink(2.5), i, c);
+        b.widget_info(|| WidgetInfo::labeled(Role::Button, on, tip));
+        if b.on_hover_text(tip).clicked() {
+            let st = &mut app.timeline;
+            let old = dur / st.zoom as f64;
+            st.zoom = (st.zoom * k).clamp(1.0, most);
+            let now = app.time - app.doc.project.scene_start(app.doc.scene);
+            let st = &mut app.timeline;
+            let at = if (st.from..=st.from + old).contains(&now) { now } else { st.from + old / 2.0 };
+            st.from = at - (at - st.from) * (dur / st.zoom as f64) / old;
+        }
+    }
+}
+
 fn ruler(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
     let r = Rect::from_min_size(all.min, vec2(all.width(), 26.0));
     let p = ui.painter().clone();
     let name = app.doc.scene().name.clone();
-    p.with_clip_rect(Rect::from_min_size(r.min, vec2(NAMES - 40.0, 26.0))).text(
+    p.with_clip_rect(Rect::from_min_size(r.min, vec2(NAMES - 58.0, 26.0))).text(
         r.left_center() + vec2(14.0, 0.0),
         Align2::LEFT_CENTER,
         name,
@@ -903,6 +945,16 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_turns_only_when_the_passage_is_out_of_sight() {
+        assert_eq!(turned(10.0, 20.0, 12.0, 15.0), None);
+        // Un bloc à moitié visible ne fait pas sauter la vue.
+        assert_eq!(turned(10.0, 20.0, 8.0, 14.0), None);
+        assert_eq!(turned(10.0, 20.0, 40.0, 44.0), Some(37.0));
+        assert_eq!(turned(10.0, 20.0, 2.0, 4.0), Some(-1.0));
+        assert_eq!(turned(10.0, 20.0, 40.0, 70.0), Some(40.0));
+    }
 
     #[test]
     fn time_and_position_are_inverse_of_each_other() {

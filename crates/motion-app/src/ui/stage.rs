@@ -1,16 +1,17 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
-use super::{dropped, hovering};
+use super::{captions, dropped, hovering};
 use crate::app::{App, Then, file_pos, is_project, is_sound, is_video};
 use crate::doc::{Drag, Element, covers};
 use crate::theme::*;
 use crate::tie;
 use eframe::egui::*;
+use motion_core::captions::{Look, SIZES};
 use motion_core::follow::{self, resolve};
 use motion_core::geom::{Box2, Proj};
 use motion_core::scene::{content_area, layer_proj};
 use motion_core::video::For;
-use motion_core::{CutMode, FillMode, Hook, Kind, Layer, Project, Scene, vec2 as v2};
+use motion_core::{CutMode, FillMode, Hook, Kind, Layer, Project, Scene, Source, vec2 as v2};
 use std::sync::Arc;
 
 type P = (f32, f32);
@@ -111,6 +112,9 @@ enum Grab {
     Texts { center: P, from: P, area: Box2 },
     /// Coin des textes d'une étiquette, dont le bout du trait reste en place.
     Letters { size: f32, corner: P, fixed: P },
+    /// Sous-titre glissé, ou tiré par un coin.
+    Words { look: Look, area: Box2, from: P },
+    Size { look: Look, center: P, corner: P },
     Pan(Vec2),
 }
 
@@ -678,8 +682,40 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
         }
     }
 
+    // Le sous-titre passe par-dessus tous les calques, et la caméra de la scène ne le touche pas.
+    let still = Cam { drift: 1.0, ..whole };
+    let words = motion_core::captions::area(&app.doc.project, app.time);
+    let words = words.filter(|_| app.doc.project.captions.as_ref().is_some_and(|t| !t.locked));
+    if let (Some((s, b)), Some(look)) = (&words, words.as_ref().and_then(|w| app.doc.project.look_of(w.0.id))) {
+        let r = Rect::from_min_max(still.to_screen((b.x0, b.y0)), still.to_screen((b.x1, b.y1))).expand(5.0);
+        let inside = mouse.is_some_and(|m| r.contains(m));
+        let free = over.is_none() && app.stage.grab.is_none();
+        if app.doc.sel == Some(s.id) {
+            p.rect_stroke(r, 2, Stroke::new(1.5, LIME), StrokeKind::Middle);
+            for (i, c) in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].into_iter().enumerate() {
+                let hot = free && mouse.is_some_and(|m| m.distance(c) < 11.0);
+                p.circle(c, if hot { 7.0 } else { 5.5 }, Color32::WHITE, Stroke::new(2.0, LIME.lerp_to_gamma(DARK, 0.35)));
+                if hot {
+                    over = Some(Grab::Size { look: look.clone(), center: b.center(), corner: still.from_screen(c) });
+                    cursor = if i % 2 == 0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw };
+                }
+            }
+        } else if inside && free {
+            p.rect_stroke(r, 2, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7)), StrokeKind::Middle);
+        }
+        if over.is_none()
+            && let Some(m) = mouse.filter(|_| inside)
+        {
+            over = Some(Grab::Words { look: look.clone(), area: *b, from: still.from_screen(m) });
+            cursor = CursorIcon::Move;
+        }
+    }
+    let on_words = matches!(over, Some(Grab::Words { .. } | Grab::Size { .. }));
+    let words = words.filter(|_| on_words).map(|w| w.0);
+
     // Survol d'un autre calque.
     let under = mouse.and_then(|m| hit(&app.doc.project, app.doc.scene(), lt, whole.from_screen(m), whole.px(3.0)));
+    let under = if on_words { words.as_ref().map(|s| s.id) } else { under };
     if over.is_none()
         && app.stage.grab.is_none()
         && let Some(l) = under.and_then(|id| app.doc.scene().layer(id))
@@ -701,6 +737,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
         } else if !resp.drag_started_by(PointerButton::Primary) {
             None
         } else if over.is_some() {
+            words.iter().for_each(|s| app.doc.pick(s));
             over
         } else if let Some(m) = press {
             // Un seul geste suffit pour choisir un calque et le déplacer.
@@ -715,6 +752,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     }
     if resp.dragged()
         && let Some(m) = mouse.or(ui.ctx().pointer_latest_pos())
+        && !place_words(app, still, still.from_screen(m), shift, p)
     {
         // Le calque a pu être choisi par ce geste.
         let own = app.doc.layer().and_then(|l| whole.on(app, l, lt)).unwrap_or(whole);
@@ -725,13 +763,51 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     }
     if resp.clicked() || resp.secondary_clicked() {
         app.doc.sel = under;
+        words.iter().for_each(|s| app.doc.pick(s));
+    }
+    if let Some(s) = words.filter(|_| resp.double_clicked()) {
+        app.edit_caption(&s, None);
     }
     if resp.double_clicked() && app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Text(_) | Kind::Label(_))) {
         app.focus_text = true;
     }
-    if app.doc.sel.is_some() {
+    if app.doc.caption().is_some() {
+        resp.context_menu(|ui| captions::menu(app, ui));
+    } else if app.doc.sel.is_some() {
         resp.context_menu(|ui| layer_menu(app, ui));
     }
+}
+
+/// Déplace ou agrandit le sous-titre tenu. Faux si c'est autre chose qu'on tient.
+fn place_words(app: &mut App, cam: Cam, at: P, free: bool, p: &Painter) -> bool {
+    let project = &app.doc.project;
+    let look = match &app.stage.grab {
+        Some(Grab::Words { look, area, from }) => {
+            let mut d = sub(at, *from);
+            let off = area.center().0 + d.0 - cam.w / 2.0;
+            if !free && off.abs() < cam.px(7.0) {
+                d.0 -= off;
+                p.line_segment([cam.to_screen((cam.w / 2.0, 0.0)), cam.to_screen((cam.w / 2.0, cam.h))], Stroke::new(1.5, PINK));
+            }
+            let mut new = look.clone();
+            new.shift(project, *area, d.0, d.1);
+            // Sa hauteur prévue l'attire aussi.
+            let usual = Look::new(look.style, project.width, project.height).y;
+            if !free && (new.y - usual).abs() < 0.012 {
+                new.y = usual;
+            }
+            new
+        }
+        Some(Grab::Size { look, center, corner }) => {
+            let far = |q: P| sub(q, *center).0.hypot(sub(q, *center).1);
+            let size = (look.size * far(at) / far(*corner).max(1.0)).clamp(*SIZES.start(), *SIZES.end());
+            tag(p, cam.to_screen(at) + vec2(0.0, -26.0), &format!("{:.1} %", size * 100.0).replace('.', ","));
+            Look { size, ..look.clone() }
+        }
+        _ => return false,
+    };
+    app.doc.set_look(look);
+    true
 }
 
 /// Lignes d'aimantation : bords et centre de l'image, centres des autres calques.
@@ -844,7 +920,7 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
         Grab::Letters { size, corner, fixed } => {
             Set::Letters(round(size * along(sub(at, *fixed), sub(*corner, *fixed)).max(0.05)).max(8.0))
         }
-        Grab::Pan(_) => return,
+        Grab::Pan(_) | Grab::Words { .. } | Grab::Size { .. } => return,
     };
     for (vertical, v) in lines {
         let (a, b) = if vertical { ((v, 0.0), (v, cam.h)) } else { ((0.0, v), (cam.w, v)) };
@@ -905,6 +981,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     let t = app.scene_time();
     let ctx = ui.ctx().clone();
     let take = app.doc.layer().and_then(|l| l.take()).copied();
+    let asset = app.doc.layer().and_then(|l| if let Kind::Image(i) = &l.kind { Some(i.asset) } else { None });
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
@@ -914,8 +991,11 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     item("Dupliquer", &mut |a| a.doc.duplicate());
     item("Copier", &mut |a| a.copy(&ctx));
     item("Coller", &mut |a| a.doc.paste(t));
-    item("Couper en deux ici", &mut |a| a.doc.split(t));
+    item("Couper en deux ici", &mut |a| a.split());
     if let Some(k) = take {
+        if let Some(of) = asset {
+            item("Sous-titres automatiques", &mut |a| a.caption_voice(Source::Video(of)));
+        }
         item(if k.muted { "Remettre le son" } else { "Couper le son" }, &mut |a| {
             if let Some(k) = a.doc.layer_mut().and_then(|l| l.take_mut()) {
                 k.muted = !k.muted;

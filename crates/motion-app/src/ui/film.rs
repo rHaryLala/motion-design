@@ -1,11 +1,12 @@
 //! Vidéos dans l'interface : bande d'images et réglages du calque.
 
+use super::captions;
 use super::inspector::{num, section};
 use crate::app::App;
 use crate::doc::{Drag, Effect};
 use crate::theme::*;
 use eframe::egui::{self, *};
-use motion_core::{Fill, ImageProps, Kind, Layer, Pace, Project, Ramp, RampKind, SPEEDS, Scene, Take, Video, vec2 as v2};
+use motion_core::{Fill, ImageProps, Kind, Layer, Pace, Project, Ramp, RampKind, SPEEDS, Scene, Source, Take, Video, vec2 as v2};
 use std::sync::Arc;
 
 /// Vignette d'une vidéo à l'instant `t`. Le dessin passe par le moteur de rendu, en arrière-plan.
@@ -82,7 +83,8 @@ pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
     let v = app.doc.video()?.clone();
     let (total, len) = (v.duration, l.len());
     let (scene, end) = (app.doc.scene().duration, app.doc.film_end().map_or(0.0, |e| e.1));
-    let t = l.take_mut()?;
+    let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &mut l.kind else { return None };
+    let asset = *asset;
     let mut ask = None;
     section(ui, "Vidéo", |ui| {
         let wide = vec2(ui.available_width(), 30.0);
@@ -131,6 +133,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
             num(ui, "Volume", &mut t.volume, 0.0..=200.0, 100.0, " %");
             t.volume = t.volume.clamp(0.0, 4.0);
             switch(ui, "Couper le son", &mut t.muted);
+            captions::button(app, ui, Source::Video(asset));
         }
     });
     ask

@@ -152,17 +152,61 @@ fn plain(w: &str) -> String {
     w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// Longueur de la plus longue suite de mots communs, à partir de chaque couple de mots.
+fn common(a: &[String], b: &[String]) -> Vec<Vec<u32>> {
+    let mut best = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            best[i][j] = if a[i] == b[j] { best[i + 1][j + 1] + 1 } else { best[i + 1][j].max(best[i][j + 1]) };
+        }
+    }
+    best
+}
+
+/// Moments où deux projets ne montrent pas les mêmes sous-titres.
+pub fn changes(a: &Project, b: &Project) -> Vec<Range<f64>> {
+    fn seen(p: &Project) -> HashMap<(u64, usize), (Shown, &Look)> {
+        let Some(t) = p.captions.as_ref().filter(|t| t.shown) else { return HashMap::new() };
+        let looks: HashMap<u64, &Look> = t.items.iter().map(|c| (c.id, c.look.as_ref().unwrap_or(&t.look))).collect();
+        p.subtitles().into_iter().map(|s| ((s.id, s.piece), (looks[&s.id], s))).map(|(k, (l, s))| (k, (s, l))).collect()
+    }
+    if a.captions == b.captions && a.scenes == b.scenes && a.sounds == b.sounds {
+        return Vec::new();
+    }
+    let (x, y) = (seen(a), seen(b));
+    let other = |m: &HashMap<(u64, usize), (Shown, &Look)>, n: &HashMap<(u64, usize), (Shown, &Look)>| -> Vec<Range<f64>> {
+        m.iter().filter(|(k, v)| n.get(k) != Some(v)).map(|(_, v)| v.0.start..v.0.end).collect()
+    };
+    let mut all = [other(&x, &y), other(&y, &x)].concat();
+    all.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut out: Vec<Range<f64>> = Vec::new();
+    for r in all {
+        match out.last_mut() {
+            Some(l) if r.start <= l.end + 1e-6 => l.end = l.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// Instant de chaque mot d'un texte écrit, d'après les mots entendus. Rien si la voix dit autre chose.
+pub fn follow(text: &str, heard: &[Heard]) -> Option<Vec<f64>> {
+    let (first, last) = (heard.first()?, heard.last()?);
+    let old: Vec<&str> = heard.iter().map(|w| w.text.as_str()).collect();
+    let new = text::words(text);
+    let bare = |l: &[&str]| l.iter().map(|w| plain(w)).collect::<Vec<_>>();
+    if common(&bare(&old), &bare(&new))[0][0] as usize * 3 < new.len() {
+        return None;
+    }
+    let said: Vec<[f64; 2]> = heard.iter().map(|w| [w.from, w.to]).collect();
+    Some(retime(&old, &said, &new, (first.from, last.to)).into_iter().map(|w| w[0]).collect())
+}
+
 /// Les mots d'un texte corrigé, avec leurs instants : ceux qui n'ont pas changé gardent le leur.
 fn retime(old: &[&str], said: &[[f64; 2]], new: &[&str], (from, to): (f64, f64)) -> Vec<[f64; 2]> {
     let (a, b): (Vec<String>, Vec<String>) = (old.iter().map(|w| plain(w)).collect(), new.iter().map(|w| plain(w)).collect());
     let (n, m) = (a.len(), b.len());
-    // Plus longue suite de mots communs.
-    let mut best = vec![vec![0usize; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            best[i][j] = if a[i] == b[j] { best[i + 1][j + 1] + 1 } else { best[i + 1][j].max(best[i][j + 1]) };
-        }
-    }
+    let best = common(&a, &b);
     let mut out: Vec<[f64; 2]> = Vec::with_capacity(m);
     let (mut i, mut j) = (0, 0);
     while j < m {
@@ -334,6 +378,14 @@ impl Project {
             out.extend(self.compose(of, &look, &words, &ids));
         }
         self.captions.as_mut().expect("une piste").items = out;
+    }
+
+    /// Change l'apparence commune ; ceux qui ont la leur la gardent. Renvoie vrai s'il faut ensuite redécouper.
+    pub fn set_look(&mut self, look: Look) -> bool {
+        let Some(track) = &mut self.captions else { return false };
+        let cut = !track.arranged && track.look.breaks(&look);
+        track.look = look;
+        cut
     }
 
     /// Change le style de tous les sous-titres ; ceux qui en avaient un à eux le prennent aussi.
@@ -740,6 +792,33 @@ mod tests {
 
     const A: &str = "Nous sommes venus étudier.";
     const B: &str = "La vie est simple ici.";
+
+    #[test]
+    fn written_words_take_the_time_of_the_words_heard() {
+        let h = heard("Ce n'est jamais une question de chance", 1.0);
+        // Une faute, un mot en trop, une ponctuation : chacun trouve sa place.
+        let t = follow("ce n'est\njamais vraiment une questions de chance !", &h).unwrap();
+        assert_eq!(t.len(), 8);
+        assert_eq!((t[0], t[1], t[2], t[4], t[5], t[7]), (1.0, 1.5, 2.0, 2.5, 3.0, 4.0));
+        assert!(t[3] > t[2] && t[3] <= t[4]);
+        assert!(follow("Bienvenue à tous les nouveaux étudiants", &h).is_none());
+        assert!(follow("Bonjour", &[]).is_none());
+    }
+
+    #[test]
+    fn the_common_look_changes_without_touching_the_special_ones() {
+        let (mut p, ..) = project();
+        let own = Look { color: Color::BLACK, ..Look::new(Style::Film, 1920, 1080) };
+        let id = p.subtitles()[1].id;
+        p.captions.as_mut().unwrap().get_mut(id).unwrap().look = Some(own.clone());
+        // Une couleur ne change pas le découpage, un style si.
+        let film = p.captions.as_ref().unwrap().look.clone();
+        assert!(!p.set_look(Look { color: Color::BLACK, x: 0.2, ..film.clone() }));
+        assert!(p.set_look(Look::new(Style::Single, 1920, 1080)));
+        assert_eq!(p.look_of(id), Some(&own));
+        p.captions.as_mut().unwrap().arranged = true;
+        assert!(!p.set_look(film));
+    }
 
     #[test]
     fn captions_follow_their_video() {

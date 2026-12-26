@@ -2,6 +2,7 @@
 //!
 //!     cargo run --release --example soustitres -- voix.m4a tall planche.png 5 300
 //!     cargo run --release --example soustitres -- voix.m4a wide video.mp4 1
+//!     cargo run --release --example soustitres -- voix.m4a tall essai.motion
 
 use motion_core::captions::Source;
 use motion_core::export::{Progress, Settings, run};
@@ -50,6 +51,13 @@ fn main() {
         l.pos = vec2(w / 2.0, h / 2.0).into();
         p.scenes[0].layers.push(l);
     };
+    // Un projet à ouvrir dans l'application, sans ses sous-titres : c'est elle qui écoute.
+    if a[2].ends_with(".motion") {
+        dress(&mut p, 0);
+        p.captions = None;
+        p.save(a[2].as_ref()).unwrap();
+        return;
+    }
     if a[2].ends_with(".mp4") {
         dress(&mut p, 0);
         p.restyle(Look::new(Style::ALL[num(3, 0) as usize], p.width, p.height));

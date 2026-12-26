@@ -4,6 +4,7 @@
 mod app;
 mod doc;
 mod engine;
+mod hear;
 mod journey;
 mod mine;
 mod sound;

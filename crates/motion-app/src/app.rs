@@ -2,10 +2,11 @@
 
 use crate::doc::{Doc, Drag, Effect, Element, Media};
 use crate::engine::{Engine, preview_fps};
+use crate::hear::Listening;
 use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
-use crate::ui::{export, home, inspector, library, retouch, sounds, stage, timeline, voice};
+use crate::ui::{captions, export, home, inspector, library, retouch, sounds, stage, timeline, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -144,6 +145,9 @@ pub struct App {
     pub library: library::State,
     pub timeline: timeline::State,
     pub tap: sounds::Tap,
+    pub captions: captions::State,
+    /// Voix qu'on est en train d'écouter pour la sous-titrer.
+    pub listening: Option<Listening>,
     pub mine: mine::State,
     pub export: export::State,
     pub home: home::State,
@@ -207,6 +211,8 @@ impl App {
             library: Default::default(),
             timeline: Default::default(),
             tap: Default::default(),
+            captions: Default::default(),
+            listening: None,
             mine: Default::default(),
             export: Default::default(),
             home: home::State::new(),
@@ -247,6 +253,7 @@ impl App {
 
     pub fn start(&mut self, p: Project, path: Option<PathBuf>) {
         self.engine.close();
+        (self.listening, self.captions) = (None, Default::default());
         self.doc = Doc::new(p, path);
         self.doc.tidy();
         self.scene_seen.clear();
@@ -705,8 +712,14 @@ impl App {
     /// Fait entendre le passage de la vidéo qui entoure un mot, puis revient à l'image de départ.
     pub fn preview_word(&mut self, lt: f64) {
         let t = self.doc.project.scene_start(self.doc.scene) + lt;
-        let (a, b) = ((t - 0.7).max(0.0), (t + 0.6).min(self.doc.project.duration() - 0.001));
+        self.preview_span((t - 0.7).max(0.0), t + 0.6);
+    }
+
+    /// Joue un passage de la vidéo avec le son, puis revient à l'image de départ.
+    pub fn preview_span(&mut self, a: f64, b: f64) {
+        let b = b.min(self.doc.project.duration() - 0.001);
         self.player.hush();
+        self.mine.ear = None;
         self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(self.time), loud: true });
     }
 
@@ -1009,7 +1022,7 @@ impl App {
             if self.scene_seen.get(&s.id) == Some(s) {
                 continue;
             }
-            let one = Project { scenes: vec![s.clone()], ..p.clone() };
+            let one = Project { scenes: vec![s.clone()], captions: None, ..p.clone() };
             let w = (150.0 * p.width as f32 / p.width.max(p.height) as f32 * self.ppp) as u32;
             self.engine.thumb(format!("scene:{}", s.id), Arc::new(one), pose(s), w);
             self.scene_seen.insert(s.id, s.clone());
@@ -1079,8 +1092,7 @@ impl App {
             self.doc.sel = None;
         }
         if hit(plain, Key::S) {
-            let t = self.scene_time();
-            self.doc.split(t);
+            self.split();
         }
         if hit(plain, Key::Home) {
             self.seek(0.0);
@@ -1650,6 +1662,8 @@ impl eframe::App for App {
             self.thumbs.0.insert(k, Some(t));
         }
         self.receive(&ctx);
+        self.hear();
+        self.captions.typing = false;
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.open && self.doc.dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.leave(Next::Quit);
@@ -1666,6 +1680,10 @@ impl eframe::App for App {
         self.toasts(&ctx);
 
         if self.open {
+            self.settle_text();
+            if self.listening.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
             self.doc.tidy();
             self.doc.settle();
             if !Popup::is_any_open(&ctx) {
@@ -1681,6 +1699,9 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(750));
             }
             // Toute une retouche au pinceau compte pour une étape : elle a ses propres boutons d'annulation.
+            if !down {
+                self.doc.settle_captions();
+            }
             if !down && !typing && self.dialog != Dialog::Retouch {
                 self.doc.commit();
                 self.refresh_scene_thumbs();

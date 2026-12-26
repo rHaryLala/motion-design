@@ -1,5 +1,6 @@
 //! Bibliothèque : tout ce qu'on peut glisser sur l'image ou dans la timeline.
 
+use super::captions;
 use super::home::{round_corners, template_image};
 use crate::app::{App, Pick, Then};
 use crate::doc::{Doc, Drag, Effect, Element, Media};
@@ -21,6 +22,7 @@ pub enum Tab {
     Motion,
     Effects,
     Sounds,
+    Captions,
 }
 
 #[derive(Default)]
@@ -49,11 +51,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let area = ui.max_rect();
     app.library.area = Some(area);
     Frame::new().inner_margin(Margin { left: 12, right: 6, top: 10, bottom: 0 }).show(ui, |ui| {
-        let tabs = [(Tab::Scenes, "Scènes"), (Tab::Elements, "Éléments"), (Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Sounds, "Sons")];
+        // Deux rangées : ce qu'on pose dans la vidéo, puis ce qui l'anime et l'habille.
+        let tabs = [
+            [(Tab::Scenes, "Scènes"), (Tab::Elements, "Éléments"), (Tab::Sounds, "Sons")],
+            [(Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Captions, "Sous-titres")],
+        ];
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width() - 6.0);
-            segmented(ui, &mut app.library.tab, &tabs);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            tabs.iter().for_each(|row| _ = segmented(ui, &mut app.library.tab, row));
         });
+        if app.library.tab == Tab::Captions {
+            return captions::tab(app, ui);
+        }
         let part = (app.library.tab as u8, app.library.own);
         ScrollArea::vertical().id_salt(part).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 10.0);
@@ -63,6 +73,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Tab::Motion => motion(app, ui),
                 Tab::Effects => effects(app, ui),
                 Tab::Sounds => sounds(app, ui),
+                Tab::Captions => {}
             }
             ui.add_space(12.0);
         });

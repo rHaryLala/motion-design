@@ -1,3 +1,4 @@
+pub mod captions;
 pub mod export;
 pub mod film;
 pub mod home;

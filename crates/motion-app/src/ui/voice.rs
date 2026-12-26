@@ -1,11 +1,14 @@
-//! « Ma voix » : on choisit son enregistrement, on écrit sa phrase, puis on appuie sur une touche à chaque mot.
-//! Chaque mot apparaît ensuite à ce moment-là.
+//! « Ma voix » : on choisit son enregistrement et on écrit sa phrase. Le logiciel écoute et place chaque mot au moment
+//! où il est dit. On peut aussi appuyer soi-même sur une touche à chaque mot.
 
 use crate::app::{App, Dialog};
+use crate::hear::{Hearing, Voice};
 use crate::mine::Shape;
 use crate::sound::Player;
 use crate::theme::*;
 use eframe::egui::*;
+use motion_core::captions::follow;
+use motion_core::listen::Heard;
 use motion_core::text::words;
 use motion_core::{Audio, voice};
 use std::sync::Arc;
@@ -29,6 +32,17 @@ pub struct State {
     /// Écoute simple, avant de commencer.
     ear: Option<Instant>,
     notice: Option<String>,
+    /// Ce que dit l'enregistrement, une fois écouté par le logiciel.
+    heard: Option<Vec<Heard>>,
+    job: Option<(Hearing, Then)>,
+    ready: Option<Then>,
+}
+
+/// Ce qu'on fait des mots entendus.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Write,
+    Place,
 }
 
 /// La phrase en train d'être tapée.
@@ -132,6 +146,41 @@ impl State {
     pub fn take(&mut self, a: Arc<Audio>) {
         let shape = Shape::of(&a);
         (self.audio, self.ear, self.notice, self.run) = (Some((a, shape)), None, None, None);
+        (self.heard, self.job) = (None, None);
+    }
+
+    /// Écoute l'enregistrement, une seule fois.
+    fn hear(&mut self, then: Then, ctx: &Context) {
+        let Some((a, _)) = &self.audio else { return };
+        self.notice = None;
+        self.job = Some((Hearing::start(Voice::Sound(a.clone()), (0.0, a.duration()), ctx), then));
+    }
+
+    /// Des mots déjà entendus servent tout de suite, à l'image suivante.
+    fn ask(&mut self, then: Then, ctx: &Context) {
+        match self.heard.is_some() {
+            true => self.ready = Some(then),
+            false => self.hear(then, ctx),
+        }
+    }
+
+    /// Emploie les mots entendus. Donne l'instant de chaque mot de la phrase quand il faut les placer.
+    fn heard(&mut self, then: Then) -> Option<Vec<f64>> {
+        let words = self.heard.as_ref()?;
+        if words.is_empty() {
+            self.notice = Some("Je n'entends personne parler dans cet enregistrement.".into());
+            return None;
+        }
+        if then == Then::Write {
+            let all: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+            self.text = voice::cut(&all.join(" "));
+            return None;
+        }
+        let taps = follow(&self.text, words);
+        if taps.is_none() {
+            self.notice = Some("Ta voix ne dit pas cette phrase. Corrige-la, ou laisse le logiciel l'écrire.".into());
+        }
+        taps
     }
 
     fn start(&mut self, player: &mut Player) {
@@ -177,14 +226,34 @@ pub fn show(app: &mut App, ctx: &Context) {
     });
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         // Échap quitte d'abord l'écoute, puis la fenêtre.
-        if s.run.take().is_some() || s.ear.take().is_some() {
+        if s.job.take().is_some() {
+            s.notice = None;
+        } else if s.run.take().is_some() || s.ear.take().is_some() {
             app.player.hush();
         } else {
             close = true;
         }
     }
+    let mut taps = None;
+    if let Some((words, then)) = s.job.as_ref().and_then(|(h, then)| Some((h.done()?, *then))) {
+        s.job = None;
+        match words {
+            Ok(w) => {
+                s.heard = Some(w);
+                taps = s.heard(then);
+            }
+            Err(e) => s.notice = Some(e),
+        }
+    }
+    if let Some(then) = s.ready.take() {
+        s.notice = None;
+        taps = s.heard(then);
+    }
     if s.run.as_ref().is_some_and(Run::done) {
-        finish(app, s);
+        taps = s.run.take().map(|r| r.taps);
+    }
+    if let Some(taps) = taps {
+        finish(app, s, taps);
     } else if close {
         app.player.hush();
         app.dialog = Dialog::None;
@@ -216,6 +285,12 @@ fn prepare(app: &mut App, ui: &mut Ui, s: &mut State) {
     let lines = voice::lines(&s.text);
     ui.horizontal(|ui| {
         ui.label(weak(plan(lines.len(), app.doc.project.spoken_scenes())));
+        if s.audio.is_some() && !lines.is_empty() && s.job.is_none() {
+            let b = ui.button("Réécrire d'après ma voix");
+            if b.on_hover_text("Remplace le texte par ce que dit l'enregistrement").clicked() {
+                s.ask(Then::Write, ui.ctx());
+            }
+        }
         if lines.iter().any(|l| words(l).len() > LONG) {
             let b = ui.button("Couper en lignes courtes");
             if b.on_hover_text("Une ligne trop longue ne se lit pas en une scène").clicked() {
@@ -224,17 +299,49 @@ fn prepare(app: &mut App, ui: &mut Ui, s: &mut State) {
         }
     });
     ui.add_space(4.0);
-    step(ui, 3, "Appuie à chaque mot");
-    ui.label(weak(if s.audio.is_some() {
-        "Ta voix se lance. À chaque mot que tu entends, appuie sur Espace."
+    step(ui, 3, if s.audio.is_some() { "Place les mots" } else { "Appuie à chaque mot" });
+    ui.label(weak(if s.audio.is_some() && lines.is_empty() {
+        "Le logiciel écoute ta voix et écrit la phrase, en français ou en anglais. Tu relis, puis il place les mots."
+    } else if s.audio.is_some() {
+        "Le logiciel écoute ta voix et place chaque mot quand il est dit. Tu peux aussi appuyer toi-même sur Espace à chaque mot."
     } else {
         "Sans enregistrement, dis ta phrase à voix haute et appuie sur Espace à chaque mot : la vidéo prend ton rythme."
     }));
     if let Some(n) = &s.notice {
         ui.label(RichText::new(n).color(REC));
     }
+    if let Some((h, _)) = &s.job {
+        let x = h.progress();
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 90.0, 36.0), Sense::hover());
+            ui.painter().rect_filled(r, 8, CARD);
+            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * x, r.height())), 8, LIME.gamma_multiply(0.3));
+            let name = if x > 0.0 { format!("J'écoute ta voix… {:.0} %", x * 100.0) } else { "Je prépare l'écoute…".into() };
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, name, FontId::new(13.5, bold()), TEXT);
+            stop = ui.add(Button::new("Annuler").min_size(vec2(82.0, 36.0))).clicked();
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(60));
+        if stop {
+            s.job = None;
+        }
+        return;
+    }
     ui.horizontal(|ui| {
-        let name = if s.audio.is_some() { "Commencer" } else { "Commencer sans enregistrement" };
+        if s.audio.is_some() {
+            let (name, then) = if lines.is_empty() { ("Écrire ce que dit ma voix", Then::Write) } else { ("Placer les mots automatiquement", Then::Place) };
+            if primary(ui, name, 36.0).clicked() {
+                app.player.hush();
+                s.ear = None;
+                s.ask(then, ui.ctx());
+            }
+            let b = ui.add_enabled(!lines.is_empty(), Button::new("Appuyer à chaque mot").min_size(vec2(0.0, 36.0)));
+            if b.clicked() {
+                s.start(&mut app.player);
+            }
+            return;
+        }
+        let name = "Commencer sans enregistrement";
         if ui.add_enabled_ui(!lines.is_empty(), |ui| primary(ui, name, 36.0)).inner.clicked() {
             s.start(&mut app.player);
         }
@@ -414,8 +521,7 @@ fn finish_early(run: &mut Run) {
     run.taps.resize(n, f64::NAN);
 }
 
-fn finish(app: &mut App, mut s: State) {
-    let taps = s.run.take().map(|r| r.taps).unwrap_or_default();
+fn finish(app: &mut App, mut s: State, taps: Vec<f64>) {
     let missing = taps.iter().filter(|t| t.is_nan()).count();
     match app.doc.speak(&s.text, &taps, s.audio.as_ref().map(|a| a.0.clone()), s.on) {
         Ok(()) => {
@@ -488,6 +594,24 @@ mod tests {
         assert!((r.taps[1] - 0.4).abs() < 1e-6 && r.taps[0] == 0.0);
         finish_early(&mut r);
         assert!(r.done() && r.taps[2].is_nan());
+    }
+
+    #[test]
+    fn heard_words_write_the_phrase_then_find_their_place() {
+        let said = ["Chaque", "jour", "compte.", "Avance", "encore."];
+        let one = |(i, w): (usize, &&str)| Heard { text: w.to_string(), from: i as f64, to: i as f64 + 0.5 };
+        let mut s = State { heard: Some(said.iter().enumerate().map(one).collect()), ..State::default() };
+        assert!(s.heard(Then::Write).is_none() && s.notice.is_none());
+        assert_eq!(s.text, "Chaque jour compte.\nAvance encore.");
+        assert_eq!(s.heard(Then::Place), Some(vec![0.0, 1.0, 2.0, 3.0, 4.0]));
+        // Une petite correction ne gêne pas ; une autre phrase, si.
+        s.text = "Chaque jour compte !\nAvance toujours.".into();
+        assert_eq!(s.heard(Then::Place).map(|t| t.len()), Some(5));
+        s.text = "Rien à voir avec cela du tout".into();
+        assert!(s.heard(Then::Place).is_none() && s.notice.is_some());
+        s.heard = Some(Vec::new());
+        s.notice = None;
+        assert!(s.heard(Then::Write).is_none() && s.notice.is_some());
     }
 
     #[test]

@@ -20,6 +20,8 @@ struct Block {
     /// Mot dit, et depuis quand.
     now: usize,
     since: f64,
+    /// Quand ce texte est arrivé.
+    from: f64,
 }
 
 /// Un mot tel qu'il s'écrit : sans point ni virgule quand le style n'en veut pas.
@@ -60,11 +62,31 @@ fn rows(p: &Project, look: &Look, s: &str) -> String {
     out.join("\n")
 }
 
+/// Les quelques lignes où se trouve le mot dit, et le rang de leur premier mot : un long texte tourne ses pages.
+fn turn(all: &str, rows: usize, now: usize) -> (String, usize) {
+    let lines: Vec<&str> = all.lines().collect();
+    let mut first = 0;
+    for page in lines.chunks(rows.max(1)) {
+        let n: usize = page.iter().map(|l| text::words(l).len()).sum();
+        if now < first + n {
+            return (page.join("\n"), first);
+        }
+        first += n;
+    }
+    (all.into(), 0)
+}
+
 fn compose(p: &Project, look: &Look, s: &Shown, t: f64) -> Option<Block> {
     let now = s.said.iter().rposition(|w| w[0] <= t + 1e-6).unwrap_or(0);
     let since = s.said.get(now).map_or(s.start, |w| w[0]).max(s.start);
-    let single = look.style == Style::Single;
-    let text = if single { shape(look, text::words(&s.text).get(now)?) } else { rows(p, look, &s.text) };
+    let (text, first) = match look.style {
+        Style::Single => (shape(look, text::words(&s.text).get(now)?), now),
+        style => {
+            let all = rows(p, look, &s.text);
+            if style.follows() { turn(&all, look.rows as usize, now) } else { (all, 0) }
+        }
+    };
+    let from = if first == 0 { s.start } else { s.said.get(first).map_or(s.start, |w| w[0]) };
     let layout = LAYOUTS.get(&look.props(p, text));
     let ink = layout.area.filter(|a| a.w() > 0.0)?;
     let (px, py) = look.pad(p);
@@ -75,8 +97,9 @@ fn compose(p: &Project, look: &Look, s: &Shown, t: f64) -> Option<Block> {
         at: (x + px - ink.x0, y + py - ink.y0),
         area: Box2::new(x, y, x + w, y + h),
         em: look.em(p),
-        now: if single { 0 } else { now },
+        now: now - first,
         since,
+        from,
     })
 }
 
@@ -105,7 +128,7 @@ pub(crate) fn draw(dst: &mut Pixmap, p: &Project, t: f64, k: f32) {
     // Un texte calme apparaît en fondu ; un texte qui suit les mots arrive d'un petit bond.
     let (mut alpha, mut zoom) = (1.0f32, 1.0f32);
     if look.style.follows() {
-        let from = if look.style == Style::Single { b.since } else { s.start };
+        let from = if look.style == Style::Single { b.since } else { b.from };
         let least = if look.style == Style::Single { 0.8 } else { 0.9 };
         zoom = least + (1.0 - least) * Ease::Out.apply(part(t, from, 0.13));
     } else {
@@ -236,6 +259,26 @@ mod tests {
 
     fn light(c: tiny_skia::PremultipliedColorU8) -> i32 {
         (c.red() as i32 * 3 + c.green() as i32 * 6 + c.blue() as i32) / 10
+    }
+
+    #[test]
+    fn a_long_text_is_turned_page_by_page_when_words_are_followed() {
+        let text = "chaque jour tu avances un peu même quand personne ne regarde tu tombes et tu te relèves";
+        for (style, paged) in [(Style::Color, true), (Style::Frame, true), (Style::Film, false)] {
+            let p = page(style, text, Color::WHITE, Aspect::Tall);
+            let s = &p.subtitles()[0];
+            let look = p.look_of(s.id).unwrap();
+            let blocks: Vec<Block> = s.said.iter().map(|w| compose(&p, look, s, w[0]).unwrap()).collect();
+            let lines = |b: &Block| b.layout.words.iter().map(|w| w.line).max().unwrap() + 1;
+            assert!(blocks.iter().all(|b| b.now < b.layout.words.len()));
+            assert_eq!(blocks.iter().all(|b| lines(b) <= look.rows as usize), paged, "{style:?}");
+            // Chaque mot passe une fois, à son tour.
+            let firsts: Vec<&Block> = blocks.iter().filter(|b| b.now == 0).collect();
+            assert_eq!(firsts.len() > 1, paged);
+            let shown: usize = firsts.iter().map(|b| b.layout.words.len()).sum();
+            assert_eq!(shown, s.said.len());
+            assert!(blocks.windows(2).all(|w| w[1].now == w[0].now + 1 || w[1].now == 0 && w[1].from > w[0].from));
+        }
     }
 
     #[test]

@@ -146,6 +146,12 @@ impl Look {
         }
     }
 
+    /// Vrai si passer à `o` change la longueur des sous-titres.
+    pub(super) fn breaks(&self, o: &Look) -> bool {
+        let key = |l: &Look| (l.style, l.font.clone(), l.weight, l.size.to_bits(), l.caps, l.signs, l.width.to_bits(), l.rows, l.band > 0.0);
+        key(self) != key(o)
+    }
+
     pub(super) fn sanitize(&mut self) {
         let sane = |v: &mut f32, lo: f32, hi: f32| *v = if v.is_finite() { v.clamp(lo, hi) } else { lo };
         sane(&mut self.size, *SIZES.start(), *SIZES.end());

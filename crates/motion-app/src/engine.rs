@@ -167,8 +167,14 @@ impl State {
                 return;
             }
             let keep = unchanged(old, p);
+            let words = motion_core::captions::changes(old, p);
             let fps = preview_fps(p) as f64;
-            self.cache.retain(|f, _| keep.iter().any(|r| r.contains(&(*f as f64 / fps))));
+            // Une image de marge : un sous-titre peut commencer juste avant elle.
+            let near = |r: &Range<f64>, t: f64| t >= r.start - 1.0 / fps && t <= r.end + 1.0 / fps;
+            self.cache.retain(|f, _| {
+                let t = *f as f64 / fps;
+                keep.iter().any(|r| r.contains(&t)) && !words.iter().any(|r| near(r, t))
+            });
         }
         self.project = Some(Arc::new(p.clone()));
         self.rev += 1;
@@ -382,6 +388,38 @@ mod tests {
         assert_eq!(s.pick(), Some(Task::Frame { rev, frame: 7, full: true }));
         s.finish(rev, 7, true, img(), Vec::new());
         assert_eq!(s.pick(), Some(Task::Thumb(0)));
+    }
+
+    #[test]
+    fn correcting_a_caption_redraws_only_the_time_it_is_shown() {
+        let mut p = motion_core::Project::blank(Aspect::Wide);
+        p.scenes[0].duration = 12.0;
+        let mut s = State::default();
+        let mut ids = Vec::new();
+        for (t, text) in [(1.0, "Un"), (6.0, "Deux")] {
+            let id = p.add_caption(t).unwrap();
+            assert!(p.write_caption(id, 0, text));
+            ids.push(id);
+        }
+        s.set_project(&p);
+        let all = p.subtitles();
+        let on = |t: f64| (t * preview_fps(&p) as f64).round() as u32;
+        let first = on((all[0].start + all[0].end) / 2.0);
+        let second = on((all[1].start + all[1].end) / 2.0);
+        let frames = [0, first, second, on(11.9)];
+        let kept = |s: &mut State, p: &Project| {
+            frames.iter().for_each(|f| _ = s.cache.insert(*f, img()));
+            s.set_project(p);
+            frames.map(|f| s.cache.contains_key(&f))
+        };
+        let mut q = p.clone();
+        q.write_caption(ids[1], 0, "Trois");
+        assert_eq!(kept(&mut s, &q), [true, true, false, true]);
+        q.captions.as_mut().unwrap().look.size *= 2.0;
+        assert_eq!(kept(&mut s, &q), [true, false, false, true]);
+        q.captions.as_mut().unwrap().shown = false;
+        assert_eq!(kept(&mut s, &q), [true, false, false, true]);
+        assert_eq!(kept(&mut s, &p), [true, false, false, true]);
     }
 
     #[test]

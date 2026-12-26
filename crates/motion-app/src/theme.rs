@@ -106,6 +106,7 @@ pub fn c32(c: Color) -> Color32 {
 }
 
 /// Couleur des sons dans la timeline.
+pub const CAPTION: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x3C);
 pub const SOUND: Color32 = Color32::from_rgb(0xE8, 0x5D, 0x9E);
 
 /// Couleur d'un type de calque dans la timeline.
@@ -166,6 +167,10 @@ pub enum Icon {
     SpeakerOff,
     /// Un titre relié à un point.
     Tag,
+    /// Deux lignes de texte dans un cadre.
+    Caption,
+    ZoomIn,
+    ZoomOut,
 }
 
 /// Dessine une icône, décrite sur une grille de 24.
@@ -198,6 +203,21 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
             arc(6.0, 18.0, 2.6, 0.0, 360.0);
             line(&[(8.0, 16.0), (13.0, 11.0), (21.5, 11.0)]);
             full(&[(12.5, 3.5), (21.5, 3.5), (21.5, 8.5), (12.5, 8.5)]);
+        }
+        Icon::Caption => {
+            closed(&[(4.0, 5.0), (20.0, 5.0), (21.0, 6.0), (21.0, 18.0), (20.0, 19.0), (4.0, 19.0), (3.0, 18.0), (3.0, 6.0)]);
+            line(&[(6.5, 11.5), (11.0, 11.5)]);
+            line(&[(14.0, 11.5), (17.5, 11.5)]);
+            line(&[(6.5, 15.2), (9.0, 15.2)]);
+            line(&[(12.0, 15.2), (17.5, 15.2)]);
+        }
+        Icon::ZoomIn | Icon::ZoomOut => {
+            arc(10.5, 10.5, 6.5, 0.0, 360.0);
+            line(&[(15.5, 15.5), (20.5, 20.5)]);
+            line(&[(7.5, 10.5), (13.5, 10.5)]);
+            if i == Icon::ZoomIn {
+                line(&[(10.5, 7.5), (10.5, 13.5)]);
+            }
         }
         Icon::Play => full(&[(7.0, 4.5), (20.0, 12.0), (7.0, 19.5)]),
         Icon::Pause => {
