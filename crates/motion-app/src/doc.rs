@@ -561,7 +561,7 @@ impl Doc {
         let k = size / w.max(h);
         let asset = self.project.new_id();
         self.project.assets.insert(asset, a);
-        Kind::Image(ImageProps { asset, size: vec2(w * k, h * k).into(), radius: 0.0, look, video: None, cut: Default::default() })
+        Kind::Image(ImageProps { asset, size: vec2(w * k, h * k).into(), radius: 0.0, look, video: None, cut: Default::default(), mount: None })
     }
 
     /// Ajoute une image ou une vidéo, ou la met à la place de celle du calque `on`.
@@ -637,7 +637,7 @@ impl Doc {
         let asset = self.project.keep_video(v);
         let size = vec2(iw * k, ih * k).into();
         let look = PhotoLook::default();
-        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look, video: Some(Take::default()), cut: Default::default() });
+        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look, video: Some(Take::default()), cut: Default::default(), mount: None });
         let id = self.project.new_id();
         if self.scene().layers.is_empty() {
             self.scene_mut().set_duration(length);

@@ -4,6 +4,7 @@ use crate::cut::Cut;
 use crate::geom::{Box2, M3, Proj, polygon, trim};
 use crate::globe;
 use crate::model::*;
+use crate::paper::{self, TAPE};
 use crate::presets::*;
 use crate::text::{LAYOUTS, Layout};
 use crate::video::{Shot, Video};
@@ -22,7 +23,8 @@ pub enum Paint {
 #[derive(Clone)]
 pub enum Geom {
     Path(Arc<Path>, bool),
-    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook },
+    /// `part` : portion montrée (gauche, haut, droite, bas). `edge` : contour qui la découpe.
+    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook, part: [f32; 4], edge: Option<Arc<Path>> },
 }
 
 #[derive(Clone)]
@@ -141,6 +143,7 @@ fn unit_slot(u: Unit) -> usize {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Ctx<'a> {
     l: &'a Layer,
     t: f64,
@@ -171,8 +174,14 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
             let lay = LAYOUTS.get(tp);
             let bits = if tp.ticker != 0.0 { ticker_bits(tp, &lay, t) } else { text_bits(l, &lay, t) };
             c.counts = [1, lay.frames.len().max(1), lay.words.len().max(1), lay.letters.len().max(1)];
+            if tp.ticker == 0.0 {
+                marker(&c, &lay, &mut out);
+            }
             for b in &bits {
                 vector(&c, b, tp.ticker != 0.0, &mut out);
+            }
+            if tp.caret && tp.ticker == 0.0 {
+                caret(&c, &lay, &mut out);
             }
         }
         Kind::Shape(s) => {
@@ -185,9 +194,12 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         Kind::Image(i) => {
             let fx = fx_at(&c, &[0; 4], area, area);
             // Pixels affichés par pixel d'une source de cette taille.
+            let (window, _) = framed(i, area, 1.0, 1.0);
             let scale = |w: u32, h: u32| {
                 let s = l.scale.at(t);
-                let (x, y) = (area.w() * s.x * fx.sx / w as f32, area.h() * s.y * fx.sy / h as f32);
+                let (_, p) = framed(i, area, w as f32, h as f32);
+                let (pw, ph) = ((p[2] - p[0]) * w as f32, (p[3] - p[1]) * h as f32);
+                let (x, y) = (window.w() * s.x * fx.sx / pw, window.h() * s.y * fx.sy / ph);
                 view.k * view.zoom * x.abs().max(y.abs())
             };
             let asset = match &i.video {
@@ -200,14 +212,41 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                 }),
             };
             if let Some(asset) = asset {
-                let geom = Geom::Image { asset, radius: i.radius, look: i.look.clone() };
-                push(&c, geom, Paint::Solid(Color::WHITE), area, area, area, &fx, 0.0, &mut out);
+                let mut put = |g: Geom, color: Color, ink: Box2| push(&c, g, Paint::Solid(color), ink, area, area, &fx, 0.0, &mut out);
+                let path = |p: Path| (Box2::of_path(&p), Geom::Path(Arc::new(p), false));
+                let m = i.mount.as_ref();
+                if let Some((ink, g)) = m.and_then(|m| m.sheet(area)).map(path) {
+                    put(g, m.unwrap().color, ink);
+                }
+                let (_, part) = framed(i, area, asset.image.width() as f32, asset.image.height() as f32);
+                let edge = m.and_then(|m| m.edge(area)).map(Arc::new);
+                let radius = if window == area { i.radius } else { 0.0 };
+                put(Geom::Image { asset, radius, look: i.look.clone(), part, edge }, Color::WHITE, window);
+                if let Some((ink, g)) = m.and_then(|m| m.strip(area)).map(path) {
+                    put(g, TAPE, ink);
+                }
             }
         }
         Kind::Globe(g) => globe_items(&c, g, &mut out),
         Kind::Decor(d) => decor_items(&c, d, &mut out),
     }
     out
+}
+
+/// Place d'une image de `w` × `h` dans son calque, et la partie qu'on en montre.
+fn framed(i: &ImageProps, area: Box2, w: f32, h: f32) -> (Box2, [f32; 4]) {
+    let Some(m) = &i.mount else { return (area, [0.0, 0.0, 1.0, 1.0]) };
+    let b = m.window(area);
+    (b, m.part(b, w.max(1.0), h.max(1.0)))
+}
+
+/// Point d'une image de taille `size`, entre 0 et 1, montré à l'endroit `p` du plan de son calque.
+pub fn picture_at(l: &Layer, t: f64, size: (f32, f32), p: Pt) -> Option<Pt> {
+    let Kind::Image(i) = &l.kind else { return None };
+    let (b, part) = framed(i, content_area(l, t), size.0, size.1);
+    let at = |v: f32, a: f32, b: f32, lo: f32, hi: f32| lo + (hi - lo) * (v - a) / (b - a);
+    let found = (at(p.0, b.x0, b.x1, part[0], part[2]), at(p.1, b.y0, b.y1, part[1], part[3]));
+    b.contains(p.0, p.1).then_some(found)
 }
 
 /// Image d'une vidéo, ou un motif gris quand son fichier manque.
@@ -250,6 +289,52 @@ fn active_unit(l: &Layer, t: f64) -> Unit {
         want(Unit::Letter);
     }
     u
+}
+
+/// Traits de surligneur, un par ligne, qui se suivent.
+fn marker(c: &Ctx, lay: &Layout, out: &mut Vec<Item>) {
+    let Some(m) = &c.l.marker else { return };
+    let whole: f32 = lay.lines.iter().map(|l| l.area.w()).sum();
+    let p = crate::Ease::Smooth.apply(((c.t as f32 - m.delay) / m.dur.max(0.01)).clamp(0.0, 1.0));
+    let mut done = p * whole;
+    for l in &lay.lines {
+        let (a, w) = (l.area, l.area.w());
+        let (cap, part) = (a.h(), (done / w.max(1.0)).min(1.0));
+        done -= w;
+        if part <= 0.0 {
+            break;
+        }
+        let b = Box2::new(a.x0 - cap * 0.2, a.y0 - cap * 0.18, a.x1 + cap * 0.2, a.y1 + cap * 0.24);
+        let first = |v: &[crate::text::Piece]| v.iter().position(|p| p.line == l.line).unwrap_or(0);
+        let fx = fx_at(c, &[0, l.line, first(&lay.words), first(&lay.letters)], b, b);
+        if let Some(path) = paper::mark(b, part, 3 + l.line as u32) {
+            push(c, Geom::Path(Arc::new(path), false), Paint::Solid(m.color), b, b, b, &fx, 0.0, out);
+        }
+    }
+}
+
+/// Curseur derrière la dernière lettre écrite ; il clignote dès qu'on n'écrit plus.
+fn caret(c: &Ctx, lay: &Layout, out: &mut Vec<Item>) {
+    let typing = c.l.enter.as_ref().filter(|m| m.preset == Preset::Typewriter);
+    let n = lay.letters.len();
+    let t = c.t as f32;
+    let shown = typing.map_or(n, |m| (0..n).filter(|i| m.progress(t - m.delay, *i, n) > 0.0).count());
+    let still = t - typing.map_or(0.0, |m| m.delay);
+    let busy = shown > 0 && shown < n;
+    if !busy && still.rem_euclid(1.0) > 0.55 {
+        return;
+    }
+    let Some(l) = lay.letters.get(shown.max(1) - 1) else { return };
+    let (a, cap) = (l.area, l.area.h());
+    let x = if shown == 0 { a.x0 } else { a.x1 + cap * 0.1 };
+    let b = Box2::new(x, a.y0 - cap * 0.16, x + cap * 0.1, a.y1 + cap * 0.16);
+    // Le curseur est là avant les lettres : il ne suit pas leur entrée.
+    let bare = Layer { enter: c.l.enter.filter(|m| m.preset != Preset::Typewriter), ..c.l.clone() };
+    let c = Ctx { l: &bare, ..*c };
+    let fx = fx_at(&c, &[0, l.line, 0, shown.max(1) - 1], b, b);
+    if let (Some(path), Some(paint)) = (polygon(&b.corners()), fill_paint(&bare.fill, c.t, c.area, false)) {
+        push(&c, Geom::Path(Arc::new(path), false), paint, b, b, b, &fx, 0.0, out);
+    }
 }
 
 fn text_bits(l: &Layer, lay: &Layout, t: f64) -> Vec<Bit> {
@@ -570,6 +655,11 @@ pub fn shape_path(s: &ShapeProps, t: f64) -> Option<Arc<Path>> {
             let k = 1.0 / (r * (1.0 + a));
             polygon(&plus.map(|(x, y)| ((x - y) * r * k * w, (x + y) * r * k * h)))
         }
+        ShapeKind::Paper => {
+            let depth = z.x.abs().min(z.y.abs()) * 0.14 * s.inner.clamp(0.02, 1.0);
+            paper::torn(Box2::centered(w * 2.0, h * 2.0), depth, s.sides)
+        }
+        ShapeKind::Tape => paper::tape(w * 2.0, h * 2.0),
     };
     path.map(Arc::new)
 }
@@ -624,7 +714,7 @@ fn globe_items(c: &Ctx, g: &GlobeProps, out: &mut Vec<Item>) {
 // ---------------------------------------------------------------- décors
 
 /// Hasard reproductible : le même projet donne toujours la même image.
-fn rnd(seed: u32, i: u32, j: u32) -> f32 {
+pub(crate) fn rnd(seed: u32, i: u32, j: u32) -> f32 {
     let mut x = seed.wrapping_mul(0x9E37_79B1) ^ i.wrapping_mul(0x85EB_CA77) ^ j.wrapping_mul(0xC2B2_AE3D);
     x ^= x >> 15;
     x = x.wrapping_mul(0x2C1B_3C6D);

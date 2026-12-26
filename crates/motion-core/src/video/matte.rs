@@ -494,7 +494,7 @@ mod tests {
         let cut = Cut { mode: CutMode::Auto, ..Cut::default() };
         let size = vec2(160.0, 96.0).into();
         let look = PhotoLook::default();
-        let kind = Kind::Image(ImageProps { asset: 50, size, radius: 0.0, look, video: Some(Take::default()), cut });
+        let kind = Kind::Image(ImageProps { asset: 50, size, radius: 0.0, look, video: Some(Take::default()), cut, mount: None });
         let mut l = Layer::new(2, "vidéo", kind, 0.0, end);
         l.pos = vec2(80.0, 48.0).into();
         (l.enter, l.exit) = (None, None);

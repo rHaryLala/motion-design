@@ -304,7 +304,7 @@ fn a_slow_motion_short_of_pictures_melts_them_together() {
 
 fn clip(id: u64, video: u64, start: f64, end: f64, take: Take) -> Layer {
     let size = vec2(160.0, 96.0).into();
-    let kind = Kind::Image(ImageProps { asset: video, size, radius: 0.0, look: Default::default(), video: Some(take), cut: Default::default() });
+    let kind = Kind::Image(ImageProps { asset: video, size, radius: 0.0, look: Default::default(), video: Some(take), cut: Default::default(), mount: None });
     let mut l = Layer::new(id, "vidéo", kind, start, end);
     l.pos = vec2(80.0, 48.0).into();
     (l.enter, l.exit) = (None, None);
@@ -582,7 +582,7 @@ fn the_project_remembers_where_the_video_is() {
 #[test]
 fn projects_of_the_previous_version_still_open() {
     let p = Project::blank(motion_core::Aspect::Tall);
-    let s = p.to_json().unwrap().replace("\"version\":8", "\"version\":2").replace("\"videos\":{},", "");
+    let s = p.to_json().unwrap().replace(&format!("\"version\":{}", motion_core::FORMAT_VERSION), "\"version\":2").replace("\"videos\":{},", "");
     assert!(s.contains("\"version\":2") && !s.contains("videos"));
     assert_eq!(Project::from_json(&s).unwrap(), p);
 
@@ -590,7 +590,7 @@ fn projects_of_the_previous_version_still_open() {
     let mut p = project(&file("images-b.mp4"), 2.0);
     p.scenes[0].layers.push(clip(2, 50, 0.0, 2.0, Take::default()));
     let s = p.to_json().unwrap();
-    let old = s.replace("\"version\":8", "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
+    let old = s.replace(&format!("\"version\":{}", motion_core::FORMAT_VERSION), "\"version\":3").replace("\"speed\":1.0,", "").replace(",\"smooth\":true", "");
     assert!(old.len() < s.len() - 20 && !old.contains("speed\":1.0") && !old.contains("smooth"), "{s}");
     assert_eq!(Project::from_json(&old).unwrap(), p);
     for (v, want) in [("0.0", 0.1), ("-3.0", 0.1), ("1e300", 10.0)] {

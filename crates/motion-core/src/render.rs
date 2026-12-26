@@ -442,15 +442,32 @@ fn raw(dst: &mut Pixmap, proj: &Proj, it: &Item, alpha: f32) {
             let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
             dst.fill_path(&path, &paint, rule, Transform::identity(), None);
         }
-        Geom::Image { asset, radius, look } => photo(dst, proj, asset, it.area, *radius, look, alpha),
+        Geom::Image { asset, radius, look, part, edge: None } => {
+            photo(dst, proj, asset, *part, it.area, *radius, look, alpha)
+        }
+        Geom::Image { asset, radius, look, part, edge: Some(edge) } => {
+            let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32);
+            let Some((x, y, w, h)) = region(it.area.mapped(proj).grow(1.0), limit) else { return };
+            let (Some(mut pm), Some(mut m)) = (Pixmap::new(w, h), Mask::new(w, h)) else { return };
+            let near = proj.shifted(-x as f32, -y as f32);
+            photo(&mut pm, &near, asset, *part, it.area, *radius, look, 1.0);
+            if let Some(path) = near.path(edge) {
+                m.fill_path(&path, FillRule::Winding, true, Transform::identity());
+            }
+            pm.apply_mask(&m);
+            let paint = PixmapPaint { opacity: alpha, ..Default::default() };
+            dst.draw_pixmap(x, y, pm.as_ref(), &paint, Transform::identity(), None);
+        }
     }
 }
 
 /// Dessine une image, en perspective s'il le faut, avec son traitement d'affiche.
+#[allow(clippy::too_many_arguments)]
 fn photo(
     dst: &mut Pixmap,
     proj: &Proj,
     asset: &Asset,
+    part: [f32; 4],
     area: Box2,
     radius: f32,
     look: &PhotoLook,
@@ -461,7 +478,8 @@ fn photo(
     let Some((x0, y0, w, h)) = region(area.mapped(proj).grow(1.0), limit) else { return };
     let (cx, cy) = area.center();
     let scale = proj.scale_near(cx, cy).max(1e-4);
-    let img = asset.level(scale * area.w() / asset.image.width() as f32);
+    let (pw, ph) = (part[2] - part[0], part[3] - part[1]);
+    let img = asset.level(scale * area.w() / (pw * asset.image.width() as f32));
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     let src = img.data();
     let texel = |x: i32, y: i32| -> [f32; 4] {
@@ -493,8 +511,8 @@ fn photo(
             if cover <= 0.0 {
                 continue;
             }
-            let u = (x - area.x0) / area.w() * iw - 0.5;
-            let v = (y - area.y0) / area.h() * ih - 0.5;
+            let u = (part[0] + (x - area.x0) / area.w() * pw) * iw - 0.5;
+            let v = (part[1] + (y - area.y0) / area.h() * ph) * ih - 0.5;
             let (fu, fv) = (u.floor(), v.floor());
             let (ax, ay) = (u - fu, v - fv);
             let (iu, iv) = (fu as i32, fv as i32);
@@ -1076,7 +1094,7 @@ mod tests {
             light: Color::hex(0xF0E0C0),
             ..Default::default()
         };
-        let kind = Kind::Image(ImageProps { asset: 9, size: vec2(800.0, 400.0).into(), radius: 0.0, look, video: None, cut: Default::default() });
+        let kind = Kind::Image(ImageProps { asset: 9, size: vec2(800.0, 400.0).into(), radius: 0.0, look, video: None, cut: Default::default(), mount: None });
         let mut l = Layer::new(1, "photo", kind, 0.0, 5.0);
         l.pos = vec2(540.0, 540.0).into();
         let mut p = project(vec![l]);

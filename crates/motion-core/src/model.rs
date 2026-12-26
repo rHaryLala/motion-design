@@ -3,6 +3,7 @@
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::cut::{Brain, Cut, CutMode, Mask, Net};
+use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, Motion};
 use crate::ramp::{Pace, Ramp};
 use crate::video::{Shot, Video};
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés.
-pub const FORMAT_VERSION: u32 = 8;
+pub const FORMAT_VERSION: u32 = 9;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -200,6 +201,22 @@ impl Default for Shine {
     }
 }
 
+/// Trait de surligneur derrière un texte, tracé ligne après ligne.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub color: Color,
+    /// Départ du trait, en secondes depuis le début du calque.
+    pub delay: f32,
+    /// Durée pour tout le texte.
+    pub dur: f32,
+}
+
+impl Default for Marker {
+    fn default() -> Self {
+        Marker { color: Color::hex(0xFFE04A), delay: 0.6, dur: 0.6 }
+    }
+}
+
 /// Épaisseur 3D : le calque est extrudé vers l'arrière.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extrude {
@@ -260,6 +277,13 @@ pub struct TextProps {
     /// Largeur maximale : un texte plus long est réduit pour tenir dedans. 0 = sans limite.
     #[serde(default)]
     pub fit: f32,
+    /// Un curseur qui clignote derrière la dernière lettre écrite.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub caret: bool,
+}
+
+fn is_no(v: &bool) -> bool {
+    !v
 }
 
 impl TextProps {
@@ -277,6 +301,7 @@ impl TextProps {
             ticker: 0.0,
             ticker_width: 1200.0,
             fit: 0.0,
+            caret: false,
         }
     }
 }
@@ -292,10 +317,12 @@ pub enum ShapeKind {
     Arrow,
     Line,
     Cross,
+    Paper,
+    Tape,
 }
 
 impl ShapeKind {
-    pub const ALL: [(ShapeKind, &'static str); 9] = [
+    pub const ALL: [(ShapeKind, &'static str); 11] = [
         (ShapeKind::Rect, "Rectangle"),
         (ShapeKind::Ellipse, "Cercle"),
         (ShapeKind::Triangle, "Triangle"),
@@ -305,6 +332,8 @@ impl ShapeKind {
         (ShapeKind::Arrow, "Flèche"),
         (ShapeKind::Line, "Ligne"),
         (ShapeKind::Cross, "Croix"),
+        (ShapeKind::Paper, "Papier déchiré"),
+        (ShapeKind::Tape, "Scotch"),
     ];
     pub fn label(self) -> &'static str {
         Self::ALL.iter().find(|(k, _)| *k == self).unwrap().1
@@ -321,10 +350,10 @@ pub struct ShapeProps {
     /// Biseau horizontal en pixels (rectangle) : les bords penchés des habillages news.
     #[serde(default)]
     pub slant: f32,
-    /// Nombre de côtés ou de branches.
+    /// Nombre de côtés ou de branches. Papier : numéro de la déchirure.
     #[serde(default = "five")]
     pub sides: u32,
-    /// Étoile et anneau : taille intérieure, 0..1.
+    /// Étoile et anneau : taille intérieure, 0..1. Papier : profondeur de la déchirure.
     #[serde(default = "half")]
     pub inner: f32,
     /// Anneau : portion dessinée, 0..1.
@@ -370,6 +399,9 @@ pub struct ImageProps {
     /// Ce qui en est retiré.
     #[serde(default, skip_serializing_if = "Cut::is_default")]
     pub cut: Cut,
+    /// Sans cadre, l'image entière prend la taille du calque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<Mount>,
 }
 
 /// Vitesses possibles d'une vidéo.
@@ -652,6 +684,8 @@ pub struct Layer {
     pub glow: Option<Glow>,
     #[serde(default)]
     pub shine: Option<Shine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<Marker>,
     #[serde(default)]
     pub blend: Blend,
 
@@ -787,6 +821,7 @@ impl Layer {
             shadow: None,
             glow: None,
             shine: None,
+            marker: None,
             blend: Blend::Normal,
             enter: None,
             repeat: None,
@@ -979,14 +1014,22 @@ impl Layer {
         if let Some(g) = &mut self.glow {
             f(&mut g.color);
         }
+        if let Some(m) = &mut self.marker {
+            f(&mut m.color);
+        }
         match &mut self.kind {
             Kind::Globe(g) => {
                 f(&mut g.ocean);
                 f(&mut g.grid);
             }
-            Kind::Image(i) if i.look.tone == PhotoTone::Duo => {
-                f(&mut i.look.dark);
-                f(&mut i.look.light);
+            Kind::Image(i) => {
+                if i.look.tone == PhotoTone::Duo {
+                    f(&mut i.look.dark);
+                    f(&mut i.look.light);
+                }
+                if let Some(m) = i.mount.as_mut().filter(|m| m.style != MountStyle::Full) {
+                    f(&mut m.color);
+                }
             }
             _ => {}
         }
@@ -1938,7 +1981,7 @@ mod tests {
         let touches = vec![crate::Touch { keep: false, size: 0.1, points: vec![vec2(0.5, 0.25), vec2(1.0, 1.0)], when: None }];
         let cut = Cut { mode: CutMode::Auto, edge: -0.3, touches, ..Cut::default() };
         let size = vec2(30.0, 20.0).into();
-        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut });
+        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut, mount: None });
         p.scenes[0].layers.push(Layer::new(9, "photo", kind, 0.0, 1.0));
         let s = p.to_json().unwrap();
         let q = Project::from_json(&s).unwrap();
@@ -2012,7 +2055,7 @@ mod tests {
     fn inserted_scenes_bring_their_images_without_id_clash() {
         let img = |asset| {
             let size = vec2(10.0, 10.0).into();
-            Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut: Default::default() })
+            Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut: Default::default(), mount: None })
         };
         let png = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
         let mut p = project(vec![Layer::new(1, "a", img(2), 0.0, 5.0)]);

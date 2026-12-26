@@ -18,7 +18,7 @@ pub fn frame(app: &mut App, v: &Arc<Video>, t: f64, height: f32) -> Option<Textu
         let mut s = Scene::new(1, "film", 1.0, Fill::none());
         let take = Take { from: t, ..Take::default() };
         let size = v2(w, h).into();
-        let kind = Kind::Image(ImageProps { asset: 1, size, radius: 0.0, look: Default::default(), video: Some(take), cut: Default::default() });
+        let kind = Kind::Image(ImageProps { asset: 1, size, radius: 0.0, look: Default::default(), video: Some(take), cut: Default::default(), mount: None });
         let mut l = Layer::new(2, "film", kind, 0.0, 1.0);
         l.pos = v2(w / 2.0, h / 2.0).into();
         s.layers.push(l);

@@ -118,6 +118,7 @@ fn project(take: Take, len: f64) -> Project {
         look: Default::default(),
         video: Some(take),
         cut: cut(vec![touch(false, 20, 40.0)]),
+        mount: None,
     };
     let mut l = Layer::new(2, "vidéo", Kind::Image(image), 0.0, len);
     l.pos = vec2(120.0, 68.0).into();
