@@ -253,7 +253,7 @@ impl App {
         self.dialog = Dialog::None;
         (self.retouch, self.cut_for) = (None, None);
         self.autosave = (Instant::now(), self.doc.project.clone());
-        self.go_scene(0);
+        self.go_scene(opening(&self.doc.project));
         self.prepare_videos();
         if !self.doc.project.lost_videos().is_empty() {
             self.dialog = Dialog::Lost;
@@ -1351,6 +1351,18 @@ pub fn pose(s: &Scene) -> f64 {
     t.min(end)
 }
 
+/// Première scène qui montre quelque chose : un modèle peut commencer dans le noir.
+fn opening(p: &Project) -> usize {
+    let told = |s: &Scene| s.layers.iter().any(|l| !matches!(l.kind, Kind::Shape(_)));
+    p.scenes.iter().position(told).unwrap_or(0)
+}
+
+/// Moment qui résume un modèle, pour sa vignette.
+pub fn cover(p: &Project) -> f64 {
+    let i = opening(p);
+    p.scene_start(i) + pose(&p.scenes[i])
+}
+
 /// Nom de projet utilisable comme nom de fichier sous Windows.
 pub fn file_name(s: &str) -> String {
     let t: String =
@@ -1531,6 +1543,16 @@ mod tests {
                 let p = pose(s);
                 assert!(p >= 0.0 && p < s.duration, "{} {p}", s.name);
             }
+        }
+    }
+    #[test]
+    fn every_template_shows_something_on_its_card() {
+        for t in templates::ALL {
+            let p = (t.build)(Aspect::Tall);
+            let pm = motion_core::render::render(&p, cover(&p), &motion_core::render::Options::fit(&p, 90));
+            let light: Vec<u32> = pm.pixels().iter().map(|c| c.red() as u32 + c.green() as u32 + c.blue() as u32).collect();
+            let seen = light.iter().max().unwrap() - light.iter().min().unwrap();
+            assert!(seen > 300, "{} : vignette vide ({seen})", t.name);
         }
     }
 }

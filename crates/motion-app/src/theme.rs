@@ -76,6 +76,19 @@ pub fn setup(ctx: &Context) {
     });
 }
 
+/// `s`, abrégé par « … » s'il dépasse la largeur `w`.
+pub fn shorten(p: &Painter, s: &str, f: &FontId, w: f32) -> String {
+    let fits = |s: &str| p.layout_no_wrap(s.into(), f.clone(), TEXT).size().x <= w;
+    if fits(s) {
+        return s.into();
+    }
+    let mut short = s.to_string();
+    while !short.is_empty() && !fits(&format!("{short}…")) {
+        short.pop();
+    }
+    format!("{}…", short.trim_end_matches([' ', ',', ':']))
+}
+
 pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
 }

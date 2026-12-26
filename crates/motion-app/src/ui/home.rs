@@ -60,7 +60,7 @@ const FPS: f64 = 12.0;
 pub fn template_image(app: &mut App, i: usize, a: Aspect, r: Rect, live: bool, p: &Painter) {
     let project = app.home.template(i, a);
     let w = (r.width() * app.ppp) as u32;
-    let still = crate::app::pose(&project.scenes[0]);
+    let still = crate::app::cover(&project);
     let mut tex = {
         let project = project.clone();
         app.thumbs.get(&app.engine, &format!("tpl:{i}:{a:?}:{w}"), || (project, still, w))
@@ -232,8 +232,10 @@ fn card(app: &mut App, ui: &mut Ui, i: usize, a: Aspect, size: Vec2) -> bool {
         ui.painter().rect_stroke(img.expand(3.0), 11, Stroke::new(2.0, LIME), StrokeKind::Middle);
     }
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    let f = FontId::proportional(11.0);
+    let short = shorten(&p, about, &f, w);
     p.text(pos2(r.left(), img.bottom() + 13.0), Align2::LEFT_CENTER, name, FontId::new(13.0, bold()), TEXT);
-    p.text(pos2(r.left(), img.bottom() + 30.0), Align2::LEFT_CENTER, about, FontId::proportional(11.0), WEAK);
+    p.text(pos2(r.left(), img.bottom() + 30.0), Align2::LEFT_CENTER, short, f, WEAK);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     resp.on_hover_text(about).clicked()
 }

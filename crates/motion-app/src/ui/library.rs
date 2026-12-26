@@ -334,15 +334,9 @@ fn caption(ui: &Ui, r: Rect, img: Rect, s: &str, on: bool) -> bool {
     let p = ui.painter().with_clip_rect(r.expand(3.0).intersect(ui.clip_rect()));
     let c = if on { TEXT } else { WEAK };
     let f = FontId::proportional(11.0);
-    let width = |s: String| p.layout_no_wrap(s, f.clone(), c).size().x;
-    let cut = width(s.into()) > img.width() + 4.0;
-    let mut short = s.to_string();
-    if cut {
-        while !short.is_empty() && width(format!("{short}…")) > img.width() {
-            short.pop();
-        }
-        short = format!("{}…", short.trim_end());
-    }
+    // Un nom à peine plus large que la vignette reste entier.
+    let short = shorten(&p, s, &f, img.width() + 4.0);
+    let cut = short != s;
     p.text(pos2(img.center().x, img.bottom() + 9.0), Align2::CENTER_CENTER, short, f, c);
     cut
 }
