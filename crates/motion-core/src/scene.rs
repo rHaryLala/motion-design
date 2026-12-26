@@ -90,7 +90,7 @@ impl View {
 pub fn content_area(l: &Layer, t: f64) -> Box2 {
     match &l.kind {
         Kind::Text(p) if p.ticker != 0.0 => ticker_area(p),
-        Kind::Text(p) => LAYOUTS.get(p).area.unwrap_or(Box2::centered(1.0, 1.0)),
+        Kind::Text(p) => LAYOUTS.get(&p.shown(t)).area.unwrap_or(Box2::centered(1.0, 1.0)),
         Kind::Shape(s) => {
             let z = s.size.at(t);
             Box2::centered(z.x.abs().max(1.0), z.y.abs().max(1.0))
@@ -188,6 +188,12 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
     let mut out = Vec::new();
     match &l.kind {
         Kind::Text(tp) => {
+            let turning = tp.next.as_ref().filter(|n| tp.ticker == 0.0 && (1e-3..=0.999).contains(&n.progress(t)));
+            if let Some(n) = turning {
+                turned(&c, tp, n, &mut out);
+                return out;
+            }
+            let tp = &*tp.shown(t);
             let lay = LAYOUTS.get(tp);
             let bits = if tp.ticker != 0.0 { ticker_bits(tp, &lay, t) } else { text_bits(l, &lay, t) };
             c.counts = [1, lay.frames.len().max(1), lay.words.len().max(1), lay.letters.len().max(1)];
@@ -382,6 +388,49 @@ fn text_bits(l: &Layer, lay: &Layout, t: f64) -> Vec<Bit> {
             }
         })
         .collect()
+}
+
+/// Un texte qui en devient un autre : ce qui ne change pas reste en place, le reste tourne comme un compteur.
+fn turned(c: &Ctx, tp: &TextProps, n: &Next, out: &mut Vec<Item>) {
+    let (old, new) = (tp.clone(), TextProps { text: n.text.clone(), ..tp.clone() });
+    let e = crate::Ease::Smooth.apply(n.progress(c.t));
+    let rows = |p: &TextProps| {
+        let lay = LAYOUTS.get(p);
+        let text = if p.caps { p.text.to_uppercase() } else { p.text.clone() };
+        let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+        // Deux lettres soudées par la police : on ne sait plus laquelle est laquelle, tout tourne.
+        let known = chars.len() == lay.letters.len();
+        let all: Vec<_> = lay.letters.iter().rev().cloned().enumerate().map(|(i, p)| {
+            (p, known.then(|| chars[chars.len() - 1 - i]))
+        }).collect();
+        all
+    };
+    // Les chiffres s'alignent par la droite.
+    let (a, b) = (rows(&old), rows(&new));
+    let step = tp.size * tp.line_height.max(0.8);
+    let mut put = |p: &crate::text::Piece, dx: f32, dy: f32, alpha: f32| {
+        let Some(path) = (*p.path).clone().transform(Transform::from_translate(dx, dy)) else { return };
+        let area = Box2::new(p.area.x0 + dx, p.area.y0 + dy, p.area.x1 + dx, p.area.y1 + dy);
+        let from = out.len();
+        vector(c, &Bit { path: Arc::new(path), even_odd: false, area, idx: [0; 4], frame: area }, false, out);
+        out[from..].iter_mut().for_each(|i| i.alpha *= alpha);
+    };
+    for i in 0..a.len().max(b.len()) {
+        match (a.get(i), b.get(i)) {
+            (Some((p, x)), Some((q, y))) if x.is_some() && x == y => {
+                let d = |a: f32, b: f32| (b - a) * e;
+                put(p, d(p.area.x0, q.area.x0), d(p.area.y0, q.area.y0), 1.0);
+            }
+            (p, q) => {
+                if let Some((p, _)) = p {
+                    put(p, 0.0, -step * e, 1.0 - e * e);
+                }
+                if let Some((q, _)) = q {
+                    put(q, 0.0, step * (1.0 - e), 1.0 - (1.0 - e) * (1.0 - e));
+                }
+            }
+        }
+    }
 }
 
 /// Bandeau défilant : le même texte répété, qui glisse vers la gauche.

@@ -813,10 +813,13 @@ mod tests {
         follow(&p, &m, 0.0, 2.0);
         let before: Vec<Held> = (0..90).map(|n| p.0.at(&m, n).unwrap()).collect();
         // Le fichier s'écrit juste après la dernière image.
-        let since = Instant::now();
-        while p.0.busy.load(Relaxed) && since.elapsed().as_secs() < 5 {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        let written = |p: &Handle| {
+            let since = Instant::now();
+            while p.0.busy.load(Relaxed) && since.elapsed().as_secs() < 5 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        written(&p);
         drop(p);
         let p = open("suivi.mp4", Some(&dir));
         p.0.need(For::Preview, vec![Quest { marks: m.to_vec(), from: 0.0, to: 2.0 }]);
@@ -830,6 +833,7 @@ mod tests {
         let p = open("suivi.mp4", Some(&dir));
         assert!(!p.0.settled(&m, 10));
         follow(&p, &m, 0.0, 2.0);
+        written(&p);
         fs::remove_dir_all(&dir).unwrap();
     }
 

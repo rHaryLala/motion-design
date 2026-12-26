@@ -11,6 +11,7 @@ use crate::{Ease, Key};
 use std::sync::{Arc, OnceLock};
 
 mod hooks;
+mod journey;
 mod mosaic;
 mod school;
 mod stories;
@@ -102,6 +103,12 @@ pub const ALL: &[Template] = &[
         about: "Deux photos et un trait qui glisse",
         group: "Hooks",
         build: |a| one("Avant / Après", a, hooks::before),
+    },
+    Template {
+        name: "Rétrospective",
+        about: "On traverse tes photos, l'année passe",
+        group: "Histoires",
+        build: |a| one("Rétrospective", a, journey::retrospective),
     },
     Template {
         name: "Album photo",

@@ -1,6 +1,7 @@
 //! Le moteur de rendu : une image du projet à un instant donné, à n'importe quelle taille.
 //! L'aperçu et l'export passent par la même fonction.
 
+use crate::cloud::Lens;
 use crate::follow;
 use crate::geom::{Box2, Proj, polygon};
 use crate::model::*;
@@ -202,8 +203,10 @@ fn mosaic(dst: &mut Pixmap, next: &Pixmap, q: f32, dir: Dir, seed: u32, (cols, r
 }
 
 fn content(dst: &mut Pixmap, p: &Project, s: &Scene, lt: f64, view: View, o: &Options) {
-    for l in s.layers.iter().filter(|l| l.active_at(lt)) {
-        layer(dst, p, l, lt - l.start, view, o);
+    for l in s.order().into_iter().map(|i| &s.layers[i]).filter(|l| l.active_at(lt)) {
+        if let Some(lens) = s.lens(l, lt, view.w.min(view.h)) {
+            layer(dst, p, l, lt - l.start, view, lens, o);
+        }
     }
 }
 
@@ -266,8 +269,9 @@ fn region(b: Box2, limit: Box2) -> Option<(i32, i32, u32, u32)> {
     Some((x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
-fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, o: &Options) {
-    let opacity = follow::resolve(p, l, t).opacity.at(t).clamp(0.0, 1.0);
+fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, lens: Lens, o: &Options) {
+    let view = View { zoom: view.zoom * lens.zoom, ..view };
+    let opacity = follow::resolve(p, l, t).opacity.at(t).clamp(0.0, 1.0) * lens.alpha;
     if opacity <= 0.001 {
         return;
     }
@@ -314,7 +318,7 @@ fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, o: &Optio
         }
     }
 
-    let blur = l.blur.at(t).max(0.0) * k;
+    let blur = l.blur.at(t).max(0.0) * k + lens.blur * view.k;
     let layered = l.stroke.is_some() || l.extrude.is_some() || matches!(l.kind, Kind::Globe(_) | Kind::Label(_));
     let simple = samples.is_empty()
         && sweep.is_none()

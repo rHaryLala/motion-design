@@ -282,13 +282,53 @@ pub struct TextProps {
     /// Un curseur qui clignote derrière la dernière lettre écrite.
     #[serde(default, skip_serializing_if = "is_no")]
     pub caret: bool,
+    /// Le texte devient un autre texte, en tournant comme un compteur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Next>,
+}
+
+/// Ce que devient un texte.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Next {
+    pub text: String,
+    /// Début, en secondes depuis celui du calque.
+    pub at: f32,
+    pub dur: f32,
+}
+
+impl Next {
+    /// Ce qui suit un texte : 2027 après 2026, sinon le même.
+    pub fn after(text: &str, at: f32) -> Next {
+        let digits = text.chars().rev().take_while(char::is_ascii_digit).count();
+        let (head, n) = text.split_at(text.len() - digits);
+        let up = n.parse::<u64>().ok().and_then(|n| n.checked_add(1));
+        let text = up.map_or(text.to_string(), |v| format!("{head}{v:0digits$}"));
+        Next { text, at, dur: 1.2 }
+    }
+
+    /// De 0, encore l'ancien texte, à 1.
+    pub fn progress(&self, t: f64) -> f32 {
+        ((t as f32 - self.at) / self.dur.max(0.01)).clamp(0.0, 1.0)
+    }
 }
 
 fn is_no(v: &bool) -> bool {
     !v
 }
 
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
 impl TextProps {
+    /// Le texte montré `t` secondes après le début du calque.
+    pub fn shown(&self, t: f64) -> std::borrow::Cow<'_, TextProps> {
+        match self.next.as_ref().filter(|n| n.progress(t) >= 0.5 && self.ticker == 0.0) {
+            Some(n) => std::borrow::Cow::Owned(TextProps { text: n.text.clone(), next: None, ..self.clone() }),
+            None => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
     pub fn new(text: &str, font: &str, weight: u16, size: f32) -> TextProps {
         TextProps {
             text: text.into(),
@@ -304,6 +344,7 @@ impl TextProps {
             ticker_width: 1200.0,
             fit: 0.0,
             caret: false,
+            next: None,
         }
     }
 }
@@ -668,6 +709,9 @@ pub struct Layer {
     /// Objet que suit le calque. `pos` est alors comptée depuis lui.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
+    /// Part du chemin de la caméra où elle atteint le calque, alors à sa vraie taille. Rien : il reste devant elle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f32>,
 
     pub pos: Anim<Vec2>,
     /// 1 = 100 %.
@@ -818,6 +862,7 @@ impl Layer {
             start,
             end,
             follow: None,
+            depth: None,
             pos: vec2(0.0, 0.0).into(),
             scale: vec2(1.0, 1.0).into(),
             rot: 0.0.into(),
@@ -1416,6 +1461,9 @@ pub struct Scene {
     /// Avancée lente de la caméra sur toute la scène : 0.05 = 5 % plus grand à la fin.
     #[serde(default)]
     pub drift: f32,
+    /// Chemin de la caméra à travers les calques en profondeur, en distances de regard. 0 : elle ne bouge pas.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub travel: f32,
 }
 
 impl Scene {
@@ -1428,6 +1476,7 @@ impl Scene {
             layers: Vec::new(),
             transition: Transition::default(),
             drift: 0.0,
+            travel: 0.0,
         }
     }
 
@@ -1969,9 +2018,18 @@ impl Project {
         for s in &mut self.scenes {
             s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
             s.layers.iter_mut().filter_map(Layer::take_mut).for_each(Take::sanitize);
+            let sane = |v: f32, r: std::ops::RangeInclusive<f32>| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0 };
+            s.travel = sane(s.travel, crate::cloud::TRAVELS);
             for l in &mut s.layers {
-                if let Kind::Label(p) = &mut l.kind {
-                    p.sanitize();
+                l.depth = l.depth.map(|d| sane(d, -1.0..=2.0));
+                match &mut l.kind {
+                    Kind::Label(p) => p.sanitize(),
+                    Kind::Text(p) => {
+                        if let Some(n) = &mut p.next {
+                            (n.at, n.dur) = (sane(n.at, 0.0..=3600.0), sane(n.dur, 0.05..=60.0).max(0.05));
+                        }
+                    }
+                    _ => {}
                 }
             }
             follow::sanitize(s, (self.width as f32, self.height as f32));

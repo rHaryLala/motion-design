@@ -35,6 +35,7 @@ const EMBEDDED: &[&[u8]] = &[
     include_bytes!("../assets/fonts/SpaceMono_700Bold.ttf"),
     include_bytes!("../assets/fonts/Caveat_700Bold.ttf"),
     include_bytes!("../assets/fonts/Cinzel_700Bold.ttf"),
+    include_bytes!("../assets/fonts/ZillaSlab_700Bold.ttf"),
 ];
 
 pub const DEFAULT_FONT: &str = "Inter Tight";

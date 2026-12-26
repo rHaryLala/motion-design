@@ -3,6 +3,7 @@
 
 pub mod anim;
 pub mod audio;
+pub mod cloud;
 pub mod cue;
 pub mod cut;
 pub mod export;
