@@ -662,7 +662,7 @@ fn outline(p: &Path, width: f32, scale: f32) -> Option<Path> {
 // ---------------------------------------------------------------- formes
 
 /// Polygone aux coins arrondis. Un quart de cercle exact pour un angle droit.
-fn rounded(pts: &[Pt], r: f32) -> Option<Path> {
+pub(crate) fn rounded(pts: &[Pt], r: f32) -> Option<Path> {
     if r <= 0.05 {
         return polygon(pts);
     }

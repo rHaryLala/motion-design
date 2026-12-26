@@ -190,6 +190,7 @@ pub fn render(p: &Project, t: f64, o: &Options) -> Pixmap {
         }
         _ => content(&mut dst, p, s, lt, cam(lt), o),
     }
+    crate::captions::draw(&mut dst, p, t, view.k);
     if p.grain > 0.0 && !o.transparent {
         grain(&mut dst, p.grain, view.k);
     }

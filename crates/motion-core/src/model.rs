@@ -2,6 +2,7 @@
 
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
+use crate::captions::{Source, Track};
 use crate::cut::{Brain, Cut, CutMode, Mask, Net};
 use crate::follow::{self, Follow};
 use crate::label::LabelProps;
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet.
-pub const FORMAT_VERSION: u32 = 11;
+pub const FORMAT_VERSION: u32 = 12;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -1739,6 +1740,8 @@ pub struct Project {
     /// Vidéos des calques. Le fichier projet n'en garde que l'emplacement.
     #[serde(default, serialize_with = "save_videos", deserialize_with = "load_videos")]
     pub videos: BTreeMap<u64, Arc<Video>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions: Option<Track>,
     pub next_id: u64,
 }
 
@@ -1789,6 +1792,7 @@ impl Project {
             sounds: Vec::new(),
             audios: BTreeMap::new(),
             videos: BTreeMap::new(),
+            captions: None,
             next_id: 1,
         }
     }
@@ -1885,6 +1889,7 @@ impl Project {
             && self.scenes == o.scenes
             && self.assets.keys().eq(o.assets.keys())
             && self.videos == o.videos
+            && self.captions == o.captions
     }
 
     pub fn new_id(&mut self) -> u64 {
@@ -1943,6 +1948,8 @@ impl Project {
             asset_ids.insert(id, new);
         }
         let n = other.scenes.len();
+        let start = self.scene_start(at.min(self.scenes.len()));
+        let captions = other.captions.take();
         let mut pairs = Vec::new();
         for (k, mut s) in other.scenes.into_iter().enumerate() {
             let id = self.new_id();
@@ -1965,6 +1972,28 @@ impl Project {
             s.id = self.new_id();
             s.audio = self.keep_audio(other.audios[&s.audio].clone());
             self.sounds.push(s);
+        }
+        if let Some(t) = captions {
+            // Une voix hors des scènes reste dans l'autre projet, avec ses sous-titres.
+            let mut items = t.items;
+            items.retain_mut(|c| match &mut c.of {
+                None => {
+                    c.said.iter_mut().flatten().chain([&mut c.from, &mut c.to]).for_each(|v| *v += start);
+                    true
+                }
+                Some(Source::Video(id)) => asset_ids.get(id).map(|new| *id = *new).is_some(),
+                Some(Source::Sound(_)) => false,
+            });
+            for c in &mut items {
+                c.id = self.new_id();
+            }
+            let (w, h) = (self.width, self.height);
+            let known = self.captions.is_some();
+            let own = self.captions.get_or_insert_with(|| Track::new(w, h));
+            if !known {
+                (own.look, own.arranged) = (t.look, t.arranged);
+            }
+            own.items.extend(items);
         }
         self.place_cues();
         n
@@ -2066,7 +2095,9 @@ impl Project {
                 l.scale.map(|s| *s = vec2(s.x * k, s.y * k));
             }
         }
+        let old = (self.width, self.height);
         (self.width, self.height) = (w, h);
+        self.fit_captions(old);
     }
 
     /// Retire les images et les sons qui ne sont plus utilisés nulle part.
@@ -2084,6 +2115,13 @@ impl Project {
         self.videos.retain(|id, _| used.contains(id));
         let sounds = &self.sounds;
         self.audios.retain(|id, _| sounds.iter().any(|s| s.audio == *id));
+        let known = |of: &Source| match of {
+            Source::Video(id) => self.videos.contains_key(id),
+            Source::Sound(id) => self.audios.contains_key(id),
+        };
+        if let Some(t) = &mut self.captions {
+            t.items.retain(|c| c.of.as_ref().is_none_or(known));
+        }
     }
 
     pub fn to_json(&self) -> Result<String, String> {
@@ -2164,6 +2202,8 @@ impl Project {
         let ids = self.scenes.iter().flat_map(|s| s.layers.iter().map(|l| l.id).chain([s.id]));
         self.sounds.retain(|s| self.audios.contains_key(&s.audio));
         self.sounds.iter_mut().for_each(Sound::sanitize);
+        self.captions.iter_mut().for_each(Track::sanitize);
+        let ids = ids.chain(self.captions.iter().flat_map(|t| t.items.iter().map(|c| c.id)));
         let ids = ids.chain(self.sounds.iter().map(|s| s.id)).chain(self.audios.keys().copied());
         let max = ids.chain(self.assets.keys().chain(self.videos.keys()).copied()).max();
         self.version = FORMAT_VERSION;

@@ -60,11 +60,11 @@ onglet, une piste dans la timeline et un panneau de réglages.
 - `Project::caption_words(&mut self, of, words: &[Heard], span)`, `recut()`, `split_caption(id, t)`, `join_caption(id)`,
   `trim_caption(id, piece, Edge, t)`, `move_caption(id, piece, t)`, `write_caption(id, &str)`, `add_caption(t) -> u64`, `replace_words(old, new) -> usize`
 
-- [ ] Tests d'abord, un par règle de la conception : suivre une vidéo déplacée, coupée, ralentie, dupliquée ; rallonger ramène ; corriger
+- [x] Tests d'abord, un par règle de la conception : suivre une vidéo déplacée, coupée, ralentie, dupliquée ; rallonger ramène ; corriger
   garde les instants ; couper partage les mots ; fusionner les réunit ; jamais de chevauchement ; texte vide supprime ; ancien projet s'ouvre.
-- [ ] Découpage : `fn cut(words: &[Heard], room: &dyn Fn(&[..]) -> bool, look: &Look) -> Vec<Range<usize>>` ; fins de phrase et silences de
+- [x] Découpage : `fn cut(words: &[Heard], room: &dyn Fn(&[..]) -> bool, look: &Look) -> Vec<Range<usize>>` ; fins de phrase et silences de
   plus de 0,6 s d'abord, puis le point de coupe le moins gênant ; jamais un article ou une préposition seule en fin de bloc si on peut l'éviter.
-- [ ] Commit.
+- [x] Commit.
 
 ### Task 3 : les cinq styles
 
@@ -72,10 +72,10 @@ onglet, une piste dans la timeline et un panneau de réglages.
 
 **Produces:** `Look::new(Style, w, h)`, `pub fn draw(dst: &mut Pixmap, p: &Project, t: f64, k: f32)`, `pub fn area(p, id, t) -> Option<Box2>`.
 
-- [ ] Tests : lisible sur blanc et sur noir (écart de clarté autour des lettres), même image à toutes les tailles, reste dans l'image avec un
+- [x] Tests : lisible sur blanc et sur noir (écart de clarté autour des lettres), même image à toutes les tailles, reste dans l'image avec un
   mot de 60 lettres, rien de dessiné entre deux sous-titres, projet sans sous-titres identique.
-- [ ] Planche des cinq styles sur de vraies photos, regardée et corrigée.
-- [ ] Commit.
+- [x] Planche des cinq styles sur de vraies photos, regardée et corrigée.
+- [x] Commit.
 
 ### Task 4 : modifier comme dans Premiere Pro
 

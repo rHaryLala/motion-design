@@ -3,6 +3,7 @@
 
 pub mod anim;
 pub mod audio;
+pub mod captions;
 pub mod cloud;
 pub mod cue;
 pub mod cut;
@@ -31,6 +32,7 @@ pub mod want;
 
 pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
+pub use captions::{Caption, Look, Shown, Source, Style};
 pub use cue::{Cue, Hook};
 pub use cut::{Cut, CutMode, Touch};
 pub use follow::Follow;
