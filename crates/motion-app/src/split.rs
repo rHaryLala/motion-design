@@ -84,7 +84,26 @@ impl Doc {
 
     /// Cherche un décor qui ne va plus avec la photo de son sujet, parce qu'on l'a remplacée. En attendant qu'il se
     /// rebouche, il montre la nouvelle photo entière. Rend le calque du décor, et la photo à préparer.
+    /// Cela fait partie du remplacement : ce n'est pas une étape de plus à annuler.
     pub fn stale(&mut self) -> Option<(u64, Arc<Asset>)> {
+        let old = |s: &Scene, l: &Layer| match &l.kind {
+            Kind::Image(ImageProps { back_of: Some(b), .. }) => s.layer(b.layer).is_some_and(|f| {
+                f.id != l.id && matches!(&f.kind, Kind::Image(f) if f.asset != b.asset || f.video.is_some())
+            }),
+            _ => false,
+        };
+        if !self.project.scenes.iter().any(|s| s.layers.iter().any(|l| old(s, l))) {
+            return None;
+        }
+        let settled = !self.moved();
+        let found = self.restage();
+        if settled {
+            self.absorb();
+        }
+        found
+    }
+
+    fn restage(&mut self) -> Option<(u64, Arc<Asset>)> {
         let Project { scenes, assets, .. } = &mut self.project;
         for s in scenes {
             for i in 0..s.layers.len() {
@@ -118,15 +137,22 @@ impl Doc {
         None
     }
 
-    /// Le décor attendu est prêt. Sans lui, la photo reste entière.
+    /// Le décor attendu est prêt : il prend sa place, aussi dans les étapes d'annulation où on l'attendait.
+    /// Sans lui, la photo reste entière.
     pub fn backed(&mut self, back: u64, a: &Arc<Asset>, new: Option<Arc<Asset>>) {
-        let known = self.project.keep_asset(a.clone());
-        let asset = new.map_or(known, |n| self.project.keep_asset(n));
-        for l in self.project.scenes.iter_mut().flat_map(|s| &mut s.layers).filter(|l| l.id == back) {
-            if let Kind::Image(k) = &mut l.kind
-                && let Some(b) = &mut k.back_of
-            {
-                (k.asset, b.asset) = (asset, known);
+        for p in self.steps() {
+            let Some(known) = p.assets.iter().find(|(_, x)| Arc::ptr_eq(x, a)).map(|x| *x.0) else { continue };
+            let waits = |l: &Layer| {
+                l.id == back && matches!(&l.kind, Kind::Image(ImageProps { asset, back_of: Some(b), .. }) if *asset == known && b.asset != known)
+            };
+            if !p.scenes.iter().any(|s| s.layers.iter().any(waits)) {
+                continue;
+            }
+            let asset = new.clone().map_or(known, |n| p.keep_asset(n));
+            for l in p.scenes.iter_mut().flat_map(|s| &mut s.layers).filter(|l| waits(l)) {
+                if let Kind::Image(k) = &mut l.kind {
+                    (k.asset, k.back_of) = (asset, k.back_of.map(|b| BackOf { asset: known, ..b }));
+                }
             }
         }
     }
@@ -246,6 +272,42 @@ mod tests {
         assert!(b.x0 > 0.0 && b.x1 < 1920.0 && b.y0 > 0.0 && b.y1 < 1080.0, "{b:?}");
         assert!(b.w() > 900.0 || b.h() > 400.0, "un grand titre : {b:?}");
         assert_eq!(d.sel, Some(title));
+    }
+
+    #[test]
+    fn a_replaced_photo_comes_back_in_one_undo() {
+        let (mut d, id, back) = photo();
+        d.deepen(id, back, false);
+        d.commit();
+        let before = d.project.clone();
+        let old = d.backing(id).unwrap();
+        let sheet = || Arc::new(Asset::plain(tiny_skia::Pixmap::from_vec(vec![255; 80 * 60 * 4], tiny_skia::IntSize::from_wh(80, 60).unwrap()).unwrap()));
+        let shown = |d: &Doc| match &d.scene().layer(old).unwrap().kind { Kind::Image(i) => d.project.assets[&i.asset].clone(), _ => panic!() };
+        let (other, filled) = (sheet(), sheet());
+        let was = match &d.scene().layer(id).unwrap().kind { Kind::Image(i) => i.asset, _ => panic!() };
+        d.swap_image(id, was, other, 0.0);
+        d.commit();
+        // Le décor d'attente, puis le vrai, rejoignent le remplacement : ils ne font pas d'étape à eux.
+        let (l, a) = d.stale().unwrap();
+        assert!(!d.commit());
+        d.backed(l, &a, Some(filled.clone()));
+        assert!(!d.commit() && d.stale().is_none());
+        d.undo();
+        assert!(d.project == before && d.stale().is_none() && !d.commit() && d.can_redo());
+        d.redo();
+        assert!(Arc::ptr_eq(&shown(&d), &filled) && d.stale().is_none());
+
+        // Annulé pendant l'attente : le décor prêt va dans l'étape à rétablir.
+        let (third, full) = (sheet(), sheet());
+        let was = match &d.scene().layer(id).unwrap().kind { Kind::Image(i) => i.asset, _ => panic!() };
+        d.swap_image(id, was, third, 0.0);
+        d.commit();
+        let (l, a) = d.stale().unwrap();
+        d.undo();
+        d.backed(l, &a, Some(full.clone()));
+        assert!(Arc::ptr_eq(&shown(&d), &filled) && !d.commit() && d.stale().is_none());
+        d.redo();
+        assert!(Arc::ptr_eq(&shown(&d), &full) && d.stale().is_none());
     }
 
     #[test]

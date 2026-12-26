@@ -30,6 +30,8 @@ Les photos sont des exemples : clique dessus, puis « Remplacer la photo ». La 
 dans le même cadre et avec le même mouvement.
 Les textes à changer se reconnaissent : « Prénom Nom », « 00 mois », « 20XX »…
 Les modèles des quatre premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
+Six modèles Zurcher sont filmés par une caméra : « Événement » (portes ouvertes), « Tournoi », « Campus en vol »,
+« Journal du campus », « Histoire » et « Diplômés ». Tes projets déjà enregistrés ne changent pas.
 Pour enchaîner plusieurs modèles dans une vidéo : onglet « Scènes », glisse-les dans la bande des scènes.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
 Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
@@ -54,6 +56,29 @@ LES BANDEAUX DE NOM
 Onglet « Éléments », « Bandeaux de nom » : glisse l'un des six sur ta vidéo, puis écris le nom et la fonction à droite.
 Il s'élargit avec le texte, entre et repart tout seul. Tire sa barre dans la timeline pour choisir quand il se montre.
 « Avec logo » : lâche une image sur le bandeau pour mettre un autre logo, ou le visage de la personne.
+
+FILMER AVEC UNE CAMÉRA
+En haut des calques, clique sur « Ajouter une caméra ». Tes calques se rangent en profondeur et la caméra les filme.
+Sept mouvements tout prêts : Avancer, Reculer, Glisser, Monter, Tourner, Plongée, À l'épaule.
+« Force » le rend discret ou spectaculaire. Tu les trouves aussi dans l'onglet « Animer », « Caméra ».
+La profondeur : clique sur un calque, puis règle « Distance » dans « Profondeur ». Loin, il bouge peu ; près, il file.
+« Vue de dessus » montre la scène vue du plafond : monte ou descends un calque pour l'éloigner ou le rapprocher.
+« Étager les calques » les espace pour toi, « Tout à plat » les remet ensemble.
+Un logo ou un texte qui ne doit pas bouger : « Fixe devant la caméra ».
+La mise au point : augmente « Flou autour », puis choisis le calque net dans « Net sur ».
+Avance dans la timeline et choisis « Puis net sur… » : la netteté passe d'un calque à l'autre.
+« Libre » : place-toi à un moment, déplace la caméra sur l'image, et une image clé se pose.
+La touche C passe de Glisser à Tourner et à Avancer. « Rendre libre » part d'un mouvement tout prêt.
+Les calques restent des images plates, posées dans l'espace : un très grand virage le montre. Reste sur une force moyenne.
+
+DONNER DU RELIEF À UNE PHOTO
+Clique sur une photo, puis, à droite, dans « Fond » :
+- « En profondeur » : la personne se détache du décor, et la caméra glisse entre les deux ;
+- « Titre derrière » : un grand titre se glisse entre la personne et le décor. Écris le tien.
+Compte quelques secondes. Le décor caché derrière la personne est deviné : sur un mur, un ciel ou un terrain,
+cela ne se voit pas ; sur un motif régulier, garde un mouvement léger.
+Si tu remplaces la photo, le décor se refait tout seul.
+Cela marche sur les photos, pas sur les vidéos.
 
 L'EFFET MOSAÏQUE
 - entre deux scènes, choisis la transition « Mosaïque » : la scène suivante arrive par carreaux ;

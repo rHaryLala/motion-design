@@ -44,8 +44,8 @@ pub fn tournament(b: &mut Build, _: u32) {
     b.plane(1.3);
     // Le même mot, plein puis vide, du ciel jusqu'au sol : on le lit entre les joueurs.
     let rows: &[(f32, f32, bool)] = b.by(&[(330.0, 420.0, true), (720.0, 420.0, false), (1110.0, 420.0, false)], &[(345.0, 620.0, true)], &[(265.0, 390.0, true)]);
-    // En large, la dernière lettre dépasse du dernier joueur.
-    let (right, wide) = b.by((0.0, 0.82), (30.0, 0.82), (0.0, 0.82));
+    // En large, la dernière lettre reste à gauche du dernier joueur.
+    let (right, wide) = b.by((0.0, 0.82), (8.0, 0.8), (0.0, 0.82));
     let mut title = 0;
     for (i, &(y, size, solid)) in rows.iter().enumerate() {
         let l = b.text("TOURNOI", BIG, 400, size, Color::WHITE, w / 2.0 + right, y);

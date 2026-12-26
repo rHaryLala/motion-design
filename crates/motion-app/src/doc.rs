@@ -983,10 +983,14 @@ impl Doc {
         }
     }
 
+    /// Le projet, et toutes ses étapes à annuler ou à rétablir.
+    pub(crate) fn steps(&mut self) -> impl Iterator<Item = &mut Project> {
+        self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.project, &mut self.committed])
+    }
+
     /// Remet à sa place une vidéo retrouvée, y compris dans les étapes d'annulation.
     pub fn relink(&mut self, lost: &Arc<Video>, found: Arc<Video>) {
-        let steps = self.undo.iter_mut().chain(&mut self.redo);
-        for p in steps.chain([&mut self.project, &mut self.committed]) {
+        for p in self.steps() {
             p.videos.values_mut().filter(|v| **v == *lost).for_each(|v| *v = found.clone());
         }
     }
