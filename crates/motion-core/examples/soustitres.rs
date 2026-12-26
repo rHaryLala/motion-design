@@ -35,17 +35,9 @@ fn main() {
         let bytes = std::fs::read(format!("{}/assets/pictures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let pic = Asset::decode(name, bytes).unwrap();
         let k = (w / pic.image.width() as f32).max(h / pic.image.height() as f32);
-        let size = vec2(pic.image.width() as f32 * k, pic.image.height() as f32 * k).into();
+        let size = vec2(pic.image.width() as f32 * k, pic.image.height() as f32 * k);
         let asset = p.keep_asset(Arc::new(pic));
-        let kind = Kind::Image(ImageProps {
-            asset,
-            size,
-            radius: 0.0,
-            look: PhotoLook::default(),
-            video: None,
-            cut: Default::default(),
-            mount: None,
-        });
+        let kind = Kind::Image(ImageProps::new(asset, size));
         let id = p.new_id();
         let mut l = Layer::new(id, name, kind, 0.0, 3600.0);
         l.pos = vec2(w / 2.0, h / 2.0).into();

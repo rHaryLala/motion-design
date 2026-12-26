@@ -753,7 +753,7 @@ mod tests {
 
     fn layer(p: &mut Project, asset: u64, scene: usize, start: f64, end: f64, take: Take) -> u64 {
         let id = p.new_id();
-        let kind = Kind::Image(ImageProps { asset, size: vec2(1920.0, 1080.0).into(), radius: 0.0, look: PhotoLook::default(), video: Some(take), cut: Default::default(), mount: None });
+        let kind = Kind::Image(ImageProps { video: Some(take), ..ImageProps::new(asset, vec2(1920.0, 1080.0)) });
         p.scenes[scene].layers.push(Layer::new(id, "Vidéo", kind, start, end));
         id
     }

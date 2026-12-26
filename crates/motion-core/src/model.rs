@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet.
-pub const FORMAT_VERSION: u32 = 12;
+pub const FORMAT_VERSION: u32 = 13;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -292,6 +292,36 @@ pub struct TextProps {
     /// La dernière ligne, mise en valeur.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub punch: Option<Punch>,
+    /// Le texte répété au-dessus de lui-même, coupé.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo: Option<Echo>,
+}
+
+/// Des copies d'un texte, empilées au-dessus de lui : chacune ne montre que le haut de ses lettres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Echo {
+    pub count: u32,
+    /// Part visible de la première copie ; la suivante en montre la même part, et ainsi de suite.
+    pub cut: f32,
+}
+
+impl Echo {
+    pub const COUNTS: std::ops::RangeInclusive<u32> = 1..=6;
+    pub const CUTS: std::ops::RangeInclusive<f32> = 0.2..=1.0;
+
+    /// Haut et part visible de chaque copie d'un texte haut de `h`, de la plus proche à la plus lointaine :
+    /// distances vers le haut, comptées depuis le haut du texte.
+    pub(crate) fn rows(&self, h: f32) -> Vec<(f32, f32)> {
+        let cut = if self.cut.is_finite() { self.cut.clamp(*Self::CUTS.start(), *Self::CUTS.end()) } else { 0.68 };
+        let (mut up, mut part) = (0.0, 1.0);
+        (0..self.count.min(*Self::COUNTS.end()))
+            .map(|_| {
+                part *= cut;
+                up += h * (part + 0.07);
+                (up, h * part)
+            })
+            .collect()
+    }
 }
 
 /// La dernière ligne d'un texte, plus grande que les autres.
@@ -362,6 +392,7 @@ impl TextProps {
             next: None,
             spoken: Vec::new(),
             punch: None,
+            echo: None,
         }
     }
 
@@ -410,10 +441,11 @@ pub enum ShapeKind {
     Dotted,
     Corners,
     Handles,
+    Scribble,
 }
 
 impl ShapeKind {
-    pub const ALL: [(ShapeKind, &'static str); 15] = [
+    pub const ALL: [(ShapeKind, &'static str); 16] = [
         (ShapeKind::Rect, "Rectangle"),
         (ShapeKind::Ellipse, "Cercle"),
         (ShapeKind::Triangle, "Triangle"),
@@ -429,11 +461,12 @@ impl ShapeKind {
         (ShapeKind::Dotted, "Cercle pointillé"),
         (ShapeKind::Corners, "Coins"),
         (ShapeKind::Handles, "Cadre à poignées"),
+        (ShapeKind::Scribble, "Gribouillis"),
     ];
 
     /// Un petit signe d'affiche, qui se dessine morceau par morceau.
     pub fn is_detail(self) -> bool {
-        matches!(self, ShapeKind::Barcode | ShapeKind::Dotted | ShapeKind::Corners | ShapeKind::Handles)
+        matches!(self, ShapeKind::Barcode | ShapeKind::Dotted | ShapeKind::Corners | ShapeKind::Handles | ShapeKind::Scribble)
     }
     pub fn label(self) -> &'static str {
         Self::ALL.iter().find(|(k, _)| *k == self).unwrap().1
@@ -450,7 +483,7 @@ pub struct ShapeProps {
     /// Biseau horizontal en pixels (rectangle) : les bords penchés des habillages news.
     #[serde(default)]
     pub slant: f32,
-    /// Nombre de côtés ou de branches. Papier : numéro de la déchirure. Code-barres : son numéro.
+    /// Nombre de côtés ou de branches. Papier : numéro de la déchirure. Code-barres, gribouillis : son numéro.
     #[serde(default = "five")]
     pub sides: u32,
     /// Étoile et anneau : taille intérieure, 0..1. Papier : profondeur de la déchirure. Détails d'affiche : épaisseur.
@@ -502,6 +535,13 @@ pub struct ImageProps {
     /// Sans cadre, l'image entière prend la taille du calque.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mount: Option<Mount>,
+}
+
+impl ImageProps {
+    /// Une image entière, sans traitement.
+    pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None }
+    }
 }
 
 /// Vitesses possibles d'une vidéo.
@@ -708,10 +748,15 @@ pub enum DecorStyle {
     Blobs,
     Confetti,
     Tiles,
+    Hatch,
+    Dots,
+    Diamonds,
+    Wall,
+    Plaster,
 }
 
 impl DecorStyle {
-    pub const ALL: [(DecorStyle, &'static str); 8] = [
+    pub const ALL: [(DecorStyle, &'static str); 13] = [
         (DecorStyle::Blobs, "Dégradé vivant"),
         (DecorStyle::Particles, "Particules"),
         (DecorStyle::Confetti, "Confettis"),
@@ -720,7 +765,18 @@ impl DecorStyle {
         (DecorStyle::Grid, "Grille"),
         (DecorStyle::Rays, "Rayons"),
         (DecorStyle::Tiles, "Carreaux de lumière"),
+        (DecorStyle::Hatch, "Hachures"),
+        (DecorStyle::Dots, "Points"),
+        (DecorStyle::Diamonds, "Losanges"),
+        (DecorStyle::Wall, "Mur usé"),
+        (DecorStyle::Plaster, "Plâtre"),
     ];
+
+    /// Une matière qui remplit son cadre, plutôt qu'un nombre d'éléments.
+    pub fn is_matter(self) -> bool {
+        matches!(self, DecorStyle::Wall | DecorStyle::Plaster)
+    }
+
     pub fn label(self) -> &'static str {
         Self::ALL.iter().find(|(k, _)| *k == self).unwrap().1
     }
@@ -1170,7 +1226,7 @@ impl Layer {
                     f(&mut i.look.dark);
                     f(&mut i.look.light);
                 }
-                if let Some(m) = i.mount.as_mut().filter(|m| m.style != MountStyle::Full) {
+                if let Some(m) = i.mount.as_mut().filter(|m| !matches!(m.style, MountStyle::Full | MountStyle::Brush)) {
                     f(&mut m.color);
                 }
             }
@@ -2296,8 +2352,8 @@ mod tests {
         p.assets.insert(asset, Arc::new(a));
         let touches = vec![crate::Touch { keep: false, size: 0.1, points: vec![vec2(0.5, 0.25), vec2(1.0, 1.0)], when: None }];
         let cut = Cut { mode: CutMode::Auto, edge: -0.3, touches, ..Cut::default() };
-        let size = vec2(30.0, 20.0).into();
-        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut, mount: None });
+        let size = vec2(30.0, 20.0);
+        let kind = Kind::Image(ImageProps { cut, ..ImageProps::new(asset, size) });
         p.scenes[0].layers.push(Layer::new(9, "photo", kind, 0.0, 1.0));
         let s = p.to_json().unwrap();
         let q = Project::from_json(&s).unwrap();
@@ -2370,8 +2426,8 @@ mod tests {
     #[test]
     fn inserted_scenes_bring_their_images_without_id_clash() {
         let img = |asset| {
-            let size = vec2(10.0, 10.0).into();
-            Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video: None, cut: Default::default(), mount: None })
+            let size = vec2(10.0, 10.0);
+            Kind::Image(ImageProps::new(asset, size))
         };
         let png = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
         let mut p = project(vec![Layer::new(1, "a", img(2), 0.0, 5.0)]);

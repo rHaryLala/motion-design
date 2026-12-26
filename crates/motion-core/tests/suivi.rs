@@ -29,7 +29,7 @@ fn mark(n: usize) -> Mark {
 }
 
 fn clip(id: u64, asset: u64, size: Vec2, start: f64, end: f64, take: Take) -> Layer {
-    let kind = Kind::Image(ImageProps { asset, size: size.into(), radius: 0.0, look: Default::default(), video: Some(take), cut: Default::default(), mount: None });
+    let kind = Kind::Image(ImageProps { video: Some(take), ..ImageProps::new(asset, size) });
     Layer { pos: vec2(960.0, 540.0).into(), ..Layer::new(id, "film", kind, start, end) }
 }
 
@@ -193,7 +193,7 @@ fn a_layer_may_grow_with_the_thing() {
 fn a_photo_can_carry_too() {
     let mut p = project("suivi.mp4");
     let photo = p.keep_asset(Arc::new(Asset::plain(tiny_skia::Pixmap::new(400, 200).unwrap())));
-    let kind = Kind::Image(ImageProps { asset: photo, size: vec2(800.0, 400.0).into(), radius: 0.0, look: Default::default(), video: None, cut: Default::default(), mount: None });
+    let kind = Kind::Image(ImageProps::new(photo, vec2(800.0, 400.0)));
     let mut l = Layer::new(4, "photo", kind, 0.0, 1.0);
     l.pos.v = vec2(500.0, 500.0);
     l.pos.put_key(0.0, vec2(500.0, 500.0));

@@ -188,8 +188,8 @@ fn motion(app: &mut App, ui: &mut Ui) {
 fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
     let group_of = |e: Effect| match e {
-        Effect::Marker => 1,
-        Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn => 2,
+        Effect::Marker | Effect::Echo => 1,
+        Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 2,
         e if e.paces() => 3,
         _ => 0,
     };
@@ -520,7 +520,7 @@ fn demo(item: Drag) -> Project {
         _ => Element::Title,
     };
     let id = match item {
-        Drag::Effect(Effect::Polaroid | Effect::Torn) => d.import(Media::Image(templates::sample()), None, None, 0.0),
+        Drag::Effect(Effect::Polaroid | Effect::Torn | Effect::Brush) => d.import(Media::Image(templates::sample()), None, None, 0.0),
         _ => d.insert(el, None, 0.0),
     };
     let fixed = matches!(item, Drag::Element(_));
@@ -529,6 +529,9 @@ fn demo(item: Drag) -> Project {
         Kind::Text(t) if !fixed => {
             t.text = "Abc".into();
             t.size = 130.0;
+            if item == Drag::Effect(Effect::Echo) {
+                (t.size, l.pos.v.y) = (100.0, h as f32 * 0.72);
+            }
             // Le jaune du surligneur demande un texte sombre.
             let marked = item == Drag::Effect(Effect::Marker);
             l.fill = Fill::solid(Color::hex(if marked { 0x17130F } else { 0xF4F4F6 }));
@@ -560,10 +563,16 @@ fn demo(item: Drag) -> Project {
             (k.title, k.note) = ("Un titre".into(), "relié à un objet".into());
             (k.size, k.arm, k.left) = (h as f32 * 0.24, motion_core::vec2(w as f32 * 0.15, h as f32 * -0.29), false);
         }
-        Kind::Decor(c) => {
-            (c.count, c.scale) = (c.count / 2 + 2, 2.2);
-            l.fill = Fill::linear(Color::hex(0xFF5A2A), Color::hex(0xD8F20A), 0.0);
-        }
+        Kind::Decor(c) => match c.style {
+            // Une matière et des hachures se reconnaissent à leur grain, pas à leur couleur.
+            DecorStyle::Wall | DecorStyle::Plaster => c.scale = 0.5,
+            DecorStyle::Hatch => c.count = 60,
+            DecorStyle::Dots => (c.count, c.scale) = (11, 1.6),
+            _ => {
+                (c.count, c.scale) = (c.count / 2 + 2, 2.2);
+                l.fill = Fill::linear(Color::hex(0xFF5A2A), Color::hex(0xD8F20A), 0.0);
+            }
+        },
     }
     if !fixed {
         d.apply(id, item, 0.0);

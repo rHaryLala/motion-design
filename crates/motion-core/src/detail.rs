@@ -1,9 +1,10 @@
-//! Petits signes d'affiche : code-barres, cercle pointillé, coins, cadre à poignées.
+//! Petits signes d'affiche : code-barres, cercle pointillé, coins, cadre à poignées, gribouillis.
 //! Ils se dessinent morceau par morceau, au lieu d'être tracés d'un seul trait.
 
+use crate::geom::trim;
 use crate::model::{ShapeKind, ShapeProps};
 use crate::scene::rnd;
-use tiny_skia::{Path, PathBuilder, Rect};
+use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Rect, Stroke, Transform};
 
 /// Épaisseur d'un trait, en pixels du projet.
 fn thick(s: &ShapeProps) -> f32 {
@@ -17,6 +18,9 @@ pub fn path(s: &ShapeProps, w: f32, h: f32, part: f32) -> Option<Path> {
         return None;
     }
     let t = thick(s).min(w.min(h) / 3.0);
+    if s.shape == ShapeKind::Scribble {
+        return scribble(s.sides, w, h, t, part);
+    }
     let (x0, y0) = (-w / 2.0, -h / 2.0);
     let mut b = PathBuilder::new();
     let mut bar = |x: f32, y: f32, w: f32, h: f32| {
@@ -91,6 +95,35 @@ pub fn path(s: &ShapeProps, w: f32, h: f32, part: f32) -> Option<Path> {
     b.finish()
 }
 
+/// Quelques allers-retours d'un stylo pressé, d'un bout à l'autre de `w` × `h`.
+fn scribble(seed: u32, w: f32, h: f32, t: f32, part: f32) -> Option<Path> {
+    let turns = 5 + seed % 4;
+    let at = |i: u32| {
+        let k = i as f32 / turns as f32;
+        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        // Large : il file en travers. Haut : il monte et descend.
+        let (along, across) = (side * (0.36 + 0.14 * rnd(seed, i, 0)), k - 0.5 + 0.16 * (rnd(seed, i, 1) - 0.5));
+        if w > h * 1.2 { (along * w, across * h) } else { (across * w, along * h) }
+    };
+    let mut b = PathBuilder::new();
+    let first = at(0);
+    b.move_to(first.0, first.1);
+    for i in 1..=turns {
+        let (a, c) = (at(i - 1), at(i));
+        // Le trait se courbe un peu : la main tourne autour du poignet.
+        let bend = (rnd(seed, i, 2) - 0.5) * 0.2;
+        let (dx, dy) = (c.0 - a.0, c.1 - a.1);
+        b.quad_to(a.0 + dx / 2.0 - dy * bend, a.1 + dy / 2.0 + dx * bend, c.0, c.1);
+    }
+    let line = b.finish()?;
+    let pen = Stroke { width: t, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+    let k = line.compute_tight_bounds()?;
+    // Le gribouillis entier remplit exactement sa place, épaisseur comprise.
+    let (sx, sy) = ((w - t) / k.width().max(1e-3), (h - t) / k.height().max(1e-3));
+    let fit = Transform::from_translate(-k.left() - k.width() / 2.0, -k.top() - k.height() / 2.0).post_scale(sx, sy);
+    trim(&line.transform(fit)?, part)?.stroke(&pen, 4.0)
+}
+
 /// Barres d'un code, (place, largeur) en modules. Il ne code rien : deux numéros différents se voient, c'est tout.
 fn bars(seed: u32, modules: f32) -> Vec<(f32, f32)> {
     let (mut x, mut i, mut out) = (0.0, 0, Vec::new());
@@ -116,7 +149,8 @@ fn bars(seed: u32, modules: f32) -> Vec<(f32, f32)> {
 mod tests {
     use super::*;
 
-    const ALL: [ShapeKind; 4] = [ShapeKind::Barcode, ShapeKind::Dotted, ShapeKind::Corners, ShapeKind::Handles];
+    const ALL: [ShapeKind; 5] =
+        [ShapeKind::Barcode, ShapeKind::Dotted, ShapeKind::Corners, ShapeKind::Handles, ShapeKind::Scribble];
 
     fn draw(k: ShapeKind, w: f32, h: f32, part: f32) -> Option<Path> {
         path(&ShapeProps { inner: 0.2, ..ShapeProps::new(k, w, h) }, w, h, part)
@@ -136,7 +170,8 @@ mod tests {
         for k in ALL {
             for (w, h) in [(300.0, 100.0), (900.0, 1600.0), (40.0, 40.0), (12.0, 200.0)] {
                 let b = draw(k, w, h, 1.0).unwrap().bounds();
-                let near = |a: f32, b: f32| (a - b).abs() < 0.6;
+                // Un trait de main se mesure à un pixel près.
+                let near = |a: f32, b: f32| (a - b).abs() < if k == ShapeKind::Scribble { 1.0 } else { 0.6 };
                 assert!(near(b.width(), w) && near(b.height(), h), "{k:?} {w}×{h} : {b:?}");
                 assert!(near(b.left() + b.right(), 0.0) && near(b.top() + b.bottom(), 0.0), "{k:?} {b:?}");
             }
@@ -152,6 +187,9 @@ mod tests {
             if k == ShapeKind::Corners {
                 // Les quatre équerres sont là dès le début, plus courtes.
                 assert_eq!(ink(&few), ink(&all));
+            } else if k == ShapeKind::Scribble {
+                // Un seul trait, qui descend.
+                assert!(few.bounds().height() < all.bounds().height() * 0.7);
             } else {
                 assert!(size(&few) < size(&all) * 0.8, "{k:?}");
             }

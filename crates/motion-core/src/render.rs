@@ -1339,7 +1339,7 @@ mod tests {
             light: Color::hex(0xF0E0C0),
             ..Default::default()
         };
-        let kind = Kind::Image(ImageProps { asset: 9, size: vec2(800.0, 400.0).into(), radius: 0.0, look, video: None, cut: Default::default(), mount: None });
+        let kind = Kind::Image(ImageProps { look, ..ImageProps::new(9, vec2(800.0, 400.0)) });
         let mut l = Layer::new(1, "photo", kind, 0.0, 5.0);
         l.pos = vec2(540.0, 540.0).into();
         let mut p = project(vec![l]);

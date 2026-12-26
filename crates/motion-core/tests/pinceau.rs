@@ -111,15 +111,7 @@ fn project(take: Take, len: f64) -> Project {
     let mut p = Project::empty("pinceau", 240, 136);
     p.fps = 30;
     let mut s = Scene::new(1, "scène", len, Fill::solid(Color::hex(0xFF0000)));
-    let image = ImageProps {
-        asset: 50,
-        size: vec2(240.0, 136.0).into(),
-        radius: 0.0,
-        look: Default::default(),
-        video: Some(take),
-        cut: cut(vec![touch(false, 20, 40.0)]),
-        mount: None,
-    };
+    let image = ImageProps { video: Some(take), cut: cut(vec![touch(false, 20, 40.0)]), ..ImageProps::new(50, vec2(240.0, 136.0)) };
     let mut l = Layer::new(2, "vidéo", Kind::Image(image), 0.0, len);
     l.pos = vec2(120.0, 68.0).into();
     s.layers.push(l);

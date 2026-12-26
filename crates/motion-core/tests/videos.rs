@@ -303,8 +303,8 @@ fn a_slow_motion_short_of_pictures_melts_them_together() {
 // ---------------------------------------------------------------- dans un projet
 
 fn clip(id: u64, video: u64, start: f64, end: f64, take: Take) -> Layer {
-    let size = vec2(160.0, 96.0).into();
-    let kind = Kind::Image(ImageProps { asset: video, size, radius: 0.0, look: Default::default(), video: Some(take), cut: Default::default(), mount: None });
+    let size = vec2(160.0, 96.0);
+    let kind = Kind::Image(ImageProps { video: Some(take), ..ImageProps::new(video, size) });
     let mut l = Layer::new(id, "vidéo", kind, start, end);
     l.pos = vec2(80.0, 48.0).into();
     (l.enter, l.exit) = (None, None);

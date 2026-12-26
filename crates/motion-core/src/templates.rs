@@ -518,9 +518,9 @@ impl Build<'_> {
 
     fn image(&mut self, name: &str, asset: Arc<Asset>, w: f32, h: f32, mount: Option<Mount>, x: f32, y: f32) -> &mut Layer {
         let asset = self.p.keep_asset(asset);
-        let size = vec2(w, h).into();
+        let size = vec2(w, h);
         let look = PhotoLook::default();
-        let props = ImageProps { asset, size, radius: 0.0, look, video: None, cut: Default::default(), mount };
+        let props = ImageProps { look, mount, ..ImageProps::new(asset, size) };
         self.add(name, Kind::Image(props), x, y)
     }
 
@@ -580,15 +580,7 @@ impl Build<'_> {
         let k = size / w.max(h);
         let id = self.p.new_id();
         self.p.assets.insert(id, asset);
-        let props = ImageProps {
-            asset: id,
-            size: vec2(w * k, h * k).into(),
-            radius: 0.0,
-            look: print_look(),
-            video: None,
-            cut: Default::default(),
-            mount: None,
-        };
+        let props = ImageProps { look: print_look(), ..ImageProps::new(id, vec2(w * k, h * k)) };
         self.add("Photo", Kind::Image(props), x, y)
     }
 

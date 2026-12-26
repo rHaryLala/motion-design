@@ -107,7 +107,7 @@ impl Doc {
         (l.enter, l.exit) = (None, None);
         (l.pos, l.scale) = (s.pos.into(), vec2(1.0, 1.0).into());
         let Kind::Image(i) = &mut l.kind else { return };
-        if i.mount.as_ref().is_some_and(|m| m.style != MountStyle::Full) {
+        if i.mount.as_ref().is_some_and(|m| !matches!(m.style, MountStyle::Full | MountStyle::Brush)) {
             // Un polaroid garde ses proportions.
             let old = i.size.at(0.0);
             let k = (s.size.x / old.x.max(1.0)).min(s.size.y / old.y.max(1.0));
@@ -128,8 +128,8 @@ impl Doc {
             Media::Video(v) => (self.project.keep_video(v), Some(Take { looped: true, muted: true, ..Take::default() })),
         };
         let id = self.project.new_id();
-        let size = vec2(100.0, 100.0).into();
-        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look: PhotoLook::default(), video, cut: Default::default(), mount: None });
+        let size = vec2(100.0, 100.0);
+        let kind = Kind::Image(ImageProps { video, ..ImageProps::new(asset, size) });
         let mut l = Layer::new(id, &name, kind, 0.0, self.scene().duration);
         l.depth = Some(0.0);
         let layers = &mut self.scene_mut().layers;

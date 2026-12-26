@@ -11,7 +11,7 @@ use motion_core::follow;
 use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
-    Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, ImageProps, Kind, LabelProps, MountStyle,
+    Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, GlobeStyle, ImageProps, Kind, LabelProps, MountStyle,
     Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, TransitionKind, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
@@ -479,14 +479,16 @@ fn layer(app: &mut App, ui: &mut Ui) {
                 section(ui, "Décor", |ui| {
                     choice(ui, "Type", &mut d.style, &DecorStyle::ALL);
                     let mut n = d.count as f32;
-                    if num(ui, "Quantité", &mut n, 1.0..=200.0, 1.0, "") {
+                    if !d.style.is_matter() && num(ui, "Quantité", &mut n, 1.0..=200.0, 1.0, "") {
                         d.count = n.round().clamp(1.0, 600.0) as u32;
                     }
                     if num(ui, "Taille", &mut d.scale, 10.0..=400.0, 100.0, " %") {
                         d.scale = d.scale.max(0.05);
                     }
                     num(ui, "Vitesse", &mut d.speed, 0.0..=400.0, 100.0, " %");
-                    num(ui, "Angle", &mut d.angle, -180.0..=180.0, 1.0, "°");
+                    if !matches!(d.style, DecorStyle::Wall | DecorStyle::Plaster | DecorStyle::Dots | DecorStyle::Diamonds) {
+                        num(ui, "Angle", &mut d.angle, -180.0..=180.0, 1.0, "°");
+                    }
                     if ui.button("Autre disposition").clicked() {
                         d.seed = d.seed.wrapping_add(1);
                     }
@@ -570,7 +572,7 @@ fn mount(ui: &mut Ui, i: &mut ImageProps, picture: Option<(f32, f32)>, at: At, s
         *act = Some(Act::Mount(style));
     }
     let Some(m) = &mut i.mount else { return };
-    if m.style != MountStyle::Full {
+    if !matches!(m.style, MountStyle::Full | MountStyle::Brush) {
         color_row(ui, "Papier", &mut m.color, sw);
         if num(ui, "Épaisseur", &mut m.border, 0.0..=20.0, 100.0, " %") {
             m.border = m.border.clamp(0.0, 0.3);
@@ -1105,6 +1107,18 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
             l.marker = None;
         }
     }
+    if let Kind::Text(TextProps { echo: Some(e), .. }) = &mut l.kind {
+        let off = effect_head(ui, "Mots découpés");
+        let mut n = e.count as f32;
+        if num(ui, "Copies", &mut n, 1.0..=6.0, 1.0, "") {
+            e.count = (n.round() as u32).clamp(*Echo::COUNTS.start(), *Echo::COUNTS.end());
+        }
+        num(ui, "Part visible", &mut e.cut, 20.0..=100.0, 100.0, " %");
+        e.cut = e.cut.clamp(*Echo::CUTS.start(), *Echo::CUTS.end());
+        if off && let Kind::Text(t) = &mut l.kind {
+            t.echo = None;
+        }
+    }
     if let Some(s) = &mut l.stroke {
         let off = effect_head(ui, "Contour");
         color_row(ui, "Couleur", &mut s.color, sw);
@@ -1153,7 +1167,8 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::Print | Effect::Mono => false,
         Effect::Marker => l.marker.is_some(),
         // Les autres cadres ont leur place dans la section « Cadre ».
-        Effect::Polaroid | Effect::Torn => matches!(&l.kind, Kind::Image(i) if i.mount.is_some()),
+        Effect::Polaroid | Effect::Torn | Effect::Brush => matches!(&l.kind, Kind::Image(i) if i.mount.is_some()),
+        Effect::Echo => l.text().is_some_and(|t| t.echo.is_some() || t.ticker != 0.0),
         Effect::Cut => matches!(&l.kind, Kind::Image(i) if !i.cut.is_none()),
         // La vitesse a sa place dans la section « Vidéo ».
         Effect::Slow | Effect::Fast | Effect::Ramp(_) => true,
@@ -1437,15 +1452,7 @@ fn photo(app: &mut App, a: &std::sync::Arc<motion_core::Asset>, width: f32) -> O
     app.thumbs.get(&app.engine, &key, || {
         let mut p = motion_core::Project::empty("photo", w as u32, h as u32);
         let mut s = motion_core::Scene::new(1, "photo", 1.0, Fill::none());
-        let kind = Kind::Image(motion_core::ImageProps {
-            asset: 1,
-            size: v2(w, h).into(),
-            radius: 0.0,
-            look: Default::default(),
-            video: None,
-            cut: Default::default(),
-            mount: None,
-        });
+        let kind = Kind::Image(motion_core::ImageProps::new(1, v2(w, h)));
         let mut l = Layer::new(2, "photo", kind, 0.0, 1.0);
         l.pos = v2(w / 2.0, h / 2.0).into();
         s.layers.push(l);

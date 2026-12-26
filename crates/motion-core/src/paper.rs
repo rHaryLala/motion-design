@@ -1,9 +1,10 @@
-//! Papier : cadres de photos, bords déchirés et scotch.
+//! Papier : cadres de photos, bords déchirés, scotch et coup de pinceau.
 
 use crate::geom::{Box2, polygon};
 use crate::model::Color;
+use crate::scene::rnd;
 use serde::{Deserialize, Serialize};
-use tiny_skia::{Path, Transform};
+use tiny_skia::{Path, PathBuilder, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MountStyle {
@@ -11,14 +12,16 @@ pub enum MountStyle {
     Border,
     Polaroid,
     Torn,
+    Brush,
 }
 
 impl MountStyle {
-    pub const ALL: [(MountStyle, &'static str); 4] = [
+    pub const ALL: [(MountStyle, &'static str); 5] = [
         (MountStyle::Full, "Plein"),
         (MountStyle::Border, "Bord blanc"),
         (MountStyle::Polaroid, "Polaroid"),
         (MountStyle::Torn, "Papier déchiré"),
+        (MountStyle::Brush, "Coup de pinceau"),
     ];
 }
 
@@ -70,7 +73,7 @@ impl Mount {
     pub fn window(&self, area: Box2) -> Box2 {
         let b = self.rim(area);
         let [l, t, r, d] = match self.style {
-            MountStyle::Full => [0.0; 4],
+            MountStyle::Full | MountStyle::Brush => [0.0; 4],
             MountStyle::Border => [b; 4],
             MountStyle::Polaroid => [b, b, b, b * 3.4],
             // La déchirure de l'image passe à l'intérieur de cette place.
@@ -91,14 +94,17 @@ impl Mount {
     /// Feuille derrière l'image.
     pub fn sheet(&self, area: Box2) -> Option<Path> {
         match self.style {
-            MountStyle::Full => None,
+            MountStyle::Full | MountStyle::Brush => None,
             MountStyle::Border | MountStyle::Polaroid => polygon(&area.corners()),
             MountStyle::Torn => torn(area, self.rim(area) * 0.55, 1),
         }
     }
 
-    /// Bord irrégulier de l'image elle-même.
-    pub fn edge(&self, area: Box2) -> Option<Path> {
+    /// Bord irrégulier de l'image elle-même. `part` : ce que le pinceau a déjà peint.
+    pub fn edge(&self, area: Box2, part: f32) -> Option<Path> {
+        if self.style == MountStyle::Brush {
+            return brush(area, part, 5);
+        }
         let b = self.rim(area);
         (self.style == MountStyle::Torn && b > 0.5).then(|| torn(area.grow(-b * 0.75), b * 0.6, 2)).flatten()
     }
@@ -111,10 +117,10 @@ impl Mount {
 }
 
 /// Hasard lissé entre 0 et 1, le long d'un bord.
-fn noise(seed: u32, x: f32) -> f32 {
+pub(crate) fn noise(seed: u32, x: f32) -> f32 {
     let i = x.floor();
     let f = x - i;
-    let at = |k: i32| crate::scene::rnd(seed, k as u32, 77);
+    let at = |k: i32| rnd(seed, k as u32, 77);
     let (a, b) = (at(i as i32), at(i as i32 + 1));
     a + (b - a) * f * f * (3.0 - 2.0 * f)
 }
@@ -144,6 +150,57 @@ pub fn torn(area: Box2, depth: f32, seed: u32) -> Option<Path> {
         }
     }
     polygon(&pts)
+}
+
+/// Ce qu'un gros pinceau sec laisse voir de `area`, en quatre passages. Les poils s'arrêtent où ils veulent.
+pub fn brush(area: Box2, part: f32, seed: u32) -> Option<Path> {
+    const PASSES: usize = 4;
+    const HAIRS: u32 = 190;
+    // Dessiné une fois pour toutes dans un carré de côté 2, puis étiré : le geste suit la forme de la photo.
+    let (half, long) = (0.63f32, 0.86f32);
+    let (s, c) = (-0.56f32).sin_cos();
+    let (cx, cy) = area.center();
+    let at = |u: f32, v: f32| {
+        let q = (u * c - v * s, u * s + v * c);
+        (cx + q.0.clamp(-1.0, 1.0) * area.w() / 2.0, cy + q.1.clamp(-1.0, 1.0) * area.h() / 2.0)
+    };
+    let mut b = PathBuilder::new();
+    let mut hair = |u0: f32, u1: f32, v: f32, t: f32| {
+        if u1 - u0 < 1e-3 {
+            return;
+        }
+        let p = [at(u0, v - t), at(u1, v - t), at(u1, v + t), at(u0, v + t)];
+        b.move_to(p[0].0, p[0].1);
+        p[1..].iter().for_each(|p| b.line_to(p.0, p.1));
+        b.close();
+    };
+    let done = |v: f32| {
+        // Un passage après l'autre, chacun dans l'autre sens.
+        let row = ((v / half + 1.0) / 2.0 * PASSES as f32).clamp(0.0, PASSES as f32 - 0.01);
+        let pass = row as usize;
+        let p = (part * (PASSES as f32 + 0.6) - pass as f32) / 1.6;
+        (crate::Ease::Smooth.apply(p.clamp(0.0, 1.0)), pass % 2 == 1)
+    };
+    for i in 0..HAIRS {
+        let r = |j| rnd(seed, i, j);
+        let v = ((i as f32 + r(0)) / HAIRS as f32 * 2.0 - 1.0) * half;
+        let e = (v / half).abs();
+        let reach = long * (1.0 - 0.3 * e.powf(1.7));
+        // Des mèches entières débordent ou s'arrêtent court ; chaque poil y ajoute un peu.
+        let end = |k: u32| (noise(seed + k, v * 17.0) - 0.42) * 0.36 * (0.55 + e) + (r(3 + k) - 0.5) * 0.12;
+        let (u0, u1) = (-reach - end(1), reach + end(2));
+        let (p, back) = done(v);
+        let p = ((p * 1.16 - r(7) * 0.16).clamp(0.0, 1.0)) * (u1 - u0);
+        let thick = half / HAIRS as f32 * (1.5 + 2.0 * r(8) * (1.0 - e));
+        if back { hair(u1 - p, u1, v, thick) } else { hair(u0, u0 + p, v, thick) }
+        // Les dernières gouttes, plus loin que le poil.
+        if p >= u1 - u0 && r(9) > 0.45 {
+            let (gap, len) = (0.015 + 0.07 * r(10), 0.01 + 0.07 * r(11));
+            let t = thick * (0.3 + 0.5 * r(12));
+            if r(13) > 0.4 { hair(u1 + gap, u1 + gap + len, v, t) } else { hair(u0 - gap - len, u0 - gap, v, t) }
+        }
+    }
+    b.finish()
 }
 
 /// Morceau de scotch, coupé en dents de scie aux deux bouts.

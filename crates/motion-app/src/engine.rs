@@ -489,9 +489,9 @@ mod tests {
         let v = Arc::new(Video::open(file.as_ref()).unwrap());
         let mut p = Project::blank(Aspect::Wide);
         let asset = p.keep_video(v.clone());
-        let size = vec2(1920.0, 1152.0).into();
+        let size = vec2(1920.0, 1152.0);
         let look = Default::default();
-        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look, video: Some(Take::default()), cut: Default::default(), mount: None });
+        let kind = Kind::Image(ImageProps { look, video: Some(Take::default()), ..ImageProps::new(asset, size) });
         let mut l = Layer::new(p.new_id(), "video", kind, 0.0, 2.0);
         l.pos = vec2(960.0, 540.0).into();
         p.scenes[0].layers.push(l);

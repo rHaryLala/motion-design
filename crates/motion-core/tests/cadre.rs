@@ -1,7 +1,7 @@
 //! Une photo dans son cadre : jamais étirée, et le cadre ne bouge pas quand elle change.
 
 use motion_core::render::{Options, render};
-use motion_core::{Asset, Color, Fill, ImageProps, Kind, Layer, Mount, MountStyle, PhotoLook, Project, Scene, vec2};
+use motion_core::{Asset, Color, Fill, ImageProps, Kind, Layer, Mount, MountStyle, Project, Scene, vec2};
 use std::sync::Arc;
 use tiny_skia::Pixmap;
 
@@ -22,8 +22,8 @@ fn framed(a: Asset, m: Option<Mount>) -> Project {
     let mut p = Project::empty("t", 1000, 1000);
     p.next_id = 10;
     p.assets.insert(9, Arc::new(a));
-    let size = vec2(400.0, 500.0).into();
-    let kind = Kind::Image(ImageProps { asset: 9, size, radius: 0.0, look: PhotoLook::default(), video: None, cut: Default::default(), mount: m });
+    let size = vec2(400.0, 500.0);
+    let kind = Kind::Image(ImageProps { mount: m, ..ImageProps::new(9, size) });
     let mut l = Layer::new(1, "photo", kind, 0.0, 5.0);
     l.pos = vec2(500.0, 500.0).into();
     let mut s = Scene::new(2, "s", 5.0, Fill::solid(Color::hex(0x008000)));
@@ -69,7 +69,9 @@ fn a_framed_photo_is_never_stretched_and_never_moves_the_frame() {
             // Rien ne dépasse du cadre, et le cadre est plein.
             assert_eq!(at(&pm, 296, 500), GREEN, "{name} {w}×{h}");
             assert_eq!(at(&pm, 500, 753), GREEN, "{name} {w}×{h}");
-            for (x, y) in [(340, 340), (660, 340), (500, 620)] {
+            // Un pinceau ne va pas jusque dans les coins.
+            let corners = [(340, 340), (660, 340), (500, 620)];
+            for (x, y) in if style == MountStyle::Brush { [(500, 480); 3] } else { corners } {
                 assert!(photo(at(&pm, x, y)), "{name} {w}×{h} en {x},{y} : {:?}", at(&pm, x, y));
             }
         }

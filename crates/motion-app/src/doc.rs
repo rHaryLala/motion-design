@@ -25,6 +25,8 @@ pub enum Effect {
     Cut,
     Polaroid,
     Torn,
+    Brush,
+    Echo,
     Print,
     Mono,
     Slow,
@@ -33,7 +35,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 21] = [
+    pub const ALL: [(Effect, &'static str); 23] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -44,9 +46,11 @@ impl Effect {
         (Effect::MotionBlur, "Flou de vitesse"),
         (Effect::Blur, "Flou"),
         (Effect::Marker, "Surligneur"),
+        (Effect::Echo, "Mots découpés"),
         (Effect::Cut, "Supprimer le fond"),
         (Effect::Polaroid, "Polaroid"),
         (Effect::Torn, "Photo déchirée"),
+        (Effect::Brush, "Coup de pinceau"),
         (Effect::Print, "Photo imprimée"),
         (Effect::Mono, "Noir et blanc"),
         (Effect::Slow, "Ralenti"),
@@ -76,8 +80,8 @@ impl Effect {
         let photo = matches!(k, Kind::Image(_));
         match self {
             Effect::Outline if matches!(k, Kind::Label(_)) => false,
-            Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn => photo,
-            Effect::Marker => matches!(k, Kind::Text(_)),
+            Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
+            Effect::Marker | Effect::Echo => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)),
             Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
@@ -410,8 +414,8 @@ impl Doc {
             Drag::Loop(p) => l.repeat = Some(LoopMotion::new(p)),
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
-                    Effect::Cut | Effect::Polaroid | Effect::Torn => "Cet effet s'applique à une photo ou à une vidéo",
-                    Effect::Marker => "Cet effet s'applique à un texte",
+                    Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
+                    Effect::Marker | Effect::Echo => "Cet effet s'applique à un texte",
                     Effect::Print | Effect::Mono => "Cet effet s'applique à une photo",
                     e if e.paces() => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
@@ -428,6 +432,12 @@ impl Doc {
                     l.rot.v = turn;
                 }
                 l.shadow.get_or_insert(Shadow { color: Color::BLACK.alpha(110), offset: vec2(0.0, 14.0), blur: 30.0 });
+            }
+            Drag::Effect(Effect::Brush) => {
+                self.set_mount(id, Some(MountStyle::Brush));
+                let l = self.scene_mut().layer_mut(id).unwrap();
+                // Le pinceau la peint sous nos yeux.
+                l.enter = Some(Motion::new(Preset::Draw, 1.2f32.min(len * 0.6)));
             }
             Drag::Effect(e) => match e.speed() {
                 Some(x) => self.set_speed(id, x),
@@ -611,6 +621,9 @@ impl Doc {
                     DecorStyle::Grid => 20,
                     DecorStyle::Blobs => 5,
                     DecorStyle::Tiles => 4,
+                    DecorStyle::Hatch => 150,
+                    DecorStyle::Dots => 34,
+                    DecorStyle::Diamonds => 5,
                     _ => 14,
                 };
                 let d = DecorProps {
@@ -618,11 +631,19 @@ impl Doc {
                     size: vec2(w, h),
                     count,
                     scale: 1.0,
-                    speed: 1.0,
+                    // Un mur ne bouge pas.
+                    speed: if style.is_matter() { 0.0 } else { 1.0 },
                     angle: if style == DecorStyle::Streaks { -20.0 } else { 0.0 },
                     seed: id as u32,
                 };
-                (Kind::Decor(d), Fill::linear(ink.alpha(130), Color::hex(0xFF3A0A).alpha(130), 0.0))
+                let fill = match style {
+                    DecorStyle::Wall => Fill::linear(Color::hex(0xA0927C), Color::hex(0x0D0B09), 0.0),
+                    DecorStyle::Plaster => Fill::solid(Color::hex(0xF6F4EF)),
+                    DecorStyle::Hatch | DecorStyle::Dots => Fill::solid(ink.alpha(150)),
+                    DecorStyle::Diamonds => Fill::solid(ink.alpha(60)),
+                    _ => Fill::linear(ink.alpha(130), Color::hex(0xFF3A0A).alpha(130), 0.0),
+                };
+                (Kind::Decor(d), fill)
             }
             Element::Globe => {
                 let g = GlobeProps {
@@ -643,8 +664,8 @@ impl Doc {
             }
             Element::Logo => {
                 let asset = self.project.keep_asset(templates::logo());
-                let size = vec2(u * 0.42, u * 0.42).into();
-                let p = ImageProps { asset, size, radius: 0.0, look: Default::default(), video: None, cut: Default::default(), mount: None };
+                let size = vec2(u * 0.42, u * 0.42);
+                let p = ImageProps::new(asset, size);
                 (Kind::Image(p), Fill::solid(Color::WHITE))
             }
         };
@@ -703,7 +724,7 @@ impl Doc {
         let k = size / w.max(h);
         let asset = self.project.new_id();
         self.project.assets.insert(asset, a);
-        Kind::Image(ImageProps { asset, size: vec2(w * k, h * k).into(), radius: 0.0, look, video: None, cut: Default::default(), mount: None })
+        Kind::Image(ImageProps { look, ..ImageProps::new(asset, vec2(w * k, h * k)) })
     }
 
     /// Ajoute une image ou une vidéo, ou la met à la place de celle du calque `on`.
@@ -799,9 +820,9 @@ impl Doc {
         let k = if full { kx.max(ky) } else { kx.min(ky) };
         let length = v.duration;
         let asset = self.project.keep_video(v);
-        let size = vec2(iw * k, ih * k).into();
+        let size = vec2(iw * k, ih * k);
         let look = PhotoLook::default();
-        let kind = Kind::Image(ImageProps { asset, size, radius: 0.0, look, video: Some(Take::default()), cut: Default::default(), mount: None });
+        let kind = Kind::Image(ImageProps { look, video: Some(Take::default()), ..ImageProps::new(asset, size) });
         let id = self.project.new_id();
         if self.scene().layers.is_empty() {
             self.scene_mut().set_duration(length);
@@ -1493,7 +1514,7 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
     let dark = Color::BLACK;
     match e {
         // Ceux-là demandent plus que le calque : voir `set_speed`, `set_cut` et `set_mount`.
-        Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut | Effect::Polaroid | Effect::Torn => {}
+        Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => {}
         Effect::Marker => {
             // Jaune sous un texte sombre ; sous un texte clair, une couleur où il se lit.
             let mut m = Marker::default();
@@ -1501,6 +1522,11 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
                 m.color = if luma(accent) < 120.0 { accent } else { Color::hex(0x5B3DF5) };
             }
             l.marker = Some(m);
+        }
+        Effect::Echo => {
+            if let Kind::Text(t) = &mut l.kind {
+                (t.echo, t.ticker) = (Some(Echo { count: 2, cut: 0.68 }), 0.0);
+            }
         }
         Effect::Shadow => {
             l.shadow = Some(Shadow { color: dark.alpha(130), offset: vec2(12.0, 18.0), blur: 26.0 });
@@ -1810,6 +1836,19 @@ mod tests {
     fn framed(d: &Doc) -> (Vec2, Option<Mount>) {
         let Kind::Image(i) = &d.layer().unwrap().kind else { panic!() };
         (i.size.v, i.mount.clone())
+    }
+
+    #[test]
+    fn a_brush_paints_a_photo_and_a_word_gets_its_copies() {
+        let mut d = doc();
+        let id = d.import(picture(900, 600), None, None, 0.0);
+        d.apply(id, Drag::Effect(Effect::Brush), 0.0);
+        assert_eq!(framed(&d).1.unwrap().style, MountStyle::Brush);
+        assert_eq!(d.layer().unwrap().enter.unwrap().preset, Preset::Draw);
+        let id = d.insert(Element::Title, None, 0.0);
+        d.apply(id, Drag::Effect(Effect::Echo), 0.0);
+        let Kind::Text(t) = &d.layer().unwrap().kind else { panic!() };
+        assert_eq!(t.echo.unwrap().count, 2);
     }
 
     #[test]

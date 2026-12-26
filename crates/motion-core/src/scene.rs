@@ -7,9 +7,10 @@ use crate::geom::{Box2, M3, Proj, polygon, trim};
 use crate::globe;
 use crate::label::{self, LabelProps};
 use crate::model::*;
-use crate::paper::{self, TAPE};
+use crate::paper::{self, MountStyle, TAPE};
 use crate::presets::*;
 use crate::text::{LAYOUTS, Layout};
+use crate::texture;
 use crate::video::{Shot, Video};
 use std::sync::{Arc, LazyLock};
 use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Transform};
@@ -170,6 +171,8 @@ struct Ctx<'a> {
     area: Box2,
     counts: [usize; 4],
     step: f32,
+    /// Seule bande visible, pour la copie coupée d'un texte.
+    slice: Option<Box2>,
 }
 
 /// Éléments du calque `l`, `t` secondes après son début, du plus lointain au plus proche.
@@ -185,7 +188,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         let fx = loop_fx(r, t as f32, 0, step);
         base = base.after(&fx_matrix(&fx, area.center()));
     }
-    let mut c = Ctx { l, t, view, base, pos: l.pos.at(t), area, counts: [1; 4], step };
+    let mut c = Ctx { l, t, view, base, pos: l.pos.at(t), area, counts: [1; 4], step, slice: None };
     let mut out = Vec::new();
     match &l.kind {
         Kind::Text(tp) => {
@@ -200,6 +203,9 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
             c.counts = [1, lay.frames.len().max(1), lay.words.len().max(1), lay.letters.len().max(1)];
             if tp.ticker == 0.0 {
                 marker(&c, &lay, &mut out);
+            }
+            if let Some(e) = tp.echo.as_ref().filter(|_| tp.ticker == 0.0) {
+                echoes(&c, &lay, e, &mut out);
             }
             for b in &bits {
                 vector(&c, b, tp.ticker != 0.0, &mut out);
@@ -244,7 +250,12 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                     put(g, m.unwrap().color, ink);
                 }
                 let (_, part) = framed(i, area, asset.image.width() as f32, asset.image.height() as f32);
-                let edge = m.and_then(|m| m.edge(area)).map(Arc::new);
+                // Peinte au pinceau, une photo se dévoile à mesure que le pinceau passe.
+                let painted = m.is_some_and(|m| m.style == MountStyle::Brush);
+                let edge = m.and_then(|m| m.edge(area, if painted { fx.draw } else { 1.0 })).map(Arc::new);
+                if painted && edge.is_none() {
+                    return out;
+                }
                 let radius = if window == area { i.radius } else { 0.0 };
                 put(Geom::Image { asset, radius, look: i.look.clone(), part, edge }, Color::WHITE, window);
                 if let Some((ink, g)) = m.and_then(|m| m.strip(area)).map(path) {
@@ -364,6 +375,26 @@ fn caret(c: &Ctx, lay: &Layout, out: &mut Vec<Item>) {
     let fx = fx_at(&c, &[0, l.line, 0, shown.max(1) - 1], b, b);
     if let (Some(path), Some(paint)) = (polygon(&b.corners()), fill_paint(&bare.fill, c.t, c.area, false)) {
         push(&c, Geom::Path(Arc::new(path), false), paint, b, b, b, &fx, 0.0, out);
+    }
+}
+
+/// Copies coupées d'un texte, de la plus haute à la plus proche. Elles arrivent après lui, l'une après l'autre.
+fn echoes(c: &Ctx, lay: &Layout, e: &Echo, out: &mut Vec<Item>) {
+    // L'encre elle-même : la boîte du texte garde de la place pour les accents.
+    let a = lay.whole.iter().fold(Box2::EMPTY, |a, p| a.union(&Box2::of_path(&p.path)));
+    if a.is_empty() {
+        return;
+    }
+    for (i, (up, tall)) in e.rows(a.h()).into_iter().enumerate().rev() {
+        let late = 0.09 * (i + 1) as f64;
+        let t = if c.t < c.l.len() / 2.0 { c.t - late } else { c.t };
+        let top = a.y0 - up;
+        let c = Ctx { t, slice: Some(Box2::new(a.x0 - a.h(), top - 1.0, a.x1 + a.h(), top + tall)), ..*c };
+        let moved = |b: Box2| Box2::new(b.x0, b.y0 - up, b.x1, b.y1 - up);
+        for b in text_bits(c.l, lay, t) {
+            let Some(path) = (*b.path).clone().transform(Transform::from_translate(0.0, -up)) else { continue };
+            vector(&c, &Bit { path: Arc::new(path), area: moved(b.area), frame: moved(b.frame), ..b }, false, out);
+        }
     }
 }
 
@@ -521,8 +552,18 @@ fn push(
                 }
             }
         };
+        Some(b)
+    });
+    let clip = match (clip, c.slice) {
+        (Some(a), Some(b)) => Some(Box2::new(a.x0.max(b.x0), a.y0.max(b.y0), a.x1.min(b.x1), a.y1.min(b.y1))),
+        (a, b) => a.or(b),
+    };
+    if clip.is_some_and(|b| b.x1 <= b.x0 || b.y1 <= b.y0) {
+        return;
+    }
+    let clip = clip.map(|b| {
         let q = c.view.proj(&c.base, 0.0, c.pos);
-        Some(b.corners().map(|(x, y)| q.map(x, y)))
+        b.corners().map(|(x, y)| q.map(x, y))
     });
     out.push(Item {
         geom,
@@ -785,7 +826,7 @@ fn shape_path(s: &ShapeProps, t: f64, part: f32) -> Option<Arc<Path>> {
             paper::torn(Box2::centered(w * 2.0, h * 2.0), depth, s.sides)
         }
         ShapeKind::Tape => paper::tape(w * 2.0, h * 2.0),
-        ShapeKind::Barcode | ShapeKind::Dotted | ShapeKind::Corners | ShapeKind::Handles => detail::path(s, w * 2.0, h * 2.0, part),
+        ShapeKind::Barcode | ShapeKind::Dotted | ShapeKind::Corners | ShapeKind::Handles | ShapeKind::Scribble => detail::path(s, w * 2.0, h * 2.0, part),
     };
     path.map(Arc::new)
 }
@@ -876,6 +917,18 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
     let two = c.l.fill.mode != FillMode::Solid;
     let t = c.t as f32 * d.speed;
     let u = w.min(h) / 1080.0;
+    if d.style.is_matter() {
+        let asset = if d.style == DecorStyle::Wall { texture::WALL.clone() } else { texture::PLASTER.clone() };
+        // Une matière qui bouge change de morceau, comme une pellicule image par image.
+        let seed = d.seed.wrapping_add((t * 6.0).floor() as u32 * 97);
+        let deep = if d.style == DecorStyle::Wall { 0.12 } else { 0.62 };
+        let look = PhotoLook { tone: PhotoTone::Duo, light: c1, dark: if two { c2 } else { c1.shade(deep) }, ..Default::default() };
+        let part = texture::piece(w, h, 1.0 / (u * d.scale.max(0.05)), seed);
+        let g = Geom::Image { asset, radius: 0.0, look, part, edge: None };
+        push(c, g, Paint::Solid(c1), c.area, c.area, c.area, &Fx { alpha: fx.alpha * c1.a as f32 / 255.0, ..fx }, 0.0, out);
+        return;
+    }
+    let drawn = fx.draw;
     let mut put = |path: Option<Path>, paint: Paint, alpha: f32| {
         if let Some(p) = path {
             let area = Box2::of_path(&p);
@@ -1020,6 +1073,90 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
                 put(b.finish(), Paint::Solid(c1.alpha(c1.a.saturating_mul(2).max(120))), seen);
             }
         }
+        DecorStyle::Hatch => {
+            // Des traits de graveur, interrompus par plaques. Ils tremblent un peu, image par image.
+            let beat = (t * 5.0).floor() as u32;
+            let n = n.max(2);
+            let pitch = diag / n as f32;
+            let half = pitch * 0.11 * d.scale;
+            let (s, co) = (d.angle - 53.0).to_radians().sin_cos();
+            let step = pitch * 0.8;
+            let (cell, tuft) = (w.min(h) * 0.4, pitch * 2.0);
+            let steps = (diag / 2.0 / step).ceil() as i32;
+            let mut b = PathBuilder::new();
+            let shown = |x: f32, y: f32| {
+                let rim = (w / 2.0 - x.abs()).min(h / 2.0 - y.abs()) / (w.min(h) * 0.12);
+                if rim <= 0.0 {
+                    return false;
+                }
+                let big = texture::noise(d.seed, x / cell + 50.0, y / cell + 50.0, 0);
+                let fine = texture::noise(d.seed + 7 + beat, x / tuft + 500.0, y / (tuft * 4.0) + 500.0, 0);
+                (big - 0.5) * 2.4 + (fine - 0.5) * 1.5 + rim.min(1.0) * 0.75 > 0.16
+            };
+            let all = n as i32;
+            for i in 0..=all {
+                if (i as f32) > drawn * (all + 1) as f32 || drawn <= 0.0 {
+                    break;
+                }
+                let v = (i as f32 - all as f32 / 2.0) * pitch + (rnd(d.seed + beat, i as u32, 3) - 0.5) * pitch * 0.16;
+                let at = |k: i32| (k as f32 * step * co - v * s, k as f32 * step * s + v * co);
+                let mut from = None;
+                for k in -steps..=steps + 1 {
+                    let p = at(k);
+                    let on = k <= steps && shown(p.0, p.1);
+                    match (on, from) {
+                        (true, None) => from = Some(p),
+                        (false, Some(a)) => {
+                            let z = at(k - 1);
+                            if z != a {
+                                let (ex, ey) = (-s * half, co * half);
+                                b.move_to(a.0 - ex, a.1 - ey);
+                                b.line_to(z.0 - ex, z.1 - ey);
+                                b.line_to(z.0 + ex, z.1 + ey);
+                                b.line_to(a.0 + ex, a.1 + ey);
+                                b.close();
+                            }
+                            from = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            put(b.finish(), Paint::Solid(c1), 1.0);
+        }
+        DecorStyle::Dots => {
+            let gap = (w.max(h) / n.max(1) as f32).max(4.0);
+            let count = |v: f32| ((v / gap).floor() as i32).max(1);
+            let (cols, rows) = (count(w), count(h));
+            let mut b = PathBuilder::new();
+            for i in 0..cols * rows {
+                let (x, y) = ((i % cols) as f32 - (cols - 1) as f32 / 2.0, (i / cols) as f32 - (rows - 1) as f32 / 2.0);
+                // Une vague passe en diagonale, et les points arrivent avec elle.
+                let slope = (i % cols + i / cols) as f32;
+                let come = (drawn * ((cols + rows) as f32 * 0.5 + 1.0) - slope * 0.5).clamp(0.0, 1.0);
+                let wave = if d.speed == 0.0 { 1.0 } else { 0.72 + 0.28 * (t * 2.4 - slope * 0.7).sin() };
+                let r = gap * 0.085 * d.scale * come * wave;
+                if r > 0.01 {
+                    b.push_circle(x * gap, y * gap, r);
+                }
+            }
+            put(b.finish(), Paint::Solid(c1), 1.0);
+        }
+        DecorStyle::Diamonds => {
+            let side = w.max(h) / n.max(1) as f32;
+            let (cols, rows) = ((w / side).ceil() as i32 + 1, (h / side).ceil() as i32 + 1);
+            for k in 0..(cols * rows * 2) {
+                // Deux grilles décalées d'un demi-losange : elles pavent tout le cadre.
+                let (i, j, odd) = (k / 2 % cols, k / 2 / cols, (k % 2) as f32 / 2.0);
+                let (x, y) = (((i as f32 + odd) * side) - w / 2.0, ((j as f32 + odd) * side) - h / 2.0);
+                let r = |j| rnd(d.seed, k as u32, j);
+                let half = side / 2.0 * d.scale.min(1.0);
+                let glow = 0.5 + 0.5 * (t * (0.4 + 0.7 * r(0)) + r(1) * TAU).sin();
+                let come = ((drawn * 1.6 - r(2) * 0.6).clamp(0.0, 1.0)) * (0.12 + 0.88 * r(3) * (0.45 + 0.55 * glow));
+                put(polygon(&[(x, y - half), (x + half, y), (x, y + half), (x - half, y)]), Paint::Solid(pick(k as u32)), come);
+            }
+        }
+        DecorStyle::Wall | DecorStyle::Plaster => {}
         DecorStyle::Blobs => {
             for i in 0..n {
                 let r = |j| rnd(d.seed, i, j);
