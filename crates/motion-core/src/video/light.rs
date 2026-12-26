@@ -287,7 +287,7 @@ fn tidy(dir: &Path, room: u64) {
         let (path, time) = (e.path(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH));
         match path.extension().and_then(|e| e.to_str()) {
             Some("part") if time.elapsed().is_ok_and(|t| t > Duration::from_secs(86_400)) => _ = fs::remove_file(path),
-            Some("apercu" | "decoupe" | "suivi") => all.push((time, m.len(), path)),
+            Some("apercu" | "decoupe" | "suivi" | "point") => all.push((time, m.len(), path)),
             _ => {}
         }
     }

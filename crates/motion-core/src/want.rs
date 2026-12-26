@@ -2,7 +2,7 @@
 
 use crate::cut::Touch;
 use crate::model::Asset;
-use crate::video::{Light, Matte, Trail};
+use crate::video::{Light, Mark, Matte, Paths, Trail};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -16,6 +16,8 @@ pub enum Want {
     Matte(Arc<Matte>, usize),
     /// Place d'un coup de pinceau sur une image de vidéo.
     Trail(Arc<Trail>, Box<Touch>, usize),
+    /// Place d'un objet suivi, sur une image de vidéo.
+    Path(Arc<Paths>, Box<[Mark]>, usize),
 }
 
 impl Want {
@@ -25,6 +27,7 @@ impl Want {
             Want::Mask(a) => a.mask_done(),
             Want::Matte(m, n) => m.settled(*n),
             Want::Trail(l, t, n) => l.settled(t, *n),
+            Want::Path(p, m, n) => p.settled(m, *n),
         }
     }
 }

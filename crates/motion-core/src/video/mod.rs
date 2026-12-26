@@ -10,11 +10,14 @@ mod light;
 mod matte;
 mod mkv;
 mod mp4;
+mod path;
+mod spot;
 mod trail;
 
 pub use book::For;
 pub use light::Light;
 pub use matte::Matte;
+pub use path::{Held, Mark, Paths, Quest};
 pub use trail::{Place, Reach, Trail};
 
 use crate::audio::Audio;
@@ -64,6 +67,8 @@ struct Opened {
     sight: Sight,
     /// Ce que suivent les coups de pinceau.
     trail: OnceLock<book::Handle<Trail>>,
+    /// Ce que suivent les calques accrochés à un objet.
+    paths: OnceLock<path::Handle>,
     sound: OnceLock<Result<Arc<Audio>, String>>,
     /// Le son aux vitesses utilisées dans le projet.
     paces: Mutex<Vec<Arc<Paced>>>,
@@ -165,6 +170,7 @@ impl Video {
             matte: OnceLock::new(),
             sight: Sight::Net,
             trail: OnceLock::new(),
+            paths: OnceLock::new(),
             sound: OnceLock::new(),
             paces: Mutex::default(),
             pacing: AtomicBool::new(false),
@@ -339,6 +345,62 @@ impl Video {
         }
     }
 
+    /// Suit en tâche de fond des objets de la vidéo, chacun sur le passage où il sert.
+    pub fn find_paths(&self, who: For, quests: Vec<Quest>, dir: Option<&Path>) {
+        let Some(f) = &self.file else { return };
+        if !quests.is_empty() || f.paths.get().is_some() {
+            f.paths.get_or_init(|| Paths::new(&self.path, f.index.clone(), dir)).0.need(who, quests);
+        }
+    }
+
+    fn paths(&self) -> Option<&Arc<Paths>> {
+        self.file.as_ref()?.paths.get().map(|p| &p.0)
+    }
+
+    /// Part déjà trouvée de ces trajets. Rien quand il n'y a plus rien à attendre.
+    pub fn paths_progress(&self, who: For) -> Option<f32> {
+        self.paths()?.progress(who)
+    }
+
+    /// Pourquoi un objet ne peut pas être suivi.
+    pub fn paths_error(&self) -> Option<&str> {
+        self.paths()?.error()
+    }
+
+    /// Où est, à cet instant, l'objet désigné par ces points. Entre deux images d'un ralenti, entre les deux.
+    pub fn held(&self, marks: &[Mark], shot: impl Into<Shot>) -> Option<Held> {
+        let (f, p) = (self.file.as_ref()?, self.paths()?);
+        let one = |n: usize| {
+            let h = p.at(marks, n)?;
+            if !h.sure && p.error().is_none() {
+                wish(Want::Path(Arc::clone(p), marks.into(), n));
+            }
+            Some(h)
+        };
+        match f.ranks(shot.into()) {
+            (a, None) => one(a),
+            (a, Some((b, k))) => Some(one(a)?.mix(&one(b)?, k)),
+        }
+    }
+
+    /// Passages du fichier où l'objet se cache, parmi ce qui est déjà trouvé.
+    pub fn hidden(&self, marks: &[Mark], from: f64, to: f64) -> Vec<(f64, f64)> {
+        let (Some(f), Some(p)) = (self.file.as_ref(), self.paths()) else { return Vec::new() };
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        let mut open = false;
+        for n in f.index.at(from)..=f.index.at(to) {
+            let gone = p.at(marks, n).is_some_and(|h| h.sure && h.seen == 0.0);
+            let t = f.index.pts(n);
+            match (gone, open) {
+                (true, false) => out.push((t, t + f.index.usual)),
+                (true, true) => out.last_mut().unwrap().1 = t + f.index.usual,
+                _ => {}
+            }
+            open = gone;
+        }
+        out
+    }
+
     /// Image à retoucher : entière, puis découpée sans les coups de pinceau. Faux si la découpe manque encore.
     /// `side` : plus grand côté utile. `fine` : prise dans l'original plutôt que dans la copie légère.
     pub fn bench(&self, t: f64, side: u32, fine: bool, cut: &Cut) -> Option<(Pixmap, Pixmap, bool)> {
@@ -509,6 +571,7 @@ impl Video {
         // Prêt à servir dès la première demande, avec ce qu'une fois précédente a laissé.
         f.matte.get_or_init(|| Matte::new(&self.path, f.index.clone(), f.tint, f.sight, Some(dir)));
         f.trail.get_or_init(|| self.new_trail(f, Some(dir)));
+        f.paths.get_or_init(|| Paths::new(&self.path, f.index.clone(), Some(dir)));
         let light = Light::start(&self.path, f.index.clone(), f.tint, dir);
         _ = f.light.set(light);
         let me = Arc::downgrade(self);
