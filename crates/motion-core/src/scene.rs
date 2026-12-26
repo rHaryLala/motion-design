@@ -54,6 +54,14 @@ pub struct Item {
     pub flash: f32,
 }
 
+impl Item {
+    /// Le même élément, sur une image `k` fois plus grande.
+    pub(crate) fn scaled(&self, k: f32) -> Item {
+        let clip = self.clip.as_ref().map(|c| c.iter().map(|p| (p.0 * k, p.1 * k)).collect());
+        Item { proj: self.proj.scaled(k), blur: self.blur * k, clip, ..self.clone() }
+    }
+}
+
 /// Cadrage : passage des pixels du projet à ceux de l'image rendue, et caméra de la scène.
 #[derive(Clone, Copy, Debug)]
 pub struct View {

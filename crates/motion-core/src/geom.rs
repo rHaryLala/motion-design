@@ -126,6 +126,12 @@ impl Proj {
         (t.sx * t.sy - t.kx * t.ky).abs().sqrt()
     }
 
+    /// La même vue, sur une image `k` fois plus grande.
+    pub fn scaled(&self, k: f32) -> Proj {
+        let h = self.0;
+        Proj([h[0] * k, h[1] * k, h[2] * k, h[3] * k, h[4] * k, h[5] * k, h[6], h[7], h[8]])
+    }
+
     pub fn shifted(&self, dx: f32, dy: f32) -> Proj {
         let h = self.0;
         Proj([

@@ -67,6 +67,16 @@ impl Lerp for Pose {
 }
 
 impl Pose {
+    fn parts(&self) -> [f32; 7] {
+        [self.x, self.y, self.z, self.pan, self.tilt, self.roll, self.zoom]
+    }
+
+    fn plus(self, d: [f32; 7]) -> Pose {
+        let [x, y, z, pan, tilt, roll, zoom] = d;
+        let zoom = (self.zoom + zoom).max(0.3);
+        Pose { x: self.x + x, y: self.y + y, z: self.z + z, pan: self.pan + pan, tilt: self.tilt + tilt, roll: self.roll + roll, zoom }
+    }
+
     /// Direction du regard.
     fn dir(&self) -> [f32; 3] {
         let ((s, c), (v, w)) = (self.pan.to_radians().sin_cos(), self.tilt.to_radians().sin_cos());
@@ -265,8 +275,33 @@ impl Camera {
     pub fn steady(&self, lt: f64, long: f64) -> Pose {
         match &self.make {
             Some(m) => m.pose((lt / long.max(0.01)) as f32),
-            None => self.path.at(lt),
+            None => self.path.at(lt).plus(self.bend(lt)),
         }
+    }
+
+    /// Écart avec le chemin en ligne brisée : à allure constante, la caméra passe ses images clés en courbe, sans à-coup.
+    fn bend(&self, lt: f64) -> [f32; 7] {
+        let k = &self.path.keys;
+        let i = k.partition_point(|k| k.t <= lt);
+        if i == 0 || i >= k.len() || k[i - 1].ease != Ease::Linear {
+            return [0.0; 7];
+        }
+        let i = i - 1;
+        let long = |i: usize| (k[i + 1].t - k[i].t).max(KEY_EPS) as f32;
+        let run = |i: usize, n: usize| (k[i + 1].v.parts()[n] - k[i].v.parts()[n]) / long(i);
+        // Vitesse à l'image clé `j` : entre celle d'avant et celle d'après, plus près du trajet le plus court.
+        let speed = |j: usize, n: usize| {
+            if j == 0 || j + 1 == k.len() || k[j - 1].ease != Ease::Linear || k[j].ease != Ease::Linear {
+                return run(i, n);
+            }
+            let (a, b) = (long(j - 1), long(j));
+            (run(j - 1, n) * b + run(j, n) * a) / (a + b)
+        };
+        let (d, u) = (long(i), (((lt - k[i].t) as f32) / long(i)).clamp(0.0, 1.0));
+        std::array::from_fn(|n| {
+            let s = run(i, n);
+            d * u * (1.0 - u) * ((1.0 - u) * (speed(i, n) - s) - u * (speed(i + 1, n) - s))
+        })
     }
 
     fn trembling(&self) -> f32 {
@@ -596,6 +631,12 @@ impl Scene {
     }
 }
 
+/// Un simple voile de couleur sur toute l'image : la mise au point n'y change rien.
+pub(crate) fn veils(l: &Layer, w: f32, h: f32) -> bool {
+    let bare = l.stroke.is_none() && l.extrude.is_none() && l.cutout.is_none();
+    bare && matches!(&l.kind, Kind::Shape(s) if s.shape == ShapeKind::Rect) && backdrop(l, w, h).is_some()
+}
+
 /// Rectangle, compté depuis le milieu de l'image, que couvre toujours un calque qui la remplit. Rien s'il ne la
 /// remplit pas.
 fn backdrop(l: &Layer, w: f32, h: f32) -> Option<Box2> {
@@ -658,6 +699,43 @@ mod tests {
         // Elle ne passe pas derrière l'image, et ne perd pas ce qu'elle regarde.
         let far = Pose::around(70.0, 0.0).turned(40.0, 0.0);
         assert!(far.pan >= -75.0 && far.z < 1.0, "{far:?}");
+    }
+
+    #[test]
+    fn a_veil_is_never_blurred() {
+        // Mis au point sur le premier plan, le voile garde exactement sa couleur jusqu'au bord.
+        let veil = at(shape(1, 1950.0, 1100.0, 0x3050C0), 960.0, 540.0, 2.0);
+        assert!(veils(&veil, 1920.0, 1080.0) && !veils(&shape(1, 900.0, 1100.0, 0), 1920.0, 1080.0));
+        let near = at(shape(2, 300.0, 300.0, 0xFFFFFF), 960.0, 540.0, 0.0);
+        let mut c = Camera { blur: 1.0, focus: vec![Focus { t: 0.0, on: 2 }], ..free(Pose { x: 0.1, ..Pose::default() }) };
+        let soft = shot(&project(Some(c.clone()), vec![veil.clone(), near.clone()]), 1.0);
+        c.blur = 0.0;
+        assert!(gap(&soft, &shot(&project(Some(c), vec![veil, near]), 1.0)) < 0.2);
+    }
+
+    #[test]
+    fn an_even_flight_goes_through_its_keys_without_a_jolt() {
+        let pose = |x: f32, z: f32| Pose { x, z, pan: -20.0 * x, ..Pose::default() };
+        let keys = |ease: Ease| [(0.0, 0.3, 0.0), (1.0, -0.2, 0.8), (2.5, 0.1, 1.9), (4.0, 0.0, 3.0)].map(|(t, x, z)| Key { t, v: pose(x, z), ease }).to_vec();
+        let c = Camera { path: Anim { v: Pose::default(), keys: keys(Ease::Linear) }, ..Camera::default() };
+        let speed = |c: &Camera, t: f64| {
+            let (a, b) = (c.steady(t - 0.005, 4.0), c.steady(t + 0.005, 4.0));
+            [(b.x - a.x) * 100.0, (b.z - a.z) * 100.0, (b.pan - a.pan) * 5.0]
+        };
+        for k in &c.path.keys {
+            let p = c.steady(k.t, 4.0);
+            assert!((p.x - k.v.x).abs() < 1e-4 && (p.z - k.v.z).abs() < 1e-4 && (p.pan - k.v.pan).abs() < 1e-3, "{p:?}");
+        }
+        // De part et d'autre d'une image clé, la vitesse est la même.
+        for t in [1.0, 2.5] {
+            let (a, b) = (speed(&c, t - 0.02), speed(&c, t + 0.02));
+            assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.12), "{t} : {a:?} {b:?}");
+        }
+        // Avec une autre allure, ou seulement deux images clés, rien ne change.
+        let d = Camera { path: Anim { v: Pose::default(), keys: keys(Ease::Smooth) }, ..Camera::default() };
+        assert_eq!(d.steady(0.7, 4.0), d.path.at(0.7));
+        let two = Camera { path: Anim { v: Pose::default(), keys: keys(Ease::Linear)[..2].to_vec() }, ..Camera::default() };
+        assert_eq!(two.steady(0.7, 4.0), two.path.at(0.7));
     }
 
     fn shape(id: u64, w: f32, h: f32, c: u32) -> Layer {

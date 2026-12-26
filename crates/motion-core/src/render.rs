@@ -1,6 +1,7 @@
 //! Le moteur de rendu : une image du projet à un instant donné, à n'importe quelle taille.
 //! L'aperçu et l'export passent par la même fonction.
 
+use crate::camera;
 use crate::cloud::Lens;
 use crate::follow;
 use crate::geom::{Box2, Proj, polygon};
@@ -385,7 +386,9 @@ fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View
         }
     }
 
-    let blur = l.blur.at(t).max(0.0) * k + lens.blur * view.k;
+    // Un voile de couleur sur toute l'image reste le même, net ou flou.
+    let veil = lens.eye.is_some() && camera::veils(l, view.w, view.h);
+    let blur = l.blur.at(t).max(0.0) * k + if veil { 0.0 } else { lens.blur * view.k };
     let layered = l.stroke.is_some() || l.extrude.is_some() || matches!(l.kind, Kind::Globe(_) | Kind::Label(_) | Kind::Banner(_));
     let simple = samples.is_empty()
         && sweep.is_none()
@@ -421,6 +424,14 @@ fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View
     let far = l.shadow.as_ref().map_or(0.0, |s| (s.blur * 1.6 + s.offset.x.abs().max(s.offset.y.abs())) * k);
     let far = far.max(l.glow.as_ref().map_or(0.0, |g| g.radius * 1.6 * k));
     let limit = Box2::new(0.0, 0.0, dw, dh).grow(pad + far);
+    let plain = l.cutout.is_none() && l.shadow.is_none() && l.glow.is_none() && l.shine.is_none() && l.blend == Blend::Normal;
+    if plain && sweep.is_none() && lens.eye.is_some() {
+        let f = coarse(blur, o.quality);
+        if f > 1 {
+            hazy(dst, &items, &samples, region(area.grow(pad + f as f32), limit), blur, f, opacity);
+            return;
+        }
+    }
     let Some((x, y, w, h)) = region(area.grow(pad), limit) else { return };
     let Some(mut pm) = Pixmap::new(w, h) else { return };
     let off = (x as f32, y as f32);
@@ -1016,6 +1027,7 @@ fn streak(pm: &mut Pixmap, v: (f32, f32)) {
     blur_xy(pm, v.0.abs() / 2.0, v.1.abs() / 2.0, 1);
 }
 
+
 /// Réduction qui ne se voit pas une fois l'image floutée de ce rayon.
 fn shrink(radius: f32, w: usize, h: usize) -> usize {
     let mut f = 1;
@@ -1023,6 +1035,86 @@ fn shrink(radius: f32, w: usize, h: usize) -> usize {
         f *= 2;
     }
     f
+}
+
+/// Combien de fois réduire un calque que la mise au point trouble de ce rayon : il n'a plus de détail à perdre.
+fn coarse(radius: f32, q: Quality) -> usize {
+    let finest = if q == Quality::Full { 5.0 } else { 1.9 };
+    let mut f = 1;
+    while f < 8 && radius / f as f32 > finest {
+        f *= 2;
+    }
+    f
+}
+
+/// Dessine un calque trouble en petit, le floute, puis le pose agrandi. `place` : ce qu'il couvre à l'image.
+fn hazy(dst: &mut Pixmap, items: &[Item], samples: &[Vec<Item>], place: Option<(i32, i32, u32, u32)>, blur: f32, f: usize, opacity: f32) {
+    let Some((x, y, w, h)) = place else { return };
+    let n = f as i32;
+    let (x0, y0) = (x.div_euclid(n), y.div_euclid(n));
+    let size = |a: i32, long: u32, a0: i32| ((a + long as i32 - a0 * n) as u32).div_ceil(f as u32);
+    let (sw, sh) = (size(x, w, x0), size(y, h, y0));
+    let draw = |set: &[Item]| {
+        let mut pm = Pixmap::new(sw, sh)?;
+        set.iter().for_each(|it| item(&mut pm, (x0 as f32, y0 as f32), &it.scaled(1.0 / f as f32), 1.0));
+        Some(pm)
+    };
+    let Some(mut small) = draw(items) else { return };
+    if !samples.is_empty() {
+        let mut acc = Accum::new(sw, sh);
+        acc.add(&small);
+        samples.iter().filter_map(|s| draw(s)).for_each(|pm| acc.add(&pm));
+        small = acc.finish();
+    }
+    blur_pixmap(&mut small, even(blur, f as f32));
+
+    // Agrandissement et pose, d'un seul passage.
+    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
+    let (left, right) = (x.max(0), (x + w as i32).min(dw));
+    let (top, bottom) = (y.max(0), (y + h as i32).min(dh));
+    if left >= right || top >= bottom {
+        return;
+    }
+    let (sw, sh, k) = (sw as usize, sh as usize, 1.0 / f as f32);
+    let find = |at: i32, from: i32, n: usize| {
+        let u = ((at as f32 + 0.5) * k - from as f32 - 0.5).clamp(0.0, n as f32 - 1.0);
+        let i = (u as usize).min(n - 1);
+        (i, (i + 1).min(n - 1), u - i as f32)
+    };
+    let cols: Vec<(usize, usize, f32)> = (left..right).map(|x| find(x, x0, sw)).collect();
+    let s = small.data();
+    let stride = dw as usize * 4;
+    let mut line = vec![[0f32; 4]; sw];
+    let data = dst.data_mut();
+    for y in top..bottom {
+        let (a, b, v) = find(y, y0, sh);
+        let (r0, r1) = (&s[a * sw * 4..][..sw * 4], &s[b * sw * 4..][..sw * 4]);
+        for ((d, p), q) in line.iter_mut().zip(r0.chunks_exact(4)).zip(r1.chunks_exact(4)) {
+            *d = std::array::from_fn(|c| (p[c] as f32 + (q[c] as f32 - p[c] as f32) * v) * opacity);
+        }
+        let row = &mut data[y as usize * stride..][left as usize * 4..right as usize * 4];
+        for (d, &(a, b, u)) in row.chunks_exact_mut(4).zip(&cols) {
+            let (p, q) = (&line[a], &line[b]);
+            let px: [f32; 4] = std::array::from_fn(|c| p[c] + (q[c] - p[c]) * u);
+            if px[3] < 0.25 {
+                continue;
+            }
+            let keep = 1.0 - px[3] / 255.0;
+            for c in 0..4 {
+                d[c] = (px[c] + d[c] as f32 * keep + 0.5).min(255.0) as u8;
+            }
+            for c in 0..3 {
+                d[c] = d[c].min(d[3]);
+            }
+        }
+    }
+}
+
+/// Rayon à donner à l'image réduite `f` fois pour que l'ensemble soit aussi flou qu'à pleine taille : réduire puis
+/// agrandir floute déjà un peu.
+fn even(radius: f32, f: f32) -> f32 {
+    let spread = (radius * radius + 2.0 * radius) / 4.0 - (f * f - 1.0) / 12.0 - f * f / 6.0;
+    (1.0 + 4.0 * spread.max(0.0) / (f * f)).sqrt() - 1.0
 }
 
 /// Flou doux. Les grands rayons sont calculés sur une image réduite : même aspect, bien plus vite.
@@ -1422,6 +1514,35 @@ mod tests {
             let after = sum(&pm);
             assert!((after / before - 1.0).abs() < 0.05, "rayon {r} : {before} -> {after}");
             assert!(px(&pm, 117, 150)[3] > 0);
+        }
+    }
+
+    #[test]
+    fn a_hazy_layer_drawn_small_looks_like_the_careful_one() {
+        let mut p = project(vec![rect(700.0, 500.0, Color::WHITE), rect(420.0, 300.0, Color::hex(0x2246D2))]);
+        for (i, l) in p.scenes[0].layers.iter_mut().enumerate() {
+            (l.rot, l.away) = (20.0.into(), 1.0 + i as f32);
+        }
+        let pose = crate::Pose { x: 0.12, ..Default::default() };
+        p.scenes[0].camera = Some(crate::Camera { path: pose.into(), ..Default::default() });
+        // Une ombre invisible oblige à dessiner le calque en pleine finesse.
+        let mut careful = p.clone();
+        careful.scenes[0].layers.iter_mut().for_each(|l| l.shadow = Some(Shadow { color: Color::CLEAR, offset: vec2(0.0, 0.0), blur: 0.0 }));
+        // En lecture, le bord d'un calque à peine flou peut varier un peu.
+        for (q, most) in [(Quality::Full, (16, 0.4)), (Quality::Draft, (45, 0.9))] {
+            for blur in [0.3, 0.6, 1.0] {
+                let see = |p: &mut Project| {
+                    p.scenes[0].camera.as_mut().unwrap().blur = blur;
+                    let mut o = Options::fit(p, 1200);
+                    o.quality = q;
+                    render(p, 1.0, &o)
+                };
+                let (a, b) = (see(&mut p), see(&mut careful));
+                let gap = |a: &u8, b: &u8| a.abs_diff(*b) as u64;
+                let worst = a.data().iter().zip(b.data()).map(|(a, b)| gap(a, b)).max().unwrap();
+                let mean = a.data().iter().zip(b.data()).map(|(a, b)| gap(a, b)).sum::<u64>() as f64 / a.data().len() as f64;
+                assert!(worst > 0 && worst < most.0 && mean < most.1, "{q:?} {blur} : {worst} {mean:.2}");
+            }
         }
     }
 

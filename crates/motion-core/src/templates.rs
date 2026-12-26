@@ -7,9 +7,11 @@ use crate::model::*;
 use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
 use crate::sfx::Sfx;
-use crate::{Ease, Key};
+use crate::camera::{Make, Move};
+use crate::{Anim, CutMode, Ease, Key};
 use std::sync::{Arc, OnceLock};
 
+mod filmed;
 mod hooks;
 mod intros;
 mod journey;
@@ -38,13 +40,25 @@ pub const ALL: &[Template] = &[
     },
     Template {
         name: "Événement",
-        about: "Une photo plein cadre, un grand titre, puis la date et le lieu",
+        about: "La caméra tourne autour d'un grand titre, puis la date et le lieu",
         group: "Université Zurcher",
         build: |a| project("Événement", a, &[school::event, school::date]),
     },
     Template {
+        name: "Tournoi",
+        about: "Une seule photo, ouverte en deux : le titre passe derrière les joueurs",
+        group: "Université Zurcher",
+        build: |a| project("Tournoi", a, &[filmed::tournament, school::match_day]),
+    },
+    Template {
+        name: "Campus en vol",
+        about: "La caméra file entre tes photos, jusqu'au titre et au logo",
+        group: "Université Zurcher",
+        build: |a| one("Campus en vol", a, filmed::flight),
+    },
+    Template {
         name: "Journal du campus",
-        about: "Un mur d'images comme au journal télévisé, puis tes informations",
+        about: "Les photos s'assemblent en un mur d'images, puis tes informations",
         group: "Université Zurcher",
         build: |a| project("Journal du campus", a, &[school::wall, school::story]),
     },
@@ -56,9 +70,9 @@ pub const ALL: &[Template] = &[
     },
     Template {
         name: "Diplômés",
-        about: "Une personne détourée devant un titre géant, puis son portrait",
+        about: "La mise au point passe d'un diplômé à l'autre, puis son portrait",
         group: "Université Zurcher",
-        build: |a| project("Diplômés", a, &[school::graduates, school::graduate]),
+        build: |a| project("Diplômés", a, &[filmed::trio, school::graduate]),
     },
     Template {
         name: "Pensée de la semaine",
@@ -318,10 +332,13 @@ enum Picture {
     Laureate,
     Student,
     Graduated,
+    /// Trois joueurs de `Sport`, et le terrain rebouché derrière eux.
+    Players,
+    Court,
 }
 
 /// Dans l'ordre de `Picture`.
-const PICTURES: [(&str, &[u8]); 21] = [
+const PICTURES: [(&str, &[u8]); 23] = [
     ("Baobabs", include_bytes!("../assets/pictures/baobabs.jpg")),
     ("Rizières", include_bytes!("../assets/pictures/rizieres.jpg")),
     ("Campus", include_bytes!("../assets/pictures/campus.jpg")),
@@ -343,10 +360,12 @@ const PICTURES: [(&str, &[u8]); 21] = [
     ("Diplômée", include_bytes!("../assets/pictures/diplomee.webp")),
     ("Étudiant", include_bytes!("../assets/pictures/etudiant.webp")),
     ("Étudiante", include_bytes!("../assets/pictures/etudiante.webp")),
+    ("Joueurs", include_bytes!("../assets/pictures/joueurs.webp")),
+    ("Terrain", include_bytes!("../assets/pictures/terrain.jpg")),
 ];
 
 fn picture(p: Picture) -> Arc<Asset> {
-    static CACHE: [OnceLock<Arc<Asset>>; 21] = [const { OnceLock::new() }; 21];
+    static CACHE: [OnceLock<Arc<Asset>>; 23] = [const { OnceLock::new() }; 23];
     let (name, file) = PICTURES[p as usize];
     CACHE[p as usize].get_or_init(|| Arc::new(Asset::decode(name, file.to_vec()).expect("photo fournie valide"))).clone()
 }
@@ -447,6 +466,8 @@ struct Build<'a> {
     a: Aspect,
     w: f32,
     h: f32,
+    /// Premier calque qui n'a pas encore reçu sa profondeur.
+    flat: usize,
 }
 
 fn one(name: &str, a: Aspect, f: fn(&mut Build, u32)) -> Project {
@@ -468,7 +489,7 @@ fn scene(p: &mut Project, a: Aspect, i: u32, f: impl Fn(&mut Build, u32)) {
     let id = p.new_id();
     let (w, h) = (p.width as f32, p.height as f32);
     let s = Scene::new(id, "Scène", 2.4, Fill::solid(CREAM));
-    let mut b = Build { p, s, a, w, h };
+    let mut b = Build { p, s, a, w, h, flat: 0 };
     f(&mut b, i);
     // Sauf indication contraire, un calque reste jusqu'à la fin de sa scène.
     let end = b.s.duration;
@@ -495,6 +516,12 @@ impl Build<'_> {
         l.pos = vec2(x, y).into();
         self.s.layers.push(l);
         self.s.layers.last_mut().unwrap()
+    }
+
+    /// Profondeur, sous la caméra, des calques posés depuis le dernier appel.
+    fn plane(&mut self, away: f32) {
+        self.s.layers[self.flat..].iter_mut().for_each(|l| l.away = away);
+        self.flat = self.s.layers.len();
     }
 
     #[allow(clippy::too_many_arguments)]
