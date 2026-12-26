@@ -1162,6 +1162,24 @@ impl Asset {
         Ok(Asset { name: name.into(), bytes, ..Asset::plain(pm) })
     }
 
+    /// La même photo, réduite à `most` pixels de côté : vingt photos de téléphone pèseraient trop lourd.
+    /// Une image à trous garde son fichier.
+    pub fn lighter(self, most: u32) -> Asset {
+        let (w, h) = (self.image.width(), self.image.height());
+        if w.max(h) <= most || self.image.pixels().iter().any(|p| p.alpha() < 255) {
+            return self;
+        }
+        let rgb: Vec<u8> = self.image.pixels().iter().flat_map(|p| [p.red(), p.green(), p.blue()]).collect();
+        let Some(img) = image::RgbImage::from_raw(w, h, rgb) else { return self };
+        let small = image::DynamicImage::from(img).resize(most, most, image::imageops::FilterType::Triangle);
+        let mut bytes = Vec::new();
+        let jpeg = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92);
+        match small.write_with_encoder(jpeg).ok().and_then(|_| Asset::decode(&self.name, bytes).ok()) {
+            Some(a) => a,
+            None => self,
+        }
+    }
+
     /// Image calculée, sans fichier derrière elle.
     pub fn plain(image: tiny_skia::Pixmap) -> Asset {
         Asset {
@@ -2097,6 +2115,23 @@ mod tests {
         assert_eq!(p, q);
         assert_eq!(q.assets[&id].bytes, png);
         assert_eq!(q.assets[&id].image.width(), 3);
+    }
+
+    #[test]
+    fn a_large_photo_is_made_lighter() {
+        let mut pm = tiny_skia::Pixmap::new(900, 600).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(200, 40, 30, 255));
+        let load = |pm: &tiny_skia::Pixmap| Asset::decode("photo", pm.encode_png().unwrap()).unwrap();
+        let a = load(&pm).lighter(300);
+        assert_eq!((a.image.width(), a.image.height(), a.name.as_str()), (300, 200, "photo"));
+        let c = a.image.pixel(150, 100).unwrap();
+        assert!(c.red().abs_diff(200) < 6 && c.green().abs_diff(40) < 6 && c.alpha() == 255);
+        // Le fichier gardé dans le projet est bien celui-là.
+        assert_eq!(Asset::decode("x", a.bytes.clone()).unwrap().image.width(), 300);
+        // Déjà petite, ou à trous : elle reste comme elle est.
+        assert_eq!(load(&pm).lighter(900).image.width(), 900);
+        pm.pixels_mut()[0] = tiny_skia::PremultipliedColorU8::TRANSPARENT;
+        assert_eq!(load(&pm).lighter(300).image.width(), 900);
     }
 
     #[test]

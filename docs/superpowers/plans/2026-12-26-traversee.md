@@ -25,26 +25,26 @@
 `Scene::lens(&Layer, lt) -> Option<Lens>` (rien : derrière la caméra), `Scene::order() -> Vec<usize>`.
 `model.rs` : `Scene.travel`, `Layer.depth`. `render.rs` : `content` suit `order` et applique la loupe.
 
-- [ ] Tests : taille vraie au moment voulu ; grossit toujours ; flou puis disparition ; ordre du loin au proche ; carte excentrée qui
+- [x] Tests : taille vraie au moment voulu ; grossit toujours ; flou puis disparition ; ordre du loin au proche ; carte excentrée qui
       s'éloigne du centre ; scène sans avancée identique au pixel ; image rendue avec une carte loin puis près.
-- [ ] Code, tests verts, commit.
+- [x] Code, tests verts, commit.
 
 ## Tâche 2 : le placement
 
 `cloud.rs` : `Seat { pos, size, depth }`, `seats(ratios: &[f32], w, h) -> (f32, Vec<Seat>)` (le chemin et les places).
 
-- [ ] Tests, dans les trois formats, de 1 à 60 cartes : aucune sur le centre, toutes visibles au moment où on les atteint, toutes
+- [x] Tests, dans les trois formats, de 1 à 60 cartes : aucune sur le centre, toutes visibles au moment où on les atteint, toutes
       sorties à la fin, tailles variées, proportions des photos gardées, deux voisines de profondeur dans des directions différentes.
-- [ ] Code, tests verts, commit.
+- [x] Code, tests verts, commit.
 
 ## Tâche 3 : les chiffres qui tournent, et le modèle
 
 `TextProps.next: Option<Next { text, at, dur }>` ; `scene.rs` : lettres communes en place, les autres montent et sortent, les nouvelles
 arrivent d'en dessous. Police Zilla Slab. `templates/cloud.rs` : « Rétrospective ».
 
-- [ ] Tests : « 2026 » → « 2027 » ne bouge que le dernier chiffre ; « 9 » → « 10 » ; avant et après, l'image est celle du texte seul ;
+- [x] Tests : « 2026 » → « 2027 » ne bouge que le dernier chiffre ; « 9 » → « 10 » ; avant et après, l'image est celle du texte seul ;
       le modèle passe les essais communs dans les trois formats.
-- [ ] Code, tests verts, vue à l'écran, commit.
+- [x] Code, tests verts, vue à l'écran, commit.
 
 ## Tâche 4 : interface
 
@@ -52,9 +52,9 @@ arrivent d'en dessous. Police Zilla Slab. `templates/cloud.rs` : « Rétrospecti
 dépôt à travers la loupe. `app.rs` : plusieurs fichiers d'un coup. `inspector.rs` : « Traversée » (scène), « Profondeur » (calque), « Devient »
 (texte). `timeline.rs` : repère du moment où la caméra atteint la carte, partie hachurée une fois derrière.
 
-- [ ] Tests de `doc` : verser 6 photos remplace les exemples ; en ajouter 2 garde les places des autres ; fichier illisible ignoré ; annuler
+- [x] Tests de `doc` : verser 6 photos remplace les exemples ; en ajouter 2 garde les places des autres ; fichier illisible ignoré ; annuler
       revient d'un coup ; étiquette sur une carte ; clic sur une carte grossie.
-- [ ] Code, tests verts, essai à la souris, aperçu mesuré avec plusieurs vidéos, commit.
+- [x] Code, tests verts, essai à la souris, aperçu mesuré avec plusieurs vidéos, commit.
 
 ## Tâche 5 : finition
 

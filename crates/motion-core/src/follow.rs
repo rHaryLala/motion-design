@@ -160,6 +160,12 @@ pub fn resolve<'a>(p: &Project, l: &'a Layer, t: f64) -> Cow<'a, Layer> {
     }
     if let Kind::Label(_) = out.kind {
         let since = appeared(p, l, t);
+        // Un titre immobile l'est à l'écran, même si la caméra avance vers l'objet.
+        let lens = scene_of(p, l.id).and_then(|s| p.lens(s, l, l.start + t));
+        if let (Kind::Label(LabelProps { pin: Some(q), .. }), Some(z)) = (&mut out.kind, lens) {
+            let (x, y) = z.under((q.x, q.y), p.center());
+            *q = vec2(x, y);
+        }
         let arm = pinned(&out, t);
         let Kind::Label(k) = &mut out.kind else { unreachable!() };
         (k.since, k.arm) = (since, arm.unwrap_or(k.arm));

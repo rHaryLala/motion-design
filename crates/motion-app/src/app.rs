@@ -45,6 +45,8 @@ enum FileMsg {
     Save(PathBuf),
     /// Image ou vidéo, calque à remplacer, et sinon endroit où la poser.
     Media(Result<Media, String>, Option<u64>, Option<motion_core::Vec2>),
+    /// Photos et vidéos à verser dans la traversée, ce qui n'a pas pu être lu, et combien étaient de trop.
+    Cards(Vec<Media>, Vec<String>, usize),
     /// Vidéo choisie à la place de celle qu'on ne trouvait plus.
     Found(Result<Media, String>, Arc<Video>),
     Sound(Result<Arc<Audio>, String>, Option<u64>),
@@ -400,6 +402,47 @@ impl App {
                 _ = tx.send(FileMsg::Media(read_media(&p), on, None));
             }
         });
+    }
+
+    /// Choisit les photos et les vidéos d'une traversée, toutes à la fois.
+    pub fn ask_cards(&mut self) {
+        self.ask(|d, tx| {
+            let d = d
+                .set_title("Choisir des photos et des vidéos")
+                .add_filter("Photos et vidéos", &[&PHOTOS[..], &video::EXTENSIONS[..]].concat());
+            if let Some(list) = d.pick_files() {
+                _ = tx.send(read_cards(&list));
+            }
+        });
+    }
+
+    /// Verse des photos et des vidéos dans la traversée de la scène.
+    fn pour(&mut self, list: Vec<Media>, bad: Vec<String>, extra: usize) {
+        if !list.is_empty() {
+            let new = self.doc.pour(list, self.scene_time());
+            self.prepare_videos();
+            match new[..] {
+                // Une seule : on va la voir de près.
+                [id] => {
+                    let s = self.doc.scene();
+                    let t = s.layer(id).and_then(|l| l.depth).map_or(0.0, |d| s.reached(d));
+                    self.seek_in_scene(t);
+                    self.say("Ajoutée à la traversée, sans déplacer les autres");
+                }
+                _ => {
+                    self.seek_in_scene(0.0);
+                    self.say(match extra {
+                        0 => format!("{} cartes placées. Lance la lecture pour les traverser.", new.len()),
+                        _ => format!("Les {} premières sont placées : au-delà, elles se cacheraient.", new.len()),
+                    });
+                }
+            }
+        }
+        match bad.len() {
+            0 => {}
+            1 => self.fail(bad[0].clone()),
+            n => self.fail(format!("{n} fichiers illisibles, laissés de côté")),
+        }
     }
 
     /// Demande où se trouve maintenant une vidéo déplacée.
@@ -1058,6 +1101,11 @@ impl App {
                 FileMsg::ExportTo(p) => self.export.path = Some(p),
                 FileMsg::Media(Ok(m), on, at) if self.open => self.add(m, on, at),
                 FileMsg::Media(Ok(_), ..) => {}
+                FileMsg::Cards(list, bad, extra) => {
+                    if self.open {
+                        self.pour(list, bad, extra);
+                    }
+                }
                 FileMsg::Found(Ok(Media::Video(v)), lost) if self.open => self.found(&lost, v),
                 FileMsg::Found(Ok(_), _) => {}
                 FileMsg::Cue(Ok((a, hit)), then) => self.cue_ready(a, hit, then),
@@ -1108,6 +1156,18 @@ impl App {
         let at = spot.and_then(|p| self.stage.to_project(p));
         // Seule la première vidéo prend la place de la photo visée.
         let mut on = spot.filter(|_| self.open).and_then(|p| stage::photo_at(self, p));
+        // Dans une traversée, tout le lot rejoint le nuage ; un fichier seul prend la place de la carte visée.
+        let lot: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).filter(|p| !is_project(p) && !is_sound(p)).collect();
+        let pours = self.open && self.doc.travels() && !lot.is_empty();
+        if pours && (lot.len() > 1 || on.is_none() || lot[0].is_dir()) {
+            if lot.len() > 3 || lot[0].is_dir() {
+                self.say("Lecture de tes photos et de tes vidéos…");
+            }
+            self.in_background(move |tx| _ = tx.send(read_cards(&lot)));
+        } else if pours {
+            let on = on.take();
+            self.in_background(move |tx| _ = tx.send(FileMsg::Media(read_media(&lot[0]), on, at)));
+        }
         for f in files {
             let p = f.path().to_path_buf();
             if is_project(&p) {
@@ -1124,7 +1184,7 @@ impl App {
                 });
             } else if self.open && is_sound(&p) {
                 self.in_background(move |tx| _ = tx.send(FileMsg::Sound(mine::read(&p), None)));
-            } else if self.open {
+            } else if self.open && !pours {
                 let on = if is_video(&p) { on.take() } else { None };
                 self.in_background(move |tx| _ = tx.send(FileMsg::Media(read_media(&p), on, at)));
             }
@@ -1269,44 +1329,49 @@ impl App {
             Dialog::Retouch => retouch::show(self, ctx),
             Dialog::Shortcuts => {
                 let r = Modal::new(Id::unique("aide")).frame(modal()).show(ctx, |ui| {
-                    ui.set_width(430.0);
+                    ui.set_width(560.0);
                     ui.label(strong("Comment ça marche", 18.0));
-                    for s in [
-                        "Glisse un élément sur l'image pour l'ajouter.",
-                        "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
-                        "Glisse les calques et les scènes pour changer leur ordre.",
-                        "Double-clique sur un texte pour l'écrire.",
-                        "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
-                        "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action ; S la coupe en morceaux.",
-                        "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
-                        "Onglet « Sons » : clique pour écouter un bruitage, glisse-le sur un titre et il tombe quand le titre arrive. Il le suit partout.",
-                        "Tes propres sons : importe-les dans « Mes sons », ils y restent pour tous tes projets.",
-                        "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
-                        "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
-                        "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
-                    ] {
-                        ui.horizontal_top(|ui| {
-                            ui.label(RichText::new("•").color(LIME));
-                            ui.add(Label::new(s).wrap());
-                        });
-                    }
-                    ui.separator();
-                    Grid::new("raccourcis").num_columns(2).spacing([24.0, 5.0]).show(ui, |ui| {
-                        for (k, d) in [
-                            ("Espace", "Lire ou mettre en pause"),
-                            ("Ctrl+Z  /  Ctrl+Y", "Annuler, rétablir"),
-                            ("Ctrl+C, Ctrl+V, Ctrl+D", "Copier, coller, dupliquer"),
-                            ("Suppr", "Supprimer le calque ou le son"),
-                            ("S", "Couper le calque ou le son à la tête de lecture"),
-                            ("Flèches", "Déplacer d'un pixel (Maj : 10), ou image par image"),
-                            ("Maj pendant un geste", "Sans aimantation ; rotation par 15°"),
-                            ("Ctrl+molette", "Zoomer sur l'image ou la timeline"),
-                            ("Ctrl+S, Ctrl+E", "Enregistrer, exporter"),
+                    // Un petit écran de portable ne montre pas tout : le reste défile, et le bouton reste visible.
+                    ScrollArea::vertical().max_height(ctx.content_rect().height() - 150.0).show(ui, |ui| {
+                        for s in [
+                            "Glisse un élément sur l'image pour l'ajouter.",
+                            "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
+                            "Glisse les calques et les scènes pour changer leur ordre.",
+                            "Double-clique sur un texte pour l'écrire.",
+                            "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
+                            "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action ; S la coupe en morceaux.",
+                            "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
+                            "Glisse « Étiquette » sur un objet : le point le suit, relié à ton titre. « Suivre un objet » fait de même pour un texte, une photo ou un logo.",
+                            "Modèle « Rétrospective » : dépose toutes tes photos d'un coup, ou leur dossier. La caméra les traverse.",
+                            "Onglet « Sons » : clique pour écouter un bruitage, glisse-le sur un titre et il tombe quand le titre arrive. Il le suit partout.",
+                            "Tes propres sons : importe-les dans « Mes sons », ils y restent pour tous tes projets.",
+                            "Glisse une musique depuis l'Explorateur : elle se place sous les calques et accompagne toute la vidéo.",
+                            "Choisis cette musique puis « Caler sur le rythme » : les scènes et les calques tombent sur ses temps.",
+                            "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
                         ] {
-                            ui.label(strong(k, 12.5));
-                            ui.label(weak(d));
-                            ui.end_row();
+                            ui.horizontal_top(|ui| {
+                                ui.label(RichText::new("•").color(LIME));
+                                ui.add(Label::new(s).wrap());
+                            });
                         }
+                        ui.separator();
+                        Grid::new("raccourcis").num_columns(2).spacing([24.0, 5.0]).show(ui, |ui| {
+                            for (k, d) in [
+                                ("Espace", "Lire ou mettre en pause"),
+                                ("Ctrl+Z  /  Ctrl+Y", "Annuler, rétablir"),
+                                ("Ctrl+C, Ctrl+V, Ctrl+D", "Copier, coller, dupliquer"),
+                                ("Suppr", "Supprimer le calque ou le son"),
+                                ("S", "Couper le calque ou le son à la tête de lecture"),
+                                ("Flèches", "Déplacer d'un pixel (Maj : 10), ou image par image"),
+                                ("Maj pendant un geste", "Sans aimantation ; rotation par 15°"),
+                                ("Ctrl+molette", "Zoomer sur l'image ou la timeline"),
+                                ("Ctrl+S, Ctrl+E", "Enregistrer, exporter"),
+                            ] {
+                                ui.label(strong(k, 12.5));
+                                ui.label(weak(d));
+                                ui.end_row();
+                            }
+                        });
                     });
                     ui.add_space(6.0);
                     ui.button("Fermer").clicked()
@@ -1426,6 +1491,10 @@ pub fn is_sound(p: &Path) -> bool {
     has_ext(p, &EXTENSIONS)
 }
 
+fn is_photo(p: &Path) -> bool {
+    has_ext(p, &PHOTOS)
+}
+
 pub fn is_video(p: &Path) -> bool {
     has_ext(p, &video::EXTENSIONS)
 }
@@ -1462,10 +1531,67 @@ fn read_media(p: &Path) -> Result<Media, String> {
     if is_video(p) { Video::open(p).map(|v| Media::Video(Arc::new(v))) } else { read_image(p).map(Media::Image) }
 }
 
+/// Au-delà, les cartes se cacheraient toutes les unes les autres.
+const MANY: usize = 60;
+
+/// Les photos et les vidéos à ajouter : celles qu'on a choisies, et celles des dossiers.
+fn gather(from: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for p in from {
+        if p.is_dir() {
+            let list = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
+            let mut own: Vec<PathBuf> = list.filter(|p| p.is_file() && (is_photo(p) || is_video(p))).collect();
+            own.sort();
+            out.extend(own);
+        } else {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// Lit un lot de photos et de vidéos, dans l'ordre. Les photos sont allégées : chacune n'occupe qu'une part de l'image.
+fn read_cards(from: &[PathBuf]) -> FileMsg {
+    let mut list = gather(from);
+    let extra = list.len().saturating_sub(MANY);
+    list.truncate(MANY);
+    let side = if list.len() > 20 { 1600 } else { 2400 };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(Vec::new());
+    let work = || {
+        while let Some((i, p)) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).and_then(|i| Some((i, list.get(i)?))) {
+            let one = match is_video(p) {
+                true => read_media(p),
+                false => open_image(p).map(|a| Media::Image(Arc::new(a.lighter(side)))),
+            };
+            found.lock().unwrap().push((i, one));
+        }
+    };
+    // Trois à la fois : une grande photo occupe beaucoup de mémoire pendant sa lecture.
+    std::thread::scope(|s| (0..3).for_each(|_| _ = s.spawn(work)));
+    let mut all = found.into_inner().unwrap();
+    all.sort_by_key(|x| x.0);
+    let (mut good, mut bad) = (Vec::new(), Vec::new());
+    if list.is_empty() {
+        bad.push("Aucune photo ni vidéo dans ce dossier".into());
+    }
+    for (_, r) in all {
+        match r {
+            Ok(m) => good.push(m),
+            Err(e) => bad.push(e),
+        }
+    }
+    FileMsg::Cards(good, bad, extra)
+}
+
 fn read_image(p: &Path) -> Result<Arc<Asset>, String> {
+    open_image(p).map(Arc::new)
+}
+
+fn open_image(p: &Path) -> Result<Asset, String> {
     let name = p.file_stem().map_or("Image".into(), |n| n.to_string_lossy().to_string());
     let bytes = std::fs::read(p).map_err(|e| format!("Impossible de lire {} : {e}", p.display()))?;
-    Asset::decode(&name, bytes).map(Arc::new)
+    Asset::decode(&name, bytes)
 }
 
 impl eframe::App for App {
@@ -1564,6 +1690,22 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use motion_core::templates;
+
+    #[test]
+    fn a_folder_of_photos_is_read_in_order_and_spoiled_files_are_left_out() {
+        let dir = std::env::temp_dir().join(format!("motion-cartes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, w) in [("b.png", 20), ("a.png", 10), ("c.PNG", 30)] {
+            let pm = motion_core::tiny_skia::Pixmap::new(w, 10).unwrap();
+            std::fs::write(dir.join(name), pm.encode_png().unwrap()).unwrap();
+        }
+        std::fs::write(dir.join("bb.jpg"), b"rien").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"rien").unwrap();
+        let FileMsg::Cards(good, bad, extra) = read_cards(std::slice::from_ref(&dir)) else { panic!() };
+        assert_eq!(good.iter().map(|m| m.size().0).collect::<Vec<_>>(), [10.0, 20.0, 30.0]);
+        assert_eq!((bad.len(), extra), (1, 0));
+        _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn project_names_become_valid_file_names() {

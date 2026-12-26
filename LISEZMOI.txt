@@ -56,6 +56,26 @@ Une copie légère se prépare pour l'aperçu ; l'export utilise toujours ta vid
 Garde le fichier d'origine : le projet retient où il est, sans le copier.
 Si tu le déplaces, le logiciel te demande de le retrouver.
 
+UN TITRE QUI SUIT UN OBJET
+Onglet « Éléments » : glisse « Étiquette » sur une voiture, une personne, un bâtiment…
+Le point reste collé à l'objet, relié par un trait à ton titre. Déplace le titre où tu veux.
+Pour un texte, une photo ou un logo : à droite, « Suivre un objet », puis clique sur l'objet.
+Si l'objet sort de l'image ou se cache, l'étiquette s'efface, puis revient quand il revient.
+S'il se décale, arrête-toi sur cette image et remets le point dessus : le suivi reprend de là.
+Vise un détail net : un coin, une lettre, un phare. Un objet minuscule ou très rapide demande parfois
+de replacer le point.
+
+TRAVERSER SES PHOTOS
+Modèle « Rétrospective » : dépose toutes tes photos et tes vidéos d'un coup sur l'image, ou leur dossier.
+Elles prennent la place des exemples et se rangent seules. La caméra avance, elles grossissent et sortent.
+Une photo déposée seule sur une carte la remplace ; à côté, elle s'ajoute sans déplacer les autres.
+À droite, « Traversée » règle la longueur du chemin, et « Replacer les cartes » les range de nouveau.
+Dans la timeline, le trait blanc montre quand la caméra atteint la carte.
+L'année se change dans « Textes de la scène » : 2026 devient 2027, ou ce que tu veux.
+Le fond est une photo comme une autre : mets-y la tienne.
+Jusqu'à 60 cartes. Beaucoup de vidéos à la fois peuvent ralentir l'aperçu ; la vidéo exportée reste fluide.
+Dans une autre scène qui a au moins trois photos, clique sur « Traverser ces photos ».
+
 SUPPRIMER LE FOND
 Glisse l'effet « Supprimer le fond » sur une photo ou une vidéo, ou choisis « Supprimer » à droite, dans « Fond ».
 Sur une photo : personnes, animaux et objets, en quelques secondes.

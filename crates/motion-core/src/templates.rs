@@ -277,26 +277,34 @@ enum Picture {
     FaceD,
 }
 
+/// Dans l'ordre de `Picture`.
+const PICTURES: [(&str, &[u8]); 15] = [
+    ("Baobabs", include_bytes!("../assets/pictures/baobabs.jpg")),
+    ("Rizières", include_bytes!("../assets/pictures/rizieres.jpg")),
+    ("Campus", include_bytes!("../assets/pictures/campus.jpg")),
+    ("Entrée du campus", include_bytes!("../assets/pictures/entree.jpg")),
+    ("Chemin", include_bytes!("../assets/pictures/chemin.jpg")),
+    ("Église", include_bytes!("../assets/pictures/eglise.jpg")),
+    ("Bibliothèque", include_bytes!("../assets/pictures/livres.jpg")),
+    ("Étudiants", include_bytes!("../assets/pictures/etudiants.jpg")),
+    ("Match", include_bytes!("../assets/pictures/sport.jpg")),
+    ("Diplômé", include_bytes!("../assets/pictures/diplome.jpg")),
+    ("Portrait", include_bytes!("../assets/pictures/portrait.webp")),
+    ("Visage 1", include_bytes!("../assets/pictures/visage1.jpg")),
+    ("Visage 2", include_bytes!("../assets/pictures/visage2.jpg")),
+    ("Visage 3", include_bytes!("../assets/pictures/visage3.jpg")),
+    ("Visage 4", include_bytes!("../assets/pictures/visage4.jpg")),
+];
+
 fn picture(p: Picture) -> Arc<Asset> {
     static CACHE: [OnceLock<Arc<Asset>>; 15] = [const { OnceLock::new() }; 15];
-    let (name, file): (&str, &[u8]) = match p {
-        Picture::Baobabs => ("Baobabs", include_bytes!("../assets/pictures/baobabs.jpg")),
-        Picture::Fields => ("Rizières", include_bytes!("../assets/pictures/rizieres.jpg")),
-        Picture::Campus => ("Campus", include_bytes!("../assets/pictures/campus.jpg")),
-        Picture::Gate => ("Entrée du campus", include_bytes!("../assets/pictures/entree.jpg")),
-        Picture::Road => ("Chemin", include_bytes!("../assets/pictures/chemin.jpg")),
-        Picture::Church => ("Église", include_bytes!("../assets/pictures/eglise.jpg")),
-        Picture::Library => ("Bibliothèque", include_bytes!("../assets/pictures/livres.jpg")),
-        Picture::Class => ("Étudiants", include_bytes!("../assets/pictures/etudiants.jpg")),
-        Picture::Sport => ("Match", include_bytes!("../assets/pictures/sport.jpg")),
-        Picture::Graduate => ("Diplômé", include_bytes!("../assets/pictures/diplome.jpg")),
-        Picture::Portrait => ("Portrait", include_bytes!("../assets/pictures/portrait.webp")),
-        Picture::FaceA => ("Visage 1", include_bytes!("../assets/pictures/visage1.jpg")),
-        Picture::FaceB => ("Visage 2", include_bytes!("../assets/pictures/visage2.jpg")),
-        Picture::FaceC => ("Visage 3", include_bytes!("../assets/pictures/visage3.jpg")),
-        Picture::FaceD => ("Visage 4", include_bytes!("../assets/pictures/visage4.jpg")),
-    };
+    let (name, file) = PICTURES[p as usize];
     CACHE[p as usize].get_or_init(|| Arc::new(Asset::decode(name, file.to_vec()).expect("photo fournie valide"))).clone()
+}
+
+/// Vrai pour une photo venue d'un modèle, que l'utilisateur est censé remplacer.
+pub fn is_example(a: &Asset) -> bool {
+    PICTURES.iter().any(|(name, file)| a.name == *name && a.bytes == *file)
 }
 
 /// Une photo d'exemple, pour montrer un effet.

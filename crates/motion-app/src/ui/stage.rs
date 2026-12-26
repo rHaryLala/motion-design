@@ -75,6 +75,27 @@ impl Cam {
         let f = |v: f32, s: f32| (v - s / 2.0) / self.drift + s / 2.0;
         (f(d.x, self.w), f(d.y, self.h))
     }
+
+    /// La même, pour un calque que la caméra de la scène approche. Rien s'il est derrière elle.
+    fn on(self, app: &App, l: &Layer, lt: f64) -> Option<Cam> {
+        let z = app.doc.project.lens(app.doc.scene(), l, lt)?;
+        Some(Cam { drift: self.drift * z.zoom, ..self })
+    }
+
+    /// Longueur, dans le projet, de `n` points de l'écran.
+    fn px(self, n: f32) -> f32 {
+        n / (self.k * self.drift)
+    }
+}
+
+/// Calques visibles à cet instant, du plus proche au plus lointain, avec l'endroit de leur plan sous le point `at`
+/// de l'image et leur grossissement.
+fn beneath<'a>(p: &'a Project, s: &'a Scene, lt: f64, at: P) -> impl Iterator<Item = (&'a Layer, P, f32)> {
+    let all = s.order().into_iter().rev().map(|i| &s.layers[i]).filter(move |l| l.active_at(lt));
+    all.filter_map(move |l| {
+        let z = p.lens(s, l, lt)?;
+        Some((l, z.under(at, p.center()), z.zoom))
+    })
 }
 
 enum Grab {
@@ -162,29 +183,29 @@ fn hold(p: &Project, l: &Layer, t: f64, from: P, margin: f32) -> Grab {
 pub fn photo_at(app: &App, at: Pos2) -> Option<u64> {
     let cam = app.stage.view.filter(|c| c.canvas.contains(at))?;
     let (p, lt, at) = (&app.doc.project, app.scene_time(), cam.from_screen(at));
-    let mut all = app.doc.scene().layers.iter().rev().filter(|l| l.active_at(lt) && !l.locked);
-    let l = all.find(|l| {
+    let mut all = beneath(p, app.doc.scene(), lt, at).filter(|(l, ..)| !l.locked);
+    let l = all.find(|(l, at, _)| {
         let t = lt - l.start;
-        matches!(l.kind, Kind::Image(_)) && l.opacity.at(t) >= 0.02 && !covers(p, l, t) && quad(p, l, t).contains(at, 0.0)
+        matches!(l.kind, Kind::Image(_)) && l.opacity.at(t) >= 0.02 && !covers(p, l, t) && quad(p, l, t).contains(*at, 0.0)
     })?;
-    Some(l.id)
+    Some(l.0.id)
 }
 
 /// Calque qu'accompagnerait un bruitage lâché là, verrouillé ou non. Un décor qui remplit l'image n'arrive pas.
 fn heard(p: &Project, s: &Scene, lt: f64, at: P, margin: f32) -> Option<u64> {
-    let mut all = s.layers.iter().rev().filter(|l| l.active_at(lt) && seen(p, l, lt - l.start));
+    let mut all = beneath(p, s, lt, at).filter(|(l, ..)| seen(p, l, lt - l.start));
     let photo = |l: &Layer| matches!(l.kind, Kind::Image(_));
-    all.find(|l| {
+    all.find(|(l, at, zoom)| {
         let t = lt - l.start;
-        touches(p, l, t, at, margin) && (photo(l) || !covers(p, l, t))
+        touches(p, l, t, *at, margin / zoom) && (photo(l) || !covers(p, l, t))
     })
-    .map(|l| l.id)
+    .map(|l| l.0.id)
 }
 
 /// Le même, depuis un point de l'écran.
 pub fn layer_at(app: &App, at: Pos2) -> Option<u64> {
     let cam = app.stage.view.filter(|c| c.canvas.contains(at))?;
-    heard(&app.doc.project, app.doc.scene(), app.scene_time(), cam.from_screen(at), 6.0 / cam.k)
+    heard(&app.doc.project, app.doc.scene(), app.scene_time(), cam.from_screen(at), cam.px(6.0))
 }
 
 /// Calque visé par la souris : le plus proche de nous, les fonds en dernier recours.
@@ -203,8 +224,8 @@ fn aimed(p: &Project, s: &Scene, lt: f64, at: P, margin: f32, item: Drag) -> Opt
 
 fn hit_among(p: &Project, s: &Scene, lt: f64, at: P, margin: f32, ok: impl Fn(&Layer) -> bool) -> Option<u64> {
     let mut back = None;
-    for l in s.layers.iter().rev().filter(|l| l.active_at(lt) && !l.locked && ok(l)) {
-        if seen(p, l, lt - l.start) && touches(p, l, lt - l.start, at, margin) {
+    for (l, at, zoom) in beneath(p, s, lt, at).filter(|(l, ..)| !l.locked && ok(l)) {
+        if seen(p, l, lt - l.start) && touches(p, l, lt - l.start, at, margin / zoom) {
             if !covers(p, l, lt - l.start) {
                 return Some(l.id);
             }
@@ -306,30 +327,25 @@ fn waiting(app: &App, cam: Cam, p: &Painter) {
             }
         };
         if let Some(s) = left {
+            let Some(own) = cam.on(app, l, lt) else { continue };
             let b = quad(d, l, lt - l.start).bounds();
-            let at = cam.to_screen(((b.x0 + b.x1) / 2.0, b.y1)) - vec2(0.0, 20.0);
-            tag(p, inside(at, cam), &s);
+            let at = own.to_screen(((b.x0 + b.x1) / 2.0, b.y1)) - vec2(0.0, 20.0);
+            tag_in(p, at, cam, &s);
         }
     }
     // Les objets que des calques sont en train de suivre.
     for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt)) {
         let Some(on) = l.follow.as_ref().and_then(|f| follow::carrier(app.doc.scene(), f, lt)) else { continue };
         let Some(v) = app.doc.video_of(on) else { continue };
-        let Some(at) = tie::dot(d, l, lt - l.start) else { continue };
+        let Some(at) = tie::dot(d, l, lt - l.start).zip(cam.on(app, l, lt)).map(|(at, c)| c.to_screen(at)) else { continue };
         let own = app.doc.sel == Some(l.id) && app.play.is_none() && app.stage.grab.is_none();
         let s = match v.paths_progress(For::Preview) {
             Some(f) => format!("Suivi… {:.0} %", f * 100.0),
             None if own && !seen(d, l, lt - l.start) => "Objet caché ici : glisse le point pour le replacer".into(),
             None => continue,
         };
-        tag(p, inside(cam.to_screen(at) + vec2(0.0, 28.0), cam), &s);
+        tag_in(p, at + vec2(0.0, 28.0), cam, &s);
     }
-}
-
-/// Garde une petite étiquette dans l'image.
-fn inside(at: Pos2, cam: Cam) -> Pos2 {
-    let m = vec2(70.0, 20.0).min(cam.canvas.size() / 2.0);
-    at.clamp(cam.canvas.min + m, cam.canvas.max - m)
 }
 
 /// Loupe à côté de la souris : ce qu'il y a sous elle, en plus gros.
@@ -422,7 +438,7 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
     let lt = app.scene_time();
     let at_p = cam.from_screen(at);
     if item.is_sound() {
-        let target = heard(&app.doc.project, app.doc.scene(), lt, at_p, 6.0 / cam.k);
+        let target = heard(&app.doc.project, app.doc.scene(), lt, at_p, cam.px(6.0));
         let on = target.map(Hook::Enter);
         match target.and_then(|id| app.doc.scene().layer(id)) {
             Some(l) => aim(app, cam, p, l, &capital(&app.hook_name(on.unwrap()))),
@@ -433,7 +449,7 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
         }
         return true;
     }
-    let target = aimed(&app.doc.project, app.doc.scene(), lt, at_p, 6.0 / cam.k, item);
+    let target = aimed(&app.doc.project, app.doc.scene(), lt, at_p, cam.px(6.0), item);
     if item.targets_layer() {
         match target.and_then(|id| app.doc.scene().layer(id)) {
             Some(l) => aim(app, cam, p, l, &l.name),
@@ -444,7 +460,7 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
     }
     if item == Drag::Element(Element::Label) && app.doc.ground(0, at_p, lt).is_some() {
         loupe(app, p, cam, at);
-        tag(p, inside(at + vec2(0.0, 60.0), cam), "L'étiquette suivra cet objet");
+        tag_in(p, at + vec2(0.0, 60.0), cam, "L'étiquette suivra cet objet");
     }
     if let Some((item, _)) = dropped(ui, area, ok) {
         match item {
@@ -464,7 +480,9 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
 
 /// Montre le calque visé, avec une étiquette.
 fn aim(app: &App, cam: Cam, p: &Painter, l: &Layer, s: &str) {
-    let pts = quad(&app.doc.project, l, app.scene_time() - l.start).pts.map(|x| cam.to_screen(x));
+    let lt = app.scene_time();
+    let Some(cam) = cam.on(app, l, lt) else { return };
+    let pts = quad(&app.doc.project, l, lt - l.start).pts.map(|x| cam.to_screen(x));
     p.add(Shape::convex_polygon(pts.to_vec(), LIME.gamma_multiply(0.18), Stroke::new(2.5, LIME)));
     let top = pts.into_iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     tag(p, top - vec2(0.0, 16.0), s);
@@ -486,11 +504,15 @@ fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
         }
         return true;
     }
-    let over = file_pos(ui.ctx()).filter(|_| is_video(&path)).and_then(|at| photo_at(app, at));
+    let pours = app.doc.travels() && !is_sound(&path) && !is_project(&path);
+    let alone = list.len() == 1 && !path.is_dir() && (is_video(&path) || pours);
+    let over = file_pos(ui.ctx()).filter(|_| alone).and_then(|at| photo_at(app, at));
     match over.and_then(|id| app.doc.scene().layer(id)) {
         Some(l) => aim(app, cam, p, l, &format!("Remplacer « {} »", l.name)),
         None => {
             let what = match () {
+                _ if pours && (list.len() > 1 || path.is_dir()) => "Lâche tout ici : les cartes se placent seules",
+                _ if pours => "Lâche ici pour l'ajouter à la traversée",
                 _ if is_video(&path) => "Lâche la vidéo ici",
                 _ if is_sound(&path) => "Lâche le son ici",
                 _ if is_project(&path) => "Lâche ici pour ouvrir ce projet",
@@ -508,9 +530,20 @@ pub(super) fn capital(s: &str) -> String {
 }
 
 pub(super) fn tag(p: &Painter, at: Pos2, s: &str) {
+    bubble(p, at, s, Rect::EVERYTHING);
+}
+
+/// La même, gardée dans l'image.
+fn tag_in(p: &Painter, at: Pos2, cam: Cam, s: &str) {
+    bubble(p, at, s, cam.canvas);
+}
+
+fn bubble(p: &Painter, at: Pos2, s: &str, room: Rect) {
     let s: String = s.chars().take(56).collect();
     let g = p.layout_no_wrap(s, FontId::new(12.0, bold()), DARK);
     let r = Rect::from_center_size(at, g.size() + vec2(14.0, 6.0));
+    let half = (r.size() / 2.0).min(room.size() / 2.0);
+    let r = Rect::from_center_size(at.clamp(room.min + half, room.max - half), r.size());
     p.rect_filled(r, 5, LIME);
     p.galley(r.min + vec2(7.0, 3.0), g, DARK);
 }
@@ -543,7 +576,11 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     let shift = ui.input(|i| i.modifiers.shift);
 
     // Contour et poignées du calque choisi.
-    let sel = app.doc.layer().filter(|l| l.active_at(lt)).cloned();
+    let whole = cam;
+    let sel = app.doc.layer().filter(|l| l.active_at(lt)).and_then(|l| Some((l.clone(), cam.on(app, l, lt)?)));
+    // La souris tient un calque dans son plan à lui, même quand la caméra le grossit.
+    let cam = sel.as_ref().map_or(whole, |s| s.1);
+    let sel = sel.map(|s| s.0);
     let mut over: Option<Grab> = None;
     let mut cursor = CursorIcon::Default;
     if let Some(l) = &sel {
@@ -615,7 +652,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
             if over.is_none()
                 && let Some(m) = mouse
                 && !covers(&app.doc.project, l, t)
-                && q.contains(cam.from_screen(m), 2.0 / cam.k)
+                && q.contains(cam.from_screen(m), cam.px(2.0))
             {
                 over = Some(hold(&app.doc.project, l, t, cam.from_screen(m), 0.0));
                 cursor = CursorIcon::Move;
@@ -642,13 +679,14 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     }
 
     // Survol d'un autre calque.
-    let under = mouse.and_then(|m| hit(&app.doc.project, app.doc.scene(), lt, cam.from_screen(m), 3.0 / cam.k));
+    let under = mouse.and_then(|m| hit(&app.doc.project, app.doc.scene(), lt, whole.from_screen(m), whole.px(3.0)));
     if over.is_none()
         && app.stage.grab.is_none()
         && let Some(l) = under.and_then(|id| app.doc.scene().layer(id))
         && app.doc.sel != under
+        && let Some(own) = whole.on(app, l, lt)
     {
-        let c = quad(&app.doc.project, l, lt - l.start).pts.map(|x| cam.to_screen(x));
+        let c = quad(&app.doc.project, l, lt - l.start).pts.map(|x| own.to_screen(x));
         p.add(Shape::closed_line(c.to_vec(), Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7))));
         cursor = CursorIcon::PointingHand;
     }
@@ -666,9 +704,11 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
             over
         } else if let Some(m) = press {
             // Un seul geste suffit pour choisir un calque et le déplacer.
-            let from = cam.from_screen(m);
-            app.doc.sel = hit(&app.doc.project, app.doc.scene(), lt, from, 3.0 / cam.k);
-            app.doc.layer().map(|l| hold(&app.doc.project, l, lt - l.start, from, 3.0 / cam.k))
+            app.doc.sel = hit(&app.doc.project, app.doc.scene(), lt, whole.from_screen(m), whole.px(3.0));
+            app.doc.layer().and_then(|l| {
+                let own = whole.on(app, l, lt)?;
+                Some(hold(&app.doc.project, l, lt - l.start, own.from_screen(m), own.px(3.0)))
+            })
         } else {
             None
         };
@@ -676,7 +716,9 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     if resp.dragged()
         && let Some(m) = mouse.or(ui.ctx().pointer_latest_pos())
     {
-        drag(app, resp, cam, cam.from_screen(m), lt, shift, p);
+        // Le calque a pu être choisi par ce geste.
+        let own = app.doc.layer().and_then(|l| whole.on(app, l, lt)).unwrap_or(whole);
+        drag(app, resp, own, own.from_screen(m), lt, shift, p);
     }
     if resp.drag_stopped() {
         app.stage.grab = None;
@@ -696,7 +738,13 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
 fn snap(app: &App, lt: f64, area: Box2, d: P, tol: f32) -> (P, Vec<(bool, f32)>) {
     let (w, h) = (app.doc.project.width as f32, app.doc.project.height as f32);
     let (mut xs, mut ys) = (vec![0.0, w / 2.0, w], vec![0.0, h / 2.0, h]);
-    for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt) && Some(l.id) != app.doc.sel) {
+    // En profondeur, un bord ou un voisin n'est pas à la même distance : seul le milieu a un sens.
+    if app.doc.travels() && app.doc.layer().is_some_and(|l| app.doc.scene().depth_of(l).is_some()) {
+        (xs, ys) = (vec![w / 2.0], vec![h / 2.0]);
+    }
+    let deep = xs.len() == 1;
+    let flat = |l: &&Layer| !deep && !(app.doc.travels() && app.doc.scene().depth_of(l).is_some());
+    for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt) && Some(l.id) != app.doc.sel).filter(flat) {
         let q = quad(&app.doc.project, l, lt - l.start);
         if !covers(&app.doc.project, l, lt - l.start) {
             let c = q.bounds().center();
@@ -756,7 +804,7 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
         Grab::Move { pos, from, area } => {
             let mut d = sub(at, *from);
             if !free {
-                (d, lines) = snap(app, lt, *area, d, 7.0 / cam.k);
+                (d, lines) = snap(app, lt, *area, d, cam.px(7.0));
             }
             Set::Pos(v2(round(pos.x + d.0), round(pos.y + d.1)))
         }
@@ -789,7 +837,7 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
         Grab::Texts { center, from, area } => {
             let mut d = sub(at, *from);
             if !free {
-                (d, lines) = snap(app, lt, *area, d, 7.0 / cam.k);
+                (d, lines) = snap(app, lt, *area, d, cam.px(7.0));
             }
             Set::Texts((center.0 + d.0, center.1 + d.1))
         }
@@ -957,6 +1005,35 @@ mod tests {
         assert_eq!(at(600.0, 960.0), Some(b));
         assert_eq!(at(320.0, 960.0), Some(a));
         assert_eq!(at(50.0, 50.0), Some(bg));
+    }
+
+    #[test]
+    fn a_card_is_picked_where_the_camera_shows_it() {
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        d.scene_mut().layers.clear();
+        let photo = || Media::Image(std::sync::Arc::new(motion_core::Asset::plain(motion_core::tiny_skia::Pixmap::new(300, 200).unwrap())));
+        let near = d.import(photo(), None, None, 0.0);
+        let far = d.import(photo(), None, None, 0.0);
+        d.scene_mut().travel = 4.0;
+        for (id, x, depth) in [(near, 1160.0, 0.1), (far, 960.0, 0.6)] {
+            let l = d.scene_mut().layer_mut(id).unwrap();
+            (l.pos, l.depth) = (v2(x, 540.0).into(), Some(depth));
+            let Kind::Image(i) = &mut l.kind else { unreachable!() };
+            i.size = v2(300.0, 200.0).into();
+        }
+        let at = |d: &Doc, t: f64, x: f32| hit(&d.project, d.scene(), t, (x, 540.0), 0.0);
+        // La plus proche passe devant, même si l'autre est au-dessus dans la liste.
+        let t = d.scene().reached(0.1);
+        assert_eq!((at(&d, t, 1160.0), at(&d, t, 1020.0)), (Some(near), Some(near)));
+        // Elle grossit en s'écartant du milieu : elle répond là où on la voit, plus là où elle était.
+        let l = d.scene().layer(near).unwrap();
+        let t = d.scene().reached(0.2);
+        let z = d.project.lens(d.scene(), l, t).unwrap().zoom;
+        let edge = 960.0 + (1160.0 + 150.0 - 960.0) * z;
+        assert!(z > 1.3 && at(&d, t, edge - 5.0) == Some(near) && at(&d, t, edge + 5.0).is_none());
+        // Une fois derrière la caméra, elle ne gêne plus.
+        let t = d.scene().passed(0.1).unwrap() + 0.1;
+        assert_eq!((at(&d, t, 1160.0), at(&d, t, 960.0)), (None, Some(far)));
     }
 
     #[test]

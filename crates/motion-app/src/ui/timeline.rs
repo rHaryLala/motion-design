@@ -652,7 +652,11 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
 
     // Suivi d'un objet : passages où il se cache, et points posés.
     let trace = if l.follow.is_some() { follow::trace(&app.doc.project, l) } else { Default::default() };
-    for (a, b) in trace.gaps {
+    // Dans une traversée : une fois la carte passée derrière la caméra, on ne la voit plus.
+    let s = app.doc.scene();
+    let deep = s.depth_of(l).filter(|_| s.travel > 0.0);
+    let past = deep.and_then(|d| s.passed(d)).map(|t| (t - l.start, l.len())).filter(|(a, b)| a < b);
+    for (a, b) in trace.gaps.into_iter().chain(past) {
         let r = Rect::from_x_y_ranges(ax.x(l.start + a)..=ax.x(l.start + b), bar.y_range()).intersect(bar);
         let q = p.with_clip_rect(r.intersect(p.clip_rect()));
         q.rect_filled(r, 0, Color32::from_black_alpha(130));
@@ -661,6 +665,10 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
             q.line_segment([pos2(x, r.bottom()), pos2(x + r.height(), r.top())], Stroke::new(1.5, Color32::from_black_alpha(140)));
             x += 7.0;
         }
+    }
+    if let Some(t) = deep.filter(|_| l.follow.is_none()).map(|d| s.reached(d)).filter(|t| *t >= l.start && *t < l.end) {
+        let x = ax.x(t);
+        p.line_segment([pos2(x, bar.top() + 2.0), pos2(x, bar.bottom() - 2.0)], Stroke::new(2.0, Color32::WHITE));
     }
     for t in trace.marks {
         let c = Rect::from_center_size(pos2(ax.x(l.start + t), bar.bottom() - 5.0), Vec2::splat(11.0));

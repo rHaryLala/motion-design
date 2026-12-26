@@ -1,6 +1,7 @@
 //! Accrocher un calque à un objet d'une vidéo ou d'une photo : poser le point, le corriger, le retirer.
 
 use crate::doc::Doc;
+use motion_core::cloud::Lens;
 use motion_core::follow::{self, Follow, anchor, carrier, carries, resolve, source_at};
 use motion_core::geom::Proj;
 use motion_core::scene::layer_proj;
@@ -28,19 +29,26 @@ pub fn dot(p: &Project, l: &Layer, t: f64) -> Option<P> {
 }
 
 impl Doc {
-    /// Vidéo ou photo sous ce point, que le calque `id` pourrait suivre.
+    /// Comment la caméra de la scène montre un calque. S'il est derrière elle, comme sans caméra.
+    fn lens(&self, l: &Layer, now: f64) -> Lens {
+        self.project.lens(self.scene(), l, now).unwrap_or(Lens::FLAT)
+    }
+
+    /// Vidéo ou photo sous ce point de l'image, que le calque `id` pourrait suivre.
     pub fn ground(&self, id: u64, at: P, now: f64) -> Option<u64> {
         let p = &self.project;
         let shown = |l: &&Layer| l.id != id && l.active_at(now) && carries(l) && l.opacity.at(now - l.start) >= 0.02;
         let under = |l: &&Layer| {
-            let Some((u, v)) = source_at(p, l, now - l.start, at) else { return false };
+            let Some(z) = p.lens(self.scene(), l, now) else { return false };
+            let Some((u, v)) = source_at(p, l, now - l.start, z.under(at, p.center())) else { return false };
             // Le vide autour d'un logo ne se suit pas.
             let Some(a) = self.picture(l.id).map(|x| x.0) else { return true };
             let (w, h) = (a.image.width(), a.image.height());
             let q = a.image.pixel(((u * w as f32) as u32).min(w - 1), ((v * h as f32) as u32).min(h - 1));
             q.is_none_or(|c| c.alpha() > 25)
         };
-        self.scene().layers.iter().rev().filter(shown).find(under).map(|l| l.id)
+        let s = self.scene();
+        s.order().into_iter().rev().map(|i| &s.layers[i]).filter(shown).find(under).map(|l| l.id)
     }
 
     /// Vrai s'il y a quelque chose à suivre dans la scène.
@@ -60,10 +68,15 @@ impl Doc {
         Some(Mark { at: follow::moment(&self.project, on, t).t, x, y })
     }
 
-    /// Accroche un calque à ce qui est sous ce point du projet, à l'instant `now` de la scène.
+    /// Accroche un calque à ce qui est sous ce point de l'image, à l'instant `now` de la scène.
     /// Il reste là où il est à l'écran ; d'une étiquette, seul le point va sur l'objet.
     pub fn attach(&mut self, id: u64, at: P, now: f64) -> Result<(), &'static str> {
         let on = self.ground(id, at, now).ok_or(NOTHING)?;
+        // Une carte que la caméra approche emmène ce qui la suit : tout se compte dans le plan de la carte.
+        let c = self.project.center();
+        let near = self.lens(self.scene().layer(on).unwrap(), now);
+        let seen_at = at;
+        let at = near.under(at, c);
         let mark = self.mark(self.scene().layer(on).unwrap(), at, now).ok_or(NOTHING)?;
         if self.followed(id) {
             return Err("D'autres calques suivent déjà celui-ci : il ne peut pas en suivre un autre");
@@ -72,12 +85,16 @@ impl Doc {
         let t = (now - l.start).clamp(0.0, l.len());
         let grow = l.follow.as_ref().is_some_and(|f| f.grow);
         // Un titre déjà rangé quelque part y reste. Une étiquette neuve s'installe à côté de l'objet choisi.
-        let set = l.follow.is_some() || dot(&self.project, l, t).is_some_and(|d| (d.0 - at.0).hypot(d.1 - at.1) < 2.0);
-        let old = block(&self.project, l, t).map(|b| b.1).filter(|_| set);
+        let was = self.lens(l, now);
+        let near_it = |d: P| (d.0 - seen_at.0).hypot(d.1 - seen_at.1) < 2.0;
+        let set = l.follow.is_some() || dot(&self.project, l, t).is_some_and(|d| near_it(was.over(d, c)));
+        let old = block(&self.project, l, t).map(|b| near.under(was.over(b.1, c), c)).filter(|_| set);
         let pinned = matches!(&l.kind, Kind::Label(k) if k.pin.is_some());
         self.release(id, now);
         let size = (self.project.width as f32, self.project.height as f32);
+        let free = self.lens(self.scene().layer(id).unwrap(), now);
         let l = self.scene_mut().layer_mut(id).unwrap();
+        l.view_from(free, near, c);
         l.pos.map(|p| *p = vec2(p.x - at.0, p.y - at.1));
         l.follow = Some(Follow { on, marks: vec![mark], grow });
         if let Kind::Label(k) = &mut l.kind {
@@ -128,7 +145,15 @@ impl Doc {
     pub fn release(&mut self, id: u64, now: f64) {
         let Some(l) = self.scene().layer(id) else { return };
         if let Some(a) = anchor(&self.project, l, (now - l.start).clamp(0.0, l.len())) {
-            self.scene_mut().layer_mut(id).unwrap().unhook(a);
+            let (c, was) = (self.project.center(), self.lens(l, now));
+            let l = self.scene_mut().layer_mut(id).unwrap();
+            if let Kind::Label(LabelProps { pin: Some(q), .. }) = &mut l.kind {
+                let (x, y) = was.under((q.x, q.y), c);
+                *q = vec2(x, y);
+            }
+            l.unhook(a);
+            let own = self.lens(self.scene().layer(id).unwrap(), now);
+            self.scene_mut().layer_mut(id).unwrap().view_from(was, own, c);
         }
     }
 
@@ -141,10 +166,11 @@ impl Doc {
         let Some(inv) = proj.inverse() else { return };
         let (x, y) = Proj::unmap(&inv, c.0, c.1);
         k.place(vec2(x, y));
-        let q = proj.map(k.arm.x, k.arm.y);
+        // Le titre immobile l'est à l'écran, pas dans le plan de la carte.
+        let pin = self.lens(l, now).over(proj.map(k.arm.x, k.arm.y), self.project.center());
         if let Some(Kind::Label(own)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
             (own.arm, own.left) = (k.arm, k.left);
-            own.pin = own.pin.map(|_| vec2(q.0, q.1));
+            own.pin = own.pin.map(|_| vec2(pin.0, pin.1));
         }
     }
 
@@ -153,6 +179,7 @@ impl Doc {
         let Some(l) = self.scene().layer(id) else { return };
         let t = now - l.start;
         let Some((elbow, _)) = block(&self.project, l, t) else { return };
+        let elbow = self.lens(l, now).over(elbow, self.project.center());
         let Kind::Label(r) = resolve(&self.project, l, t).kind.clone() else { return };
         if let Some(Kind::Label(own)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
             own.pin = on.then_some(vec2(elbow.0, elbow.1));
@@ -193,6 +220,47 @@ mod tests {
     fn texts(d: &Doc, id: u64, now: f64) -> P {
         let l = d.scene().layer(id).unwrap();
         block(&d.project, l, now - l.start).unwrap().1
+    }
+
+    #[test]
+    fn a_label_sticks_to_a_card_the_camera_reaches() {
+        let t = templates::ALL.iter().find(|t| t.name == "Rétrospective").unwrap();
+        let mut d = Doc::new((t.build)(Aspect::Wide), None);
+        let now = 1.0;
+        // Une carte encore loin, là où rien ne la cache.
+        let c = d.project.center();
+        let free = |d: &Doc, id: u64| {
+            let l = d.scene().layer(id).unwrap();
+            let z = d.project.lens(d.scene(), l, now)?;
+            let at = z.over((l.pos.v.x, l.pos.v.y), c);
+            (z.zoom < 0.8 && d.ground(0, at, now) == Some(id)).then_some((at, z.zoom))
+        };
+        let (card, at, zoom) = d.cards().into_iter().find_map(|id| free(&d, id).map(|(a, z)| (id, a, z))).unwrap();
+        let id = d.insert(Element::Label, Some(vec2(at.0, at.1)), 0.0);
+        let shown = |d: &Doc, t: f64| {
+            let l = d.scene().layer(id).unwrap();
+            let z = d.project.lens(d.scene(), l, t).unwrap();
+            (z.over(dot(&d.project, l, t).unwrap(), c), z.over(block(&d.project, l, t).unwrap().0, c), z.zoom * l.scale.v.x)
+        };
+        let before = shown(&d, now);
+        d.attach(id, at, now).unwrap();
+        assert_eq!(d.scene().layer(id).unwrap().follow.as_ref().unwrap().on, card);
+        // À l'écran, rien n'a bougé ni changé de taille.
+        let after = shown(&d, now);
+        assert!(near(before.0, after.0) && (before.2 - after.2).abs() < 1e-3, "{before:?} {after:?}");
+        // Puis elle accompagne la carte, qui grossit.
+        let l = d.scene().layer(card).unwrap();
+        let later = now + 0.8;
+        let z = d.project.lens(d.scene(), l, later).unwrap();
+        let there = z.over((l.pos.v.x, l.pos.v.y), c);
+        assert!(near(shown(&d, later).0, there) && z.zoom > zoom * 1.1);
+        // Un titre immobile le reste à l'écran.
+        d.pin(id, true, now);
+        assert!(near(shown(&d, now).1, after.1) && near(shown(&d, later).1, after.1));
+        d.pin(id, false, now);
+        d.release(id, now);
+        assert!(near(shown(&d, now).0, before.0) && (shown(&d, now).2 - before.2).abs() < 1e-3);
+        assert_eq!(d.scene().layer(id).unwrap().depth, None);
     }
 
     #[test]

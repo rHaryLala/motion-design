@@ -12,7 +12,7 @@ use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
     Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, ImageProps, Kind, LabelProps, MountStyle,
-    Layer, PhotoTone, Prop, Ramp, ShapeKind, TextProps, TransitionKind, vec2 as v2,
+    Layer, Next, PhotoTone, Prop, Ramp, ShapeKind, TextProps, TransitionKind, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
 
@@ -74,6 +74,10 @@ fn label(ui: &mut Ui, s: &str, w: f32) {
 }
 
 const LABEL: f32 = 92.0;
+
+fn wide_button(ui: &mut Ui, name: &str) -> bool {
+    ui.add(Button::new(name).min_size(vec2(ui.available_width(), 30.0))).clicked()
+}
 
 /// Curseur et valeur sur une ligne. `k` : facteur entre valeur stockée et valeur affichée.
 pub(super) fn num(ui: &mut Ui, name: &str, v: &mut f32, range: RangeInclusive<f32>, k: f32, unit: &str) -> bool {
@@ -298,6 +302,9 @@ fn layer(app: &mut App, ui: &mut Ui) {
         match &mut l.kind {
             Kind::Text(t) => {
                 section(ui, "Texte", |ui| text(ui, t, &mut app.focus_text, &mut l.name));
+                if t.ticker == 0.0 {
+                    section(ui, "Compteur", |ui| turning(ui, t, at.t, l.end - l.start));
+                }
             }
             Kind::Label(k) => {
                 let own = before.enter.is_none() || before.exit.is_none();
@@ -427,6 +434,10 @@ fn layer(app: &mut App, ui: &mut Ui) {
             motions(ui, &mut l, &mut act);
         });
         section(ui, "Effets", |ui| effects(ui, &mut l, at, &sw, &mut act));
+        if app.doc.travels() && l.follow.is_none() {
+            let now = at.t + l.start;
+            section(ui, "Profondeur", |ui| depth(ui, &mut l, app.doc.scene(), now));
+        }
         section(ui, "Position", |ui| place(ui, &mut l, at));
     });
 
@@ -624,6 +635,25 @@ fn text(ui: &mut Ui, t: &mut TextProps, focus: &mut bool, name: &mut String) {
         t.ticker = t.ticker.max(1.0);
         num(ui, "Largeur", &mut t.ticker_width, 100.0..=2200.0, 1.0, "");
     }
+}
+
+/// Le texte qui en devient un autre : 2026, puis 2027.
+fn turning(ui: &mut Ui, t: &mut TextProps, now: f64, len: f64) {
+    let mut on = t.next.is_some();
+    if switch(ui, "Devient un autre texte", &mut on) {
+        // Tout au début ou tout à la fin, on n'en verrait rien.
+        let at = if now > 0.3 && now < len - 1.5 { now } else { (len / 2.0 - 0.6).max(0.0) };
+        t.next = on.then(|| Next::after(&t.text, at as f32));
+    }
+    let Some(n) = &mut t.next else {
+        ui.label(weak("Une année ou un nombre qui tourne, comme un compteur.").size(12.0));
+        return;
+    };
+    ui.add(TextEdit::singleline(&mut n.text).desired_width(f32::INFINITY));
+    num(ui, "Commence à", &mut n.at, 0.0..=len as f32, 1.0, " s");
+    n.at = n.at.clamp(0.0, len as f32);
+    num(ui, "Durée", &mut n.dur, 0.1..=5.0, 1.0, " s");
+    n.dur = n.dur.clamp(0.05, 60.0);
 }
 
 /// Police et graisse.
@@ -1116,6 +1146,12 @@ fn scene(app: &mut App, ui: &mut Ui) {
                 if ui.add(e).changed() && l.name == old {
                     l.name = t.text.replace('\n', " ");
                 }
+                if let Some(n) = &mut t.next {
+                    ui.horizontal(|ui| {
+                        label(ui, "devient", LABEL - 30.0);
+                        ui.add(TextEdit::singleline(&mut n.text).id_salt((id, "ensuite")).desired_width(f32::INFINITY));
+                    });
+                }
             }
         });
     }
@@ -1126,6 +1162,7 @@ fn scene(app: &mut App, ui: &mut Ui) {
         .iter()
         .filter_map(|l| if let Kind::Image(p) = &l.kind { Some((l.id, p.asset, p.video.is_some())) } else { None })
         .collect();
+    journey(app, ui, &photos);
     if !photos.is_empty() {
         section(ui, "Photos et vidéos de la scène", |ui| {
             ui.label(weak("Clique sur une image pour la remplacer par ta photo ou ta vidéo.").size(12.0));
@@ -1181,6 +1218,54 @@ fn scene(app: &mut App, ui: &mut Ui) {
         let many = if n > 1 { "s" } else { "" };
         ui.label(weak(format!("{w} × {h}, {:.1} s, {n} scène{many}", app.doc.project.duration())));
     });
+}
+
+/// La caméra qui traverse les photos de la scène.
+fn journey(app: &mut App, ui: &mut Ui, photos: &[(u64, u64, bool)]) {
+    let on = app.doc.travels();
+    // Une ou deux photos ne font pas un nuage : on ne le propose pas.
+    if !on && (photos.len() < 3 || app.doc.loose().len() < 3) {
+        return;
+    }
+    section(ui, "Traversée", |ui| {
+        if !on {
+            ui.label(weak("La caméra peut avancer à travers les photos de cette scène.").size(12.0));
+            if wide_button(ui, "Traverser ces photos") {
+                app.doc.spread();
+                app.seek_in_scene(0.0);
+            }
+            return;
+        }
+        let n = app.doc.cards().len();
+        ui.label(weak("Dépose toutes tes photos et tes vidéos sur l'image : elles se placent seules.").size(12.0));
+        if wide_button(ui, "Ajouter des photos et des vidéos…") {
+            app.ask_cards();
+        }
+        num(ui, "Avancée", &mut app.doc.scene_mut().travel, 5.0..=100.0, 100.0 / cloud::TRAVELS.end(), " %");
+        let travel = &mut app.doc.scene_mut().travel;
+        *travel = travel.clamp(0.5, *cloud::TRAVELS.end());
+        if n > 1 && wide_button(ui, "Replacer les cartes") {
+            app.doc.spread();
+        }
+        if wide_button(ui, "Arrêter la caméra") {
+            app.doc.scene_mut().travel = 0.0;
+        }
+    });
+}
+
+/// Où se trouve un calque sur le chemin de la caméra.
+fn depth(ui: &mut Ui, l: &mut Layer, s: &motion_core::Scene, now: f64) {
+    let mut on = l.depth.is_some();
+    if switch(ui, "Dans la traversée", &mut on) {
+        l.depth = on.then(|| s.advance(now));
+    }
+    if let Some(d) = &mut l.depth {
+        let mut t = s.reached(*d);
+        if slide64(ui, "Atteint à", &mut t, 0.0, s.reached(1.0)) {
+            *d = s.advance(t);
+        }
+        ui.label(weak("La caméra l'atteint à cet instant : il a alors sa vraie taille.").size(12.0));
+    }
 }
 
 fn photo_tile(app: &mut App, ui: &mut Ui, id: u64, asset: u64, video: bool) {

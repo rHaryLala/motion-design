@@ -34,6 +34,42 @@ impl Lens {
             alpha: ((distance - GONE) / (FADE - GONE)).min(1.0),
         })
     }
+
+    /// Point du projet montré à l'endroit `at` de l'image, dont le centre est `c`.
+    pub fn under(self, at: (f32, f32), c: (f32, f32)) -> (f32, f32) {
+        ((at.0 - c.0) / self.zoom + c.0, (at.1 - c.1) / self.zoom + c.1)
+    }
+
+    /// L'inverse : où se montre un point du projet.
+    pub fn over(self, p: (f32, f32), c: (f32, f32)) -> (f32, f32) {
+        ((p.0 - c.0) * self.zoom + c.0, (p.1 - c.1) * self.zoom + c.1)
+    }
+}
+
+impl Layer {
+    /// Change la caméra qui montre le calque, sans que rien ne bouge à l'écran.
+    pub fn view_from(&mut self, old: Lens, new: Lens, c: (f32, f32)) {
+        let k = old.zoom / new.zoom;
+        if k == 1.0 {
+            return;
+        }
+        self.pos.map(|p| {
+            let (x, y) = new.under(old.over((p.x, p.y), c), c);
+            *p = vec2(x, y);
+        });
+        self.scale.map(|s| *s = vec2(s.x * k, s.y * k));
+    }
+}
+
+impl Project {
+    pub fn center(&self) -> (f32, f32) {
+        (self.width as f32 / 2.0, self.height as f32 / 2.0)
+    }
+
+    /// Comment la caméra de la scène montre un calque. Rien : il est derrière elle.
+    pub fn lens(&self, s: &Scene, l: &Layer, lt: f64) -> Option<Lens> {
+        s.lens(l, lt, self.width.min(self.height) as f32)
+    }
 }
 
 impl Scene {
@@ -46,6 +82,12 @@ impl Scene {
     /// L'inverse : quand la caméra atteint un calque de cette profondeur.
     pub fn reached(&self, depth: f32) -> f64 {
         (1.0 - (1.0 - depth.clamp(0.0, 1.0) as f64).powf(1.0 / SLOW)) * self.duration * STOP
+    }
+
+    /// Instant où la caméra laisse derrière elle un calque de cette profondeur, si cela arrive.
+    pub fn passed(&self, depth: f32) -> Option<f64> {
+        let d = depth + (1.0 - GONE) / self.travel.max(1e-3);
+        (d < 1.0 + 1e-4).then(|| self.reached(d))
     }
 
     /// Profondeur d'un calque. Celui qui suit un objet est avec l'image qui porte cet objet.
@@ -98,11 +140,16 @@ pub fn round(size: Vec2) -> f32 {
     (size.x.min(size.y) * 0.07).round()
 }
 
+/// Profondeurs de la première et de la dernière carte : l'une déjà proche au début, l'autre sortie avant la fin.
+pub fn span(travel: f32) -> (f32, f32) {
+    (-0.35 / travel, 1.0 - 0.9 / travel)
+}
+
 /// Longueur du chemin et places de cartes dont on donne les proportions, de la plus proche à la plus lointaine.
 pub fn seats(ratios: &[f32], w: f32, h: f32) -> (f32, Vec<Seat>) {
     let travel = (1.5 + 0.27 * ratios.len() as f32).clamp(2.0, 9.0);
     let n = ratios.len().max(2) - 1;
-    let (first, last) = (-0.35 / travel, 1.0 - 0.9 / travel);
+    let (first, last) = span(travel);
     let one = |(i, r): (usize, &f32)| {
         let (pos, size) = seat(i, *r, w, h);
         Seat { pos, size, depth: first + (last - first) * i as f32 / n as f32 }
@@ -156,6 +203,7 @@ mod tests {
         let shown: Vec<Lens> = all.iter().map_while(|l| *l).collect();
         assert!(shown.windows(2).all(|w| w[1].zoom >= w[0].zoom));
         assert!(shown.last().unwrap().blur > 15.0 && shown.last().unwrap().alpha < 0.7);
+        assert!((s.passed(0.4).unwrap() - shown.len() as f64 * 0.05).abs() < 0.06 && s.passed(1.0).is_none());
         assert!(shown.len() < 200 && all[shown.len()..].iter().all(|l| l.is_none()));
     }
 

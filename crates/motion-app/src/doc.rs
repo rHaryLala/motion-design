@@ -183,7 +183,7 @@ pub enum Media {
 
 impl Media {
     /// Nom du calque qui montre ce fichier.
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match self {
             Media::Image(a) => a.name.clone(),
             Media::Video(v) => v.path.file_stem().map_or(v.name.clone(), |n| n.to_string_lossy().into_owned()),
