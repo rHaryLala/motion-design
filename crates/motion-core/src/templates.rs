@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 mod hooks;
 mod journey;
 mod mosaic;
+mod reel;
 mod school;
 mod stories;
 
@@ -49,6 +50,12 @@ pub const ALL: &[Template] = &[
         about: "La date, l'heure et le lieu",
         group: "Université Zurcher",
         build: |a| one("Événement", a, school::event),
+    },
+    Template {
+        name: "Affiches Zurcher",
+        about: "Six affiches bleu et or qui suivent ta phrase, mot par mot, jusqu'au logo",
+        group: "Université Zurcher",
+        build: reel::zurcher,
     },
     Template {
         name: "Portrait d'étudiant",
@@ -133,6 +140,12 @@ pub const ALL: &[Template] = &[
         about: "Comme un documentaire",
         group: "Histoires",
         build: |a| project("Chapitres", a, &[stories::chapter, stories::scene_one, stories::next]),
+    },
+    Template {
+        name: "Affiches animées",
+        about: "Six affiches s'enchaînent : photo détourée, rond de couleur, phrase dite mot par mot",
+        group: "Affiches",
+        build: reel::emerald,
     },
     Template {
         name: "Reel affiches",
@@ -275,10 +288,18 @@ enum Picture {
     FaceB,
     FaceC,
     FaceD,
+    // Sujets détourés.
+    Baobab,
+    Player,
+    /// Deux joueurs, ensemble sur la même photo.
+    Team,
+    Laureate,
+    Student,
+    Graduated,
 }
 
 /// Dans l'ordre de `Picture`.
-const PICTURES: [(&str, &[u8]); 15] = [
+const PICTURES: [(&str, &[u8]); 21] = [
     ("Baobabs", include_bytes!("../assets/pictures/baobabs.jpg")),
     ("Rizières", include_bytes!("../assets/pictures/rizieres.jpg")),
     ("Campus", include_bytes!("../assets/pictures/campus.jpg")),
@@ -294,10 +315,16 @@ const PICTURES: [(&str, &[u8]); 15] = [
     ("Visage 2", include_bytes!("../assets/pictures/visage2.jpg")),
     ("Visage 3", include_bytes!("../assets/pictures/visage3.jpg")),
     ("Visage 4", include_bytes!("../assets/pictures/visage4.jpg")),
+    ("Baobab", include_bytes!("../assets/pictures/baobab.webp")),
+    ("Joueur", include_bytes!("../assets/pictures/joueur.webp")),
+    ("Équipe", include_bytes!("../assets/pictures/equipe.webp")),
+    ("Diplômée", include_bytes!("../assets/pictures/diplomee.webp")),
+    ("Étudiant", include_bytes!("../assets/pictures/etudiant.webp")),
+    ("Étudiante", include_bytes!("../assets/pictures/etudiante.webp")),
 ];
 
 fn picture(p: Picture) -> Arc<Asset> {
-    static CACHE: [OnceLock<Arc<Asset>>; 15] = [const { OnceLock::new() }; 15];
+    static CACHE: [OnceLock<Arc<Asset>>; 21] = [const { OnceLock::new() }; 21];
     let (name, file) = PICTURES[p as usize];
     CACHE[p as usize].get_or_init(|| Arc::new(Asset::decode(name, file.to_vec()).expect("photo fournie valide"))).clone()
 }

@@ -24,9 +24,9 @@ Motion Design contient des composants écrits par d'autres, compilés dans le pr
   aucun droit de s'en servir sans son accord.
 - Photos du campus, des étudiants et des diplômés : fournies pour ce projet. Elles restent à leurs auteurs
   et aux personnes montrées, et ne sont pas libres de réutilisation.
-- Photo des baobabs : iNaturalist, domaine public (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/).
+- Photos des baobabs, dont un détouré : iNaturalist, domaine public (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/).
 - Photo des rizières : Wikimedia Commons, domaine public (CC0 1.0). Terrasses de Sapa, au Vietnam.
-  Ces deux photos viennent du recueil PD12M : https://huggingface.co/datasets/Spawning/PD12M
+  Ces photos viennent du recueil PD12M : https://huggingface.co/datasets/Spawning/PD12M
 
 Les formats H.264, H.265 et AAC peuvent être couverts par des brevets dans certains pays.
 Les licences ci-dessous n'accordent aucun droit sur ces brevets : une vente du logiciel,

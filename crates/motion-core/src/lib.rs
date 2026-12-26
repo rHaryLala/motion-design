@@ -25,6 +25,7 @@ pub mod sync;
 pub mod templates;
 pub mod text;
 pub mod video;
+pub mod voice;
 pub mod want;
 
 pub use anim::{Anim, Ease, Key, Lerp};

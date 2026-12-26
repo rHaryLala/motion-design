@@ -29,7 +29,7 @@ Hors sujet : images inventées, texte écrit à partir de la voix, sous-titres, 
   un peu après le dernier. L'entrée du calque donne la façon d'arriver et la durée d'un mot ; son moment fort tombe sur l'instant.
 - `TextProps.punch` : la dernière ligne plus grande et plus grasse.
 - La phrase d'une scène est son texte aux mots minutés. Une ligne écrite dans la fenêtre « Ma voix » = une scène : des scènes sont
-  copiées s'il en manque, retirées à la fin s'il y en a trop, et tout s'annule d'un coup.
+  copiées s'il en manque, retirées s'il y en a trop, juste avant la dernière (celle du logo), et tout s'annule d'un coup.
 - Calage : une scène commence 0,2 s avant son premier mot ; le passage raccourcit si la voix enchaîne vite ; le silence du début
   de l'enregistrement est sauté ; la dernière affiche reste 1,5 s après son dernier mot. L'appui est avancé de 0,08 s, le temps
   de la main. Sans enregistrement, on peut taper le rythme en silence.
