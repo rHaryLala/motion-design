@@ -50,7 +50,10 @@ seule fois.
   (`MountStyle::Brush`), il la peint.
 - `TextProps::echo` : `Echo { count, cut }`, copies du mot au-dessus, coupées de plus en plus haut.
 - Décors : Hachures, Points, Losanges, Mur usé, Plâtre. Forme : Gribouillis.
-- `Project::tint(from, to)` : la couleur principale change, et ses teintes voisines (photos en deux tons, ombres) tournent avec
+- `Project::tint(to)` : la couleur principale change, et ses teintes voisines (photos en deux tons, ombres) tournent avec
   elle. Pastilles « Couleur du modèle » dans les réglages de la scène.
 - Remplacer une image détourée la remplace partout où elle est montrée. Un logo sur fond uni perd ce fond, sans trouer l'intérieur.
+- Un logo garde la place de l'ancien : le même carré, un peu plus large s'il est tout en longueur ; dans un gros plan, la même surface.
+- Sur un décor sombre, les parties noires d'un logo passent en blanc (`ImageProps::light`) ; « Logo en clair » les remet. Un médaillon
+  sombre à lettres claires et une photo ne changent pas.
 - `FORMAT_VERSION` passe à 13.
