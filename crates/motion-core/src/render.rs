@@ -1,6 +1,7 @@
 //! Le moteur de rendu : une image du projet à un instant donné, à n'importe quelle taille.
 //! L'aperçu et l'export passent par la même fonction.
 
+use crate::follow;
 use crate::geom::{Box2, Proj, polygon};
 use crate::model::*;
 use crate::scene::{self, Geom, Item, Paint, Pictures, View};
@@ -266,7 +267,7 @@ fn region(b: Box2, limit: Box2) -> Option<(i32, i32, u32, u32)> {
 }
 
 fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, o: &Options) {
-    let opacity = l.opacity.at(t).clamp(0.0, 1.0);
+    let opacity = follow::resolve(p, l, t).opacity.at(t).clamp(0.0, 1.0);
     if opacity <= 0.001 {
         return;
     }

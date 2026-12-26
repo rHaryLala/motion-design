@@ -1,6 +1,7 @@
 //! Traduit un calque à un instant donné en une liste d'éléments à dessiner.
 
 use crate::cut::Cut;
+use crate::follow;
 use crate::geom::{Box2, M3, Proj, polygon, trim};
 use crate::globe;
 use crate::model::*;
@@ -113,7 +114,18 @@ fn layer_matrix(l: &Layer, t: f64) -> M3 {
 
 /// Projection d'un calque hors animations toutes prêtes : sert à le sélectionner et le manipuler.
 pub fn layer_proj(p: &Project, l: &Layer, t: f64) -> Proj {
+    let l = &*follow::resolve(p, l, t);
     View::new(p, 1.0).proj(&layer_matrix(l, t), 0.0, l.pos.at(t))
+}
+
+/// Place de l'image de `size` pixels que montre un calque : dans son plan, la partie visible, et ce plan dans le
+/// projet, animations comprises.
+pub fn picture_place(p: &Project, l: &Layer, t: f64, size: (f32, f32)) -> (Box2, [f32; 4], Proj) {
+    let Kind::Image(i) = &l.kind else { return (Box2::centered(1.0, 1.0), [0.0, 0.0, 1.0, 1.0], layer_proj(p, l, t)) };
+    let (b, part) = framed(i, content_area(l, t), size.0, size.1);
+    let items = build(p, l, t, View { pictures: Pictures::Skip, ..View::new(p, 1.0) });
+    let shown = items.iter().find(|i| matches!(i.geom, Geom::Image { .. })).map(|i| i.proj);
+    (b, part, shown.unwrap_or_else(|| layer_proj(p, l, t)))
 }
 
 /// Transformation 3D d'un élément autour de son centre.
@@ -159,6 +171,7 @@ struct Ctx<'a> {
 
 /// Éléments du calque `l`, `t` secondes après son début, du plus lointain au plus proche.
 pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
+    let l = &*follow::resolve(p, l, t);
     let area = content_area(l, t);
     let mut base = layer_matrix(l, t);
     let step = match &l.kind {

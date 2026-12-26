@@ -3,6 +3,7 @@
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::cut::{Brain, Cut, CutMode, Mask, Net};
+use crate::follow::{self, Follow};
 use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, Motion};
 use crate::ramp::{Pace, Ramp};
@@ -16,8 +17,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// 6 : fond supprimé. 8 : bruitages attachés.
-pub const FORMAT_VERSION: u32 = 9;
+/// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet.
+pub const FORMAT_VERSION: u32 = 10;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -662,6 +663,9 @@ pub struct Layer {
     pub locked: bool,
     pub start: f64,
     pub end: f64,
+    /// Objet que suit le calque. `pos` est alors comptée depuis lui.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
 
     pub pos: Anim<Vec2>,
     /// 1 = 100 %.
@@ -811,6 +815,7 @@ impl Layer {
             locked: false,
             start,
             end,
+            follow: None,
             pos: vec2(0.0, 0.0).into(),
             scale: vec2(1.0, 1.0).into(),
             rot: 0.0.into(),
@@ -1612,6 +1617,14 @@ impl Project {
         p
     }
 
+    /// Scènes visibles à l'instant `t` de la scène `i`, chacune avec son propre instant.
+    pub(crate) fn shown_at(&self, i: usize, t: f64) -> impl Iterator<Item = (&Scene, f64)> {
+        let s = &self.scenes[i];
+        // Pendant la transition, on voit aussi la première image de la scène suivante.
+        let next = self.scenes.get(i + 1).filter(|_| t >= s.duration - s.transition.dur as f64 - 1e-6);
+        [(s, t)].into_iter().chain(next.map(|s| (s, 0.0)))
+    }
+
     /// Passe en revue les vidéos visibles à ces instants : rang de l'instant, calque, vidéo, image montrée.
     pub fn each_shot<'a>(
         &'a self,
@@ -1620,10 +1633,7 @@ impl Project {
     ) {
         for (i, t) in times.enumerate() {
             let Some((k, lt)) = self.locate(t) else { return };
-            let s = &self.scenes[k];
-            // Pendant la transition, on voit aussi la première image de la scène suivante.
-            let next = self.scenes.get(k + 1).filter(|_| lt >= s.duration - s.transition.dur as f64 - 1e-6);
-            for (s, lt) in [(s, lt)].into_iter().chain(next.map(|s| (s, 0.0))) {
+            for (s, lt) in self.shown_at(k, lt) {
                 for l in s.layers.iter().filter(|l| l.active_at(lt)) {
                     if let Kind::Image(p) = &l.kind
                         && let (Some(take), Some(v)) = (&p.video, self.videos.get(&p.asset))
@@ -1730,7 +1740,9 @@ impl Project {
             l.id = self.new_id();
         }
         let new = s.layers.iter().map(|l| l.id).chain([s.id]);
-        self.copy_cues(&old.into_iter().zip(new).collect::<Vec<_>>());
+        let pairs: Vec<_> = old.into_iter().zip(new).collect();
+        follow::renumber(&mut s, &pairs);
+        self.copy_cues(&pairs);
         s
     }
 
@@ -1757,6 +1769,7 @@ impl Project {
                     i.asset = asset_ids.get(&i.asset).copied().unwrap_or(0);
                 }
             }
+            follow::renumber(&mut s, &pairs);
             self.scenes.insert((at + k).min(self.scenes.len()), s);
         }
         // Les bruitages attachés suivent leurs calques ; une musique appartient à l'autre projet.
@@ -1843,8 +1856,10 @@ impl Project {
                 Kind::Image(i) => covers(i.size.v),
                 _ => false,
             };
+            // Accroché, un calque est placé par rapport à son objet, qui se recentre avec son image.
+            let hooked = l.follow.is_some();
             l.pos.map(|p| {
-                *p = vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0)
+                *p = if hooked { vec2(p.x * k, p.y * k) } else { vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0) }
             });
             if full {
                 let stretch = |z: Vec2| vec2(z.x * nw / ow, z.y * nh / oh);
@@ -1940,6 +1955,7 @@ impl Project {
         for s in &mut self.scenes {
             s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
             s.layers.iter_mut().filter_map(Layer::take_mut).for_each(Take::sanitize);
+            follow::sanitize(s, (self.width as f32, self.height as f32));
         }
         let ids = self.scenes.iter().flat_map(|s| s.layers.iter().map(|l| l.id).chain([s.id]));
         self.sounds.retain(|s| self.audios.contains_key(&s.audio));

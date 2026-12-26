@@ -1,0 +1,219 @@
+//! Accrocher un calque à un objet d'une vidéo ou d'une photo : il garde sa place par rapport à lui,
+//! quoi qu'on fasse à l'image qui le porte.
+
+use crate::geom::{Box2, Proj};
+use crate::model::*;
+use crate::scene;
+use crate::video::{Held, Mark, Quest, Shot};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+/// Ce que suit un calque. Sa position est alors comptée depuis l'objet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Follow {
+    /// Calque, dans la même scène, qui montre l'objet.
+    pub on: u64,
+    /// Points posés sur l'objet, dans l'ordre où ils l'ont été. Une photo n'en a qu'un.
+    pub marks: Vec<Mark>,
+    /// Le calque change de taille avec l'objet.
+    #[serde(default)]
+    pub grow: bool,
+}
+
+/// Où est l'objet, en points du projet et hors mouvement de caméra.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    pub at: Vec2,
+    pub scale: f32,
+    /// 1 : bien visible. 0 : caché, ou hors du passage montré.
+    pub seen: f32,
+}
+
+/// Un calque peut-il en porter d'autres ? Une image, et qui n'en suit pas une autre.
+pub fn carries(l: &Layer) -> bool {
+    matches!(l.kind, Kind::Image(_)) && l.follow.is_none()
+}
+
+/// Scène d'un calque.
+pub fn scene_of(p: &Project, id: u64) -> Option<&Scene> {
+    p.scenes.iter().find(|s| s.layers.iter().any(|l| l.id == id))
+}
+
+/// Calque qui montre l'objet à l'instant `t` de la scène : celui choisi, ou un autre morceau de la même vidéo.
+pub fn carrier<'a>(s: &'a Scene, f: &Follow, t: f64) -> Option<&'a Layer> {
+    let on = s.layers.iter().find(|l| l.id == f.on && carries(l))?;
+    let now = |l: &&Layer| t >= l.start - 1e-9 && t < l.end - 1e-9;
+    let film = |l: &&Layer| on.take().is_some() && l.take().is_some() && carries(l) && asset(l) == asset(on);
+    [on].into_iter().find(now).or_else(|| s.layers.iter().filter(film).find(now))
+}
+
+fn asset(l: &Layer) -> Option<u64> {
+    match &l.kind {
+        Kind::Image(i) => Some(i.asset),
+        _ => None,
+    }
+}
+
+/// Image montrée par un calque : sa place dans le plan du calque, la partie visible, et ce plan dans le projet.
+fn picture(p: &Project, l: &Layer, t: f64) -> Option<(Box2, [f32; 4], Proj)> {
+    let Kind::Image(i) = &l.kind else { return None };
+    let size = match i.video {
+        Some(_) => p.videos.get(&i.asset).map(|v| (v.width as f32, v.height as f32)),
+        None => p.assets.get(&i.asset).map(|a| (a.image.width() as f32, a.image.height() as f32)),
+    };
+    Some(scene::picture_place(p, l, t, size.unwrap_or((1.0, 1.0))))
+}
+
+/// Place dans le projet d'un point de l'image montrée par `l`, donné de 0 à 1.
+pub fn spot_at(p: &Project, l: &Layer, t: f64, at: (f32, f32)) -> (f32, f32) {
+    let Some((b, part, proj)) = picture(p, l, t) else { return (0.0, 0.0) };
+    let on = |v: f32, lo: f32, hi: f32, a: f32, b: f32| a + (b - a) * (v - lo) / (hi - lo).max(1e-6);
+    proj.map(on(at.0, part[0], part[2], b.x0, b.x1), on(at.1, part[1], part[3], b.y0, b.y1))
+}
+
+/// L'inverse : ce que montre l'image sous un point du projet. Rien à côté d'elle.
+pub fn source_at(p: &Project, l: &Layer, t: f64, at: (f32, f32)) -> Option<(f32, f32)> {
+    let (b, part, proj) = picture(p, l, t)?;
+    let (x, y) = Proj::unmap(&proj.inverse()?, at.0, at.1);
+    let on = |v: f32, a: f32, b: f32, lo: f32, hi: f32| lo + (hi - lo) * (v - a) / (b - a).max(1e-6);
+    b.contains(x, y).then(|| (on(x, b.x0, b.x1, part[0], part[2]), on(y, b.y0, b.y1, part[1], part[3])))
+}
+
+/// Instant du fichier que montre `l`, `t` secondes après son début. Zéro pour une photo.
+pub fn moment(p: &Project, l: &Layer, t: f64) -> Shot {
+    let film = l.take().and_then(|k| Some((k, p.videos.get(&asset(l)?)?)));
+    film.map_or(Shot::from(0.0), |(k, v)| k.shot(t, v.duration))
+}
+
+/// Où est l'objet que suit `l`, `t` secondes après le début du calque.
+pub fn anchor(p: &Project, l: &Layer, t: f64) -> Option<Anchor> {
+    let f = l.follow.as_ref()?;
+    let middle = Anchor { at: vec2(p.width as f32 / 2.0, p.height as f32 / 2.0), scale: 1.0, seen: 1.0 };
+    let Some(s) = scene_of(p, l.id) else { return Some(middle) };
+    let st = l.start + t;
+    let now = carrier(s, f, st);
+    // Hors du passage montré, là où l'objet a été vu en dernier.
+    let Some(v) = now.or_else(|| s.layers.iter().find(|l| l.id == f.on && carries(l))) else { return Some(middle) };
+    let vt = (st - v.start).clamp(0.0, (v.len() - 1e-6).max(0.0));
+    let shot = moment(p, v, vt);
+    let film = v.take().and_then(|_| p.videos.get(&asset(v)?));
+    let far = |m: &&Mark| (m.at - shot.t).abs();
+    let near = f.marks.iter().min_by(|a, b| far(a).total_cmp(&far(b)))?;
+    // Vidéo introuvable, ou photo : le point posé fait foi.
+    let plain = Held { x: near.x, y: near.y, scale: 1.0, seen: 1.0, sure: true };
+    let h = film.and_then(|v| v.held(&f.marks, shot)).unwrap_or(plain);
+    let (x, y) = spot_at(p, v, vt, (h.x, h.y));
+    let seen = if now.is_some() { h.seen } else { 0.0 };
+    Some(Anchor { at: vec2(x, y), scale: h.scale, seen })
+}
+
+/// Le calque tel qu'il se montre `t` secondes après son début, une fois rendu à l'objet qu'il suit.
+pub fn resolve<'a>(p: &Project, l: &'a Layer, t: f64) -> Cow<'a, Layer> {
+    let Some(f) = &l.follow else { return Cow::Borrowed(l) };
+    let Some(a) = anchor(p, l, t) else { return Cow::Borrowed(l) };
+    let mut out = l.clone();
+    out.follow = None;
+    let d = l.pos.at(t);
+    out.pos = vec2(a.at.x + d.x, a.at.y + d.y).into();
+    if f.grow {
+        let s = l.scale.at(t);
+        out.scale = vec2(s.x * a.scale, s.y * a.scale).into();
+    }
+    out.opacity = (l.opacity.at(t).clamp(0.0, 1.0) * a.seen).into();
+    Cow::Owned(out)
+}
+
+impl Layer {
+    /// Décroche le calque en le laissant là où il se trouve, `t` secondes après son début.
+    pub fn unhook(&mut self, a: Anchor) {
+        let Some(f) = self.follow.take() else { return };
+        self.pos.map(|p| *p = vec2(p.x + a.at.x, p.y + a.at.y));
+        if f.grow {
+            self.scale.map(|s| *s = vec2(s.x * a.scale, s.y * a.scale));
+        }
+    }
+}
+
+impl Project {
+    /// Prépare le retrait de calques d'une scène : ce qui les suivait passe à un autre morceau de la même vidéo,
+    /// ou reste là où il est à l'instant `t` de la scène.
+    pub fn unhook_from(&mut self, scene: usize, gone: &[u64], t: f64) {
+        let s = &self.scenes[scene];
+        let mut next: Vec<(usize, Result<u64, Anchor>)> = Vec::new();
+        for (i, l) in s.layers.iter().enumerate().filter(|(_, l)| !gone.contains(&l.id)) {
+            let Some(f) = l.follow.as_ref().filter(|f| gone.contains(&f.on)) else { continue };
+            let old = s.layers.iter().find(|l| l.id == f.on);
+            let other = |x: &&Layer| !gone.contains(&x.id) && carries(x) && x.take().is_some() && asset(x) == old.and_then(asset);
+            let heir = s.layers.iter().filter(|_| old.is_some_and(|o| o.take().is_some())).find(other);
+            let at = (t - l.start).clamp(0.0, l.len());
+            next.push((i, match heir {
+                Some(o) => Ok(o.id),
+                None => Err(anchor(self, l, at).unwrap()),
+            }));
+        }
+        for (i, n) in next {
+            let l = &mut self.scenes[scene].layers[i];
+            match n {
+                Ok(id) => l.follow.as_mut().unwrap().on = id,
+                Err(a) => l.unhook(a),
+            }
+        }
+    }
+
+    /// Objets à suivre dans chaque vidéo pour montrer ces instants, chacun sur le passage où il sert.
+    pub fn quests(&self, times: impl Iterator<Item = f64>) -> BTreeMap<u64, Vec<Quest>> {
+        let mut out: BTreeMap<u64, Vec<Quest>> = self.videos.keys().map(|id| (*id, Vec::new())).collect();
+        if self.scenes.iter().flat_map(|s| &s.layers).all(|l| l.follow.is_none()) {
+            return out;
+        }
+        let mut used: BTreeMap<(u64, u64), (f64, f64, &Vec<Mark>)> = BTreeMap::new();
+        for t in times {
+            let Some((k, lt)) = self.locate(t) else { break };
+            for (s, lt) in self.shown_at(k, lt) {
+                for l in s.layers.iter().filter(|l| l.active_at(lt)) {
+                    let Some(f) = &l.follow else { continue };
+                    let Some(v) = carrier(s, f, lt) else { continue };
+                    let Some((id, film)) = asset(v).filter(|_| v.take().is_some()).and_then(|id| Some((id, self.videos.get(&id)?))) else { continue };
+                    let at = moment(self, v, lt - v.start).t;
+                    // Un ralenti, ou le flou de mouvement, peut aussi montrer l'image d'après.
+                    let end = at + 1.1 / film.rate();
+                    let u = used.entry((id, l.id)).or_insert((at, end, &f.marks));
+                    (u.0, u.1) = (u.0.min(at), u.1.max(end));
+                }
+            }
+        }
+        for ((id, _), (from, to, marks)) in used {
+            let q = Quest { marks: marks.clone(), from, to };
+            let list = out.entry(id).or_default();
+            if !list.contains(&q) {
+                list.push(q);
+            }
+        }
+        out
+    }
+}
+
+/// Remet d'aplomb les liens d'une scène venue d'un fichier. `size` : celle du projet.
+pub(crate) fn sanitize(s: &mut Scene, size: (f32, f32)) {
+    let on: Vec<u64> = s.layers.iter().filter(|l| matches!(l.kind, Kind::Image(_))).map(|l| l.id).collect();
+    for l in &mut s.layers {
+        let Some(f) = &mut l.follow else { continue };
+        f.marks.retain(|m| m.at.is_finite() && m.x.is_finite() && m.y.is_finite());
+        for m in &mut f.marks {
+            (m.at, m.x, m.y) = (m.at.max(0.0), m.x.clamp(0.0, 1.0), m.y.clamp(0.0, 1.0));
+        }
+        if f.marks.is_empty() || !on.contains(&f.on) || f.on == l.id {
+            l.unhook(Anchor { at: vec2(size.0 / 2.0, size.1 / 2.0), scale: 1.0, seen: 1.0 });
+        }
+    }
+}
+
+/// Donne aux liens les nouveaux numéros des calques.
+pub(crate) fn renumber(s: &mut Scene, pairs: &[(u64, u64)]) {
+    for f in s.layers.iter_mut().filter_map(|l| l.follow.as_mut()) {
+        if let Some(p) = pairs.iter().find(|p| p.0 == f.on) {
+            f.on = p.1;
+        }
+    }
+}
