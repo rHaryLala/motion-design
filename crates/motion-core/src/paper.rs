@@ -56,6 +56,16 @@ impl Mount {
         area.w().min(area.h()) * sane(self.border, 0.0, 0.3, 0.06)
     }
 
+    /// Taille de la feuille qui montre en entier une image de `w` × `h`.
+    pub fn around(&self, w: f32, h: f32) -> (f32, f32) {
+        let (mut sw, mut sh) = (w, h);
+        for _ in 0..40 {
+            let inside = self.window(Box2::centered(sw, sh));
+            (sw, sh) = (w + sw - inside.w(), h + sh - inside.h());
+        }
+        (sw, sh)
+    }
+
     /// Place de l'image dans le cadre.
     pub fn window(&self, area: Box2) -> Box2 {
         let b = self.rim(area);

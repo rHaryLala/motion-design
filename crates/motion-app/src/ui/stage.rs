@@ -277,7 +277,8 @@ fn picking(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bo
     let at = cam.from_screen(m);
     let color = q.proj.inverse().filter(|_| q.contains(at, 0.0)).and_then(|inv| {
         let (x, y) = Proj::unmap(&inv, at.0, at.1);
-        let (u, v) = ((x - q.area.x0) / q.area.w(), (y - q.area.y0) / q.area.h());
+        let size = app.doc.media_of(l)?.size();
+        let (u, v) = motion_core::scene::picture_at(l, lt - l.start, size, (x, y))?;
         app.doc.source_color(l, lt, u, v)
     });
     if let Some(c) = color {
@@ -413,7 +414,11 @@ fn along(v: P, axis: P) -> f32 {
 
 fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) {
     let lt = app.scene_time();
-    let mouse = ui.ctx().pointer_latest_pos().filter(|m| resp.rect.contains(*m));
+    // Tant qu'un geste n'a pas commencé, c'est l'endroit où l'on a appuyé qui compte :
+    // une souris rapide a déjà quitté la poignée quand le geste est reconnu.
+    let down = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.primary_down()));
+    let mouse = down.filter(|_| app.stage.grab.is_none()).or(ui.ctx().pointer_latest_pos());
+    let mouse = mouse.filter(|m| resp.rect.contains(*m));
     let shift = ui.input(|i| i.modifiers.shift);
 
     // Contour et poignées du calque choisi.

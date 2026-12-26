@@ -11,6 +11,7 @@ Logiciel de motion design écrit en Rust, entièrement hors ligne, avec export 4
    - un titre, une forme, un objet sur l'image ;
    - un modèle entre deux scènes ;
    - un bruitage sur un titre, une photo ou le passage entre deux scènes.
+   Les modèles sont rangés par famille : Université Zurcher, Hooks, Histoires, Affiches, Titres et News. Ceux des trois premières arrivent avec leurs bruitages. Les effets « Polaroid », « Photo déchirée » et « Surligneur » s'appliquent aussi à tes propres photos, vidéos et textes ; dans un cadre, une photo se recadre sans se déformer.
 4. Range calques et scènes en les glissant. La pastille entre deux scènes règle la transition.
 5. Ajoute tes vidéos : clique sur **Vidéo**, ou glisse un fichier MP4, MOV ou MKV (H.264 ou H.265) sur l'image. Lâchée sur une photo, la vidéo la remplace. Ses bords se tirent dans la timeline ; à droite, on choisit le passage montré, la vitesse, le volume, la boucle, et on adapte la scène à sa durée. Le projet retient où est le fichier, sans le copier.
 6. Ralentis ou accélère une vidéo, de 0,1× à 10× : boutons et curseur à droite, ou effets « Ralenti » et « Accéléré » à glisser dessus. Le son suit sans changer la voix. **S** coupe la vidéo en deux, et chaque morceau a sa vitesse.
@@ -48,4 +49,4 @@ Les tests se lancent avec `cargo test`.
 
 ## Ressources embarquées
 
-Les licences des composants vidéo et son sont dans `LICENCES.txt`, à joindre à toute copie du programme. Les polices sont sous licence SIL Open Font License, jointe dans `crates/motion-core/assets/fonts`. Les contours des terres viennent de Natural Earth (domaine public). Les deux réseaux de détourage, dans `crates/motion-core/models`, viennent de BiRefNet et de MODNet ; `tools/modeles.py` les prépare. Les objets (micro, fusée, trophée…) sont générés par `tools/objects.py`. Les 16 bruitages sont calculés par le programme : ils sont libres de droits.
+Les licences des composants vidéo et son sont dans `LICENCES.txt`, à joindre à toute copie du programme. Les polices sont sous licence SIL Open Font License, jointe dans `crates/motion-core/assets/fonts`. Les contours des terres viennent de Natural Earth (domaine public). Les deux réseaux de détourage, dans `crates/motion-core/models`, viennent de BiRefNet et de MODNet ; `tools/modeles.py` les prépare. Les objets (micro, fusée, trophée…) sont générés par `tools/objects.py`, les photos d'exemple par `tools/pictures.js`. Le logo de l'Université Adventiste Zurcher appartient à l'université. Les 16 bruitages sont calculés par le programme : ils sont libres de droits.

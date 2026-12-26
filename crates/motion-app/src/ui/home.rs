@@ -125,9 +125,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 });
             }
             ui.add_space(14.0);
+            let mut chosen = None;
             ui.horizontal(|ui| {
                 for (a, name) in Aspect::ALL {
                     format_card(ui, a, name, &mut app.home.aspect);
+                }
+                ui.add_space(14.0);
+                if blank_card(ui) {
+                    chosen = Some(Project::blank(app.home.aspect));
                 }
             });
 
@@ -155,17 +160,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Aspect::Square => 196.0,
             };
             let size = vec2(h * a.size().0 as f32 / a.size().1 as f32, h).round();
-            let mut chosen = None;
             for g in templates::GROUPS {
                 ui.add_space(14.0);
                 ui.label(strong(g, 16.0));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(18.0, 16.0);
-                    if g == templates::GROUPS[0] && card(app, ui, None, a, size) {
-                        chosen = Some(Project::blank(a));
-                    }
                     for (i, t) in templates::ALL.iter().enumerate().filter(|(_, t)| t.group == g) {
-                        if card(app, ui, Some(i), a, size) {
+                        if card(app, ui, i, a, size) {
                             chosen = Some((t.build)(a));
                         }
                     }
@@ -202,24 +203,29 @@ fn format_card(ui: &mut Ui, a: Aspect, name: &str, now: &mut Aspect) {
     }
 }
 
-/// Carte de template (`None` : projet vide). Renvoie vrai si on l'ouvre.
-fn card(app: &mut App, ui: &mut Ui, i: Option<usize>, a: Aspect, size: Vec2) -> bool {
-    let (name, about) = i.map_or(("Projet vide", "Partir de zéro"), |i| {
-        (templates::ALL[i].name, templates::ALL[i].about)
-    });
+/// Pour partir de zéro, dans le format choisi. Renvoie vrai si on clique.
+fn blank_card(ui: &mut Ui) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(190.0, 58.0), Sense::click());
+    let p = ui.painter();
+    p.rect_stroke(r, 11, Stroke::new(1.5, if resp.hovered() { LIME } else { LINE }), StrokeKind::Inside);
+    icon(p, Rect::from_center_size(r.left_center() + vec2(32.0, 0.0), Vec2::splat(24.0)), Icon::Plus, LIME);
+    let x = r.left() + 62.0;
+    p.text(pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, "Projet vide", FontId::new(14.0, bold()), TEXT);
+    p.text(pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, "Partir de zéro", FontId::proportional(11.5), WEAK);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Projet vide"));
+    resp.clicked()
+}
+
+/// Carte de modèle. Renvoie vrai si on l'ouvre.
+fn card(app: &mut App, ui: &mut Ui, i: usize, a: Aspect, size: Vec2) -> bool {
+    let (name, about) = (templates::ALL[i].name, templates::ALL[i].about);
     let w = size.x.max(150.0);
     let (r, resp) = ui.allocate_exact_size(vec2(w, size.y + 40.0), Sense::click());
     if !ui.is_rect_visible(r) {
         return false;
     }
     let img = Rect::from_min_size(r.min, size);
-    match i {
-        Some(i) => template_image(app, i, a, img, resp.hovered(), ui.painter()),
-        None => {
-            ui.painter().rect_filled(img, 0, CARD);
-            icon(ui.painter(), Rect::from_center_size(img.center(), Vec2::splat(40.0)), Icon::Plus, LIME);
-        }
-    }
+    template_image(app, i, a, img, resp.hovered(), ui.painter());
     // Coins arrondis : on repeint le fond autour.
     round_corners(ui.painter(), img, 9.0, BG);
     if resp.hovered() {

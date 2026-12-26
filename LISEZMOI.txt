@@ -17,6 +17,22 @@ POUR COMMENCER
 7. Ajoute ta musique : clique sous les calques, ou glisse le fichier depuis l'Explorateur.
 8. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
 
+LES MODÈLES
+Ils sont rangés par famille : Université Zurcher, Hooks, Histoires, Affiches, Titres, News.
+Les photos dessinées sont des exemples : clique dessus, puis « Remplacer la photo ». La tienne prend sa place,
+dans le même cadre et avec le même mouvement.
+Les textes à changer se reconnaissent : « Prénom Nom », « 00 mois », « 20XX »…
+Les modèles des trois premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
+Pour enchaîner plusieurs modèles dans une vidéo : onglet « Scènes », glisse-les dans la bande des scènes.
+Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
+
+PHOTOS EN PAPIER ET SURLIGNEUR
+Onglet « Effets » : glisse « Polaroid » ou « Photo déchirée » sur une photo ou une vidéo,
+et « Surligneur » sur un texte.
+À droite, « Cadre » change le papier, le scotch et le zoom. Tire les bords du cadre pour recadrer :
+la photo ne se déforme pas. « Cadrage » choisit la partie montrée.
+« Papier déchiré », « Scotch » et « Confettis » se trouvent dans l'onglet « Éléments ».
+
 LES VIDÉOS
 Formats lus : MP4, MOV et MKV en H.264 ou H.265 (téléphones, enregistrements d'écran), jusqu'à 20 minutes.
 Les vidéos téléchargées de YouTube sont souvent en VP9 ou AV1 : le logiciel le dit et ne les lit pas.

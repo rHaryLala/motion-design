@@ -19,7 +19,10 @@ pub enum Effect {
     Gradient,
     Blur,
     MotionBlur,
+    Marker,
     Cut,
+    Polaroid,
+    Torn,
     Print,
     Mono,
     Slow,
@@ -28,7 +31,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 18] = [
+    pub const ALL: [(Effect, &'static str); 21] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -38,7 +41,10 @@ impl Effect {
         (Effect::Gradient, "Dégradé"),
         (Effect::MotionBlur, "Flou de vitesse"),
         (Effect::Blur, "Flou"),
+        (Effect::Marker, "Surligneur"),
         (Effect::Cut, "Supprimer le fond"),
+        (Effect::Polaroid, "Polaroid"),
+        (Effect::Torn, "Photo déchirée"),
         (Effect::Print, "Photo imprimée"),
         (Effect::Mono, "Noir et blanc"),
         (Effect::Slow, "Ralenti"),
@@ -67,7 +73,8 @@ impl Effect {
     pub fn suits(self, k: &Kind) -> bool {
         let photo = matches!(k, Kind::Image(_));
         match self {
-            Effect::Cut | Effect::Print | Effect::Mono => photo,
+            Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn => photo,
+            Effect::Marker => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)),
             Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
@@ -86,6 +93,8 @@ pub enum Element {
     Decor(DecorStyle),
     Globe,
     Object(usize),
+    /// Le logo de l'université, dans ses couleurs.
+    Logo,
 }
 
 impl Element {
@@ -98,6 +107,7 @@ impl Element {
             Element::Decor(d) => d.label(),
             Element::Globe => "Globe",
             Element::Object(i) => templates::OBJECTS[i],
+            Element::Logo => "Logo Zurcher",
         }
     }
 }
@@ -176,7 +186,7 @@ impl Media {
         }
     }
 
-    fn size(&self) -> (f32, f32) {
+    pub fn size(&self) -> (f32, f32) {
         match self {
             Media::Image(a) => (a.image.width() as f32, a.image.height() as f32),
             Media::Video(v) => (v.width as f32, v.height as f32),
@@ -349,7 +359,8 @@ impl Doc {
             Drag::Loop(p) => l.repeat = Some(LoopMotion::new(p)),
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
-                    Effect::Cut => "Cet effet s'applique à une photo ou à une vidéo",
+                    Effect::Cut | Effect::Polaroid | Effect::Torn => "Cet effet s'applique à une photo ou à une vidéo",
+                    Effect::Marker => "Cet effet s'applique à un texte",
                     Effect::Print | Effect::Mono => "Cet effet s'applique à une photo",
                     e if e.paces() => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
@@ -357,6 +368,16 @@ impl Doc {
             }
             Drag::Effect(Effect::Ramp(kind)) => self.add_ramp(id, kind, now),
             Drag::Effect(Effect::Cut) => self.set_cut(id, CutMode::Auto, now),
+            Drag::Effect(e @ (Effect::Polaroid | Effect::Torn)) => {
+                let (style, turn) = if e == Effect::Polaroid { (MountStyle::Polaroid, -4.0) } else { (MountStyle::Torn, 2.5) };
+                self.set_mount(id, Some(style));
+                let l = self.scene_mut().layer_mut(id).unwrap();
+                // Posée un peu de travers, avec son ombre : une vraie photo sur une table.
+                if l.rot.v == 0.0 && !l.rot.animated() {
+                    l.rot.v = turn;
+                }
+                l.shadow.get_or_insert(Shadow { color: Color::BLACK.alpha(110), offset: vec2(0.0, 14.0), blur: 30.0 });
+            }
             Drag::Effect(e) => match e.speed() {
                 Some(x) => self.set_speed(id, x),
                 None => effect(l, e, accent),
@@ -375,6 +396,33 @@ impl Doc {
         let Some(Kind::Image(i)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) else { return };
         i.cut.mode = mode;
         i.cut.key = key.unwrap_or(i.cut.key);
+    }
+
+    /// Met une photo ou une vidéo dans un cadre qui la montre en entier, change ce cadre, ou le retire.
+    pub fn set_mount(&mut self, id: u64, style: Option<MountStyle>) {
+        let (w, h) = (self.project.width as f32, self.project.height as f32);
+        let Some((iw, ih)) = self.scene().layer(id).and_then(|l| self.media_of(l)).map(|m| m.size()) else { return };
+        let Some(Kind::Image(i)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) else { return };
+        let Some(style) = style else {
+            if i.mount.take().is_some() {
+                i.size.map(|s| *s = fitted(*s, iw, ih));
+            }
+            return;
+        };
+        let fresh = Mount::new(style);
+        if let Some(m) = &mut i.mount {
+            (m.style, m.tape) = (style, fresh.tape);
+            return;
+        }
+        // Un simple recadrage part de la photo telle qu'elle est.
+        if style != MountStyle::Full {
+            let (sw, sh) = fresh.around(iw, ih);
+            i.size.map(|s| {
+                let k = (s.x.max(s.y) / sw.max(sh)).min(w * 0.82 / sw).min(h * 0.82 / sh);
+                *s = vec2(sw * k, sh * k);
+            });
+        }
+        i.mount = Some(fresh);
     }
 
     /// Le même projet, où ce calque garde son fond.
@@ -473,14 +521,18 @@ impl Doc {
                     ShapeKind::Rect => (u * 0.45, u * 0.3),
                     ShapeKind::Arrow => (u * 0.45, u * 0.22),
                     ShapeKind::Cross => (u * 0.2, u * 0.2),
+                    ShapeKind::Paper => (u * 0.6, u * 0.18),
+                    ShapeKind::Tape => (u * 0.26, u * 0.07),
                     _ => (u * 0.4, u * 0.4),
                 };
-                (Kind::Shape(ShapeProps::new(k, sw, sh)), Fill::solid(Color::hex(0xFF3A0A)))
+                let c = if k == ShapeKind::Tape { motion_core::paper::TAPE } else { Color::hex(0xFF3A0A) };
+                (Kind::Shape(ShapeProps::new(k, sw, sh)), Fill::solid(c))
             }
             Element::Decor(style) => {
                 full = true;
                 let count = match style {
                     DecorStyle::Particles => 60,
+                    DecorStyle::Confetti => 90,
                     DecorStyle::Grid => 20,
                     DecorStyle::Blobs => 5,
                     _ => 14,
@@ -512,6 +564,12 @@ impl Doc {
             Element::Object(i) => {
                 let a = templates::object(i);
                 (self.photo(a, u * 0.6, templates::print_look()), Fill::solid(Color::WHITE))
+            }
+            Element::Logo => {
+                let asset = self.project.keep_asset(templates::logo());
+                let size = vec2(u * 0.42, u * 0.42).into();
+                let p = ImageProps { asset, size, radius: 0.0, look: Default::default(), video: None, cut: Default::default(), mount: None };
+                (Kind::Image(p), Fill::solid(Color::WHITE))
             }
         };
         let end = self.scene().duration;
@@ -597,11 +655,11 @@ impl Doc {
                 let ramp = old.ramp.map(|r| Ramp { force: r.force, ..Ramp::new(r.kind, 0.0, to, None) });
                 Take { from: 0.0, skip: 0.0, ramp, ..old }
             });
-            // Même encombrement que l'ancienne photo, aux proportions de la nouvelle.
-            p.size.map(|s| {
-                let k = (s.x / iw).min(s.y / ih).max(s.x.max(s.y) / iw.max(ih) * 0.8);
-                *s = vec2(iw * k, ih * k);
-            });
+            match &mut p.mount {
+                // Le cadre reste tel quel, et la nouvelle photo le remplit.
+                Some(m) => (m.x, m.y, m.zoom) = (0.0, 0.0, 1.0),
+                None => p.size.map(|s| *s = fitted(*s, iw, ih)),
+            }
             let mode = p.cut.mode;
             let start = l.start;
             self.set_cut(id, mode, start);
@@ -653,7 +711,7 @@ impl Doc {
     }
 
     /// Fichier montré par un calque.
-    fn media_of(&self, l: &Layer) -> Option<Media> {
+    pub fn media_of(&self, l: &Layer) -> Option<Media> {
         match &l.kind {
             Kind::Image(i) if i.video.is_some() => self.project.videos.get(&i.asset).cloned().map(Media::Video),
             Kind::Image(i) => self.project.assets.get(&i.asset).cloned().map(Media::Image),
@@ -1074,12 +1132,26 @@ fn contrast(f: &Fill) -> Color {
     if f.mode == FillMode::None || luma(f.c1.v) < 140.0 { Color::hex(0xFBF4E4) } else { Color::hex(0x17130F) }
 }
 
+/// Même encombrement que `s`, aux proportions d'une image de `w` × `h`.
+fn fitted(s: Vec2, w: f32, h: f32) -> Vec2 {
+    let k = (s.x / w).min(s.y / h).max(s.x.max(s.y) / w.max(h) * 0.8);
+    vec2(w * k, h * k)
+}
+
 fn effect(l: &mut Layer, e: Effect, accent: Color) {
     let photo = matches!(l.kind, Kind::Image(_));
     let dark = Color::BLACK;
     match e {
-        // Ceux-là demandent plus que le calque : voir `set_speed` et `set_cut`.
-        Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut => {}
+        // Ceux-là demandent plus que le calque : voir `set_speed`, `set_cut` et `set_mount`.
+        Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut | Effect::Polaroid | Effect::Torn => {}
+        Effect::Marker => {
+            // Jaune sous un texte sombre ; sous un texte clair, une couleur où il se lit.
+            let mut m = Marker::default();
+            if l.fill.mode != FillMode::None && luma(l.fill.c1.v) > 140.0 {
+                m.color = if luma(accent) < 120.0 { accent } else { Color::hex(0x5B3DF5) };
+            }
+            l.marker = Some(m);
+        }
         Effect::Shadow => {
             l.shadow = Some(Shadow { color: dark.alpha(130), offset: vec2(12.0, 18.0), blur: 26.0 });
         }
@@ -1129,6 +1201,14 @@ mod tests {
 
     fn doc() -> Doc {
         Doc::new(Project::blank(Aspect::Tall), None)
+    }
+
+    fn model(name: &str) -> Project {
+        (templates::ALL.iter().find(|t| t.name == name).unwrap().build)(Aspect::Tall)
+    }
+
+    fn reel() -> Project {
+        model("Reel affiches")
     }
 
     fn names(d: &Doc) -> Vec<u64> {
@@ -1215,7 +1295,7 @@ mod tests {
 
     #[test]
     fn scenes_are_reordered_and_the_moved_one_stays_open() {
-        let mut d = Doc::new((templates::ALL[0].build)(Aspect::Tall), None);
+        let mut d = Doc::new(reel(), None);
         let ids: Vec<u64> = d.project.scenes.iter().map(|s| s.id).collect();
         d.move_scene(ids[0], 3);
         let now: Vec<u64> = d.project.scenes.iter().map(|s| s.id).collect();
@@ -1249,7 +1329,7 @@ mod tests {
 
     #[test]
     fn a_dark_text_glows_in_a_visible_colour() {
-        let mut d = Doc::new((templates::ALL[1].build)(Aspect::Tall), None);
+        let mut d = Doc::new(model("Disque rouge"), None);
         let id = d.scene().layers.iter().find(|l| l.name == "raconter ton idée").unwrap().id;
         assert_eq!(d.apply(id, Drag::Effect(Effect::Glow), 0.0), None);
         d.sel = Some(id);
@@ -1369,6 +1449,80 @@ mod tests {
         let r = b.size.v.x / b.size.v.y;
         let o = templates::object(2);
         assert!((r - o.image.width() as f32 / o.image.height() as f32).abs() < 0.01);
+    }
+
+    fn picture(w: u32, h: u32) -> Media {
+        let mut a = Asset::plain(tiny_skia::Pixmap::new(w, h).unwrap());
+        a.name = format!("{w}x{h}");
+        Media::Image(Arc::new(a))
+    }
+
+    fn framed(d: &Doc) -> (Vec2, Option<Mount>) {
+        let Kind::Image(i) = &d.layer().unwrap().kind else { panic!() };
+        (i.size.v, i.mount.clone())
+    }
+
+    #[test]
+    fn a_photo_goes_in_a_frame_whole_and_comes_back() {
+        for (w, h) in [(1600, 900), (900, 1600), (700, 700)] {
+            let mut d = doc();
+            let id = d.import(picture(w, h), None, None, 0.0);
+            let before = framed(&d).0;
+            d.apply(id, Drag::Effect(Effect::Polaroid), 0.0);
+            let (s, m) = framed(&d);
+            let m = m.unwrap();
+            let part = m.part(m.window(motion_core::geom::Box2::centered(s.x, s.y)), w as f32, h as f32);
+            assert!(part[0].max(part[1]) < 1e-3 && part[2].min(part[3]) > 0.999, "{part:?}");
+            assert!(s.x < d.project.width as f32 * 0.83 && s.y < d.project.height as f32 * 0.83);
+            // Changer de cadre garde la taille et les réglages.
+            if let Kind::Image(i) = &mut d.layer_mut().unwrap().kind {
+                i.mount.as_mut().unwrap().zoom = 2.0;
+            }
+            d.apply(id, Drag::Effect(Effect::Torn), 0.0);
+            assert_eq!((framed(&d).0, framed(&d).1.unwrap().zoom), (s, 2.0));
+            d.set_mount(id, None);
+            let (s, m) = framed(&d);
+            assert!(m.is_none() && (s.x / s.y - before.x / before.y).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn replacing_a_framed_photo_keeps_the_frame() {
+        let mut d = doc();
+        let id = d.import(picture(900, 900), None, None, 0.0);
+        d.apply(id, Drag::Effect(Effect::Polaroid), 0.0);
+        let before = framed(&d);
+        if let Kind::Image(i) = &mut d.layer_mut().unwrap().kind {
+            let m = i.mount.as_mut().unwrap();
+            (m.x, m.zoom) = (0.7, 3.0);
+        }
+        d.import(picture(400, 1200), Some(id), None, 0.0);
+        assert_eq!(framed(&d), before);
+        d.import(Media::Video(video("ecran.mkv")), Some(id), None, 0.0);
+        assert_eq!(framed(&d), before);
+    }
+
+    #[test]
+    fn a_marker_never_hides_its_text() {
+        for c in [Color::WHITE, Color::BLACK, Color::hex(0xFFE04A), Color::hex(0x232E65)] {
+            let mut d = doc();
+            let id = d.insert(Element::Title, None, 0.0);
+            d.layer_mut().unwrap().fill = Fill::solid(c);
+            assert_eq!(d.apply(id, Drag::Effect(Effect::Marker), 0.0), None);
+            let m = d.layer().unwrap().marker.clone().unwrap();
+            assert!((luma(m.color) - luma(c)).abs() > 60.0, "{c:?} sur {:?}", m.color);
+        }
+    }
+
+    #[test]
+    fn the_logo_is_kept_once_in_its_own_colours() {
+        let mut d = doc();
+        d.insert(Element::Logo, None, 0.0);
+        d.insert(Element::Logo, None, 0.0);
+        assert_eq!(d.project.assets.len(), 1);
+        let Kind::Image(i) = &d.layer().unwrap().kind else { panic!() };
+        assert_eq!((i.look.clone(), i.size.v.x), (PhotoLook::default(), i.size.v.y));
+        assert_eq!(d.layer().unwrap().name, "Logo Zurcher");
     }
 
     fn video(name: &str) -> Arc<Video> {
@@ -1524,7 +1678,7 @@ mod tests {
         let mut d = doc();
         d.import(Media::Video(video("images-b.mp4")), None, None, 0.0);
         d.copy();
-        let mut e = Doc::new((templates::ALL[0].build)(Aspect::Tall), None);
+        let mut e = Doc::new(reel(), None);
         e.clipboard = d.clipboard.clone();
         e.paste(0.0);
         assert_eq!(e.video().map(|v| &v.path), d.video().map(|v| &v.path));
@@ -1553,7 +1707,7 @@ mod tests {
 
     #[test]
     fn copy_paste_works_across_scenes() {
-        let mut d = Doc::new((templates::ALL[0].build)(Aspect::Tall), None);
+        let mut d = Doc::new(reel(), None);
         d.sel = d.scene().layers.iter().find(|l| matches!(l.kind, Kind::Image(_))).map(|l| l.id);
         d.copy();
         d.scene = 1;

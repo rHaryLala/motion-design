@@ -362,7 +362,8 @@ mod tests {
 
     fn state() -> State {
         let mut s = State { fast: 100, fine: 400, calm: true, ..Default::default() };
-        s.set_project(&(templates::ALL[0].build)(Aspect::Tall));
+        let reel = templates::ALL.iter().find(|t| t.name == "Reel affiches").unwrap();
+        s.set_project(&(reel.build)(Aspect::Tall));
         s
     }
 

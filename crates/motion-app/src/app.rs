@@ -656,6 +656,11 @@ impl App {
             }
             Drag::Loop(_) => self.preview(rest, rest + 2.0),
             Drag::Effect(Effect::Shine) => self.preview(rest, rest + 2.0),
+            Drag::Effect(Effect::Marker) => {
+                let Some(m) = &l.marker else { return };
+                let from = start + m.delay as f64;
+                self.preview(from - 0.2, from + m.dur as f64 + 0.8);
+            }
             Drag::Effect(Effect::Ramp(_)) => {
                 let Some((t, total)) = l.take().copied().zip(self.doc.video().map(|v| v.duration)) else { return };
                 let Some(r) = t.ramp else { return };

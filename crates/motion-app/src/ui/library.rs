@@ -2,7 +2,7 @@
 
 use super::home::{round_corners, template_image};
 use crate::app::{App, Pick, Then};
-use crate::doc::{Doc, Drag, Effect, Element};
+use crate::doc::{Doc, Drag, Effect, Element, Media};
 use crate::mine::{self, Shape};
 use crate::theme::*;
 use eframe::egui::*;
@@ -114,6 +114,7 @@ fn elements(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un élément sur l'image, ou clique pour le poser au centre.");
     ui.add_space(2.0);
     imports(app, ui);
+    group(app, ui, templates::GROUPS[0], &[Drag::Element(Element::Logo)]);
     group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Ticker].map(Drag::Element));
     let shapes: Vec<Drag> = ShapeKind::ALL.iter().map(|s| Drag::Element(Element::Shape(s.0))).collect();
     group(app, ui, "Formes", &shapes);
@@ -171,11 +172,12 @@ fn motion(app: &mut App, ui: &mut Ui) {
 fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
     let group_of = |e: Effect| match e {
-        Effect::Cut | Effect::Print | Effect::Mono => 1,
-        e if e.paces() => 2,
+        Effect::Marker => 1,
+        Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn => 2,
+        e if e.paces() => 3,
         _ => 0,
     };
-    for (i, title) in ["Pour tous les calques", "Pour les photos et les vidéos", "Pour les vidéos"].into_iter().enumerate() {
+    for (i, title) in ["Pour tous les calques", "Pour les textes", "Pour les photos et les vidéos", "Pour les vidéos"].into_iter().enumerate() {
         let list: Vec<Drag> = Effect::ALL.iter().filter(|e| group_of(e.0) == i).map(|e| Drag::Effect(e.0)).collect();
         group(app, ui, title, &list);
     }
@@ -368,8 +370,8 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         let p = p.clone();
         app.thumbs.get(&app.engine, &format!("{key}:{w}"), || (p, still(item), w))
     };
-    let moves = !matches!(item, Drag::Effect(e) if e != Effect::Shine && !e.paces())
-        && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Title | Element::Text));
+    let moves = !matches!(item, Drag::Effect(e) if !matches!(e, Effect::Shine | Effect::Marker) && !e.paces())
+        && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Logo | Element::Title | Element::Text));
     if resp.hovered() && moves {
         let n = (p.duration() * FPS) as usize;
         for k in 0..n {
@@ -503,14 +505,19 @@ fn demo(item: Drag) -> Project {
         _ if photo => Element::Object(2),
         _ => Element::Title,
     };
-    let id = d.insert(el, None, 0.0);
+    let id = match item {
+        Drag::Effect(Effect::Polaroid | Effect::Torn) => d.import(Media::Image(templates::sample()), None, None, 0.0),
+        _ => d.insert(el, None, 0.0),
+    };
     let fixed = matches!(item, Drag::Element(_));
     let l = d.layer_mut().unwrap();
     match &mut l.kind {
         Kind::Text(t) if !fixed => {
             t.text = "Abc".into();
             t.size = 130.0;
-            l.fill = Fill::solid(Color::hex(0xF4F4F6));
+            // Le jaune du surligneur demande un texte sombre.
+            let marked = item == Drag::Effect(Effect::Marker);
+            l.fill = Fill::solid(Color::hex(if marked { 0x17130F } else { 0xF4F4F6 }));
         }
         Kind::Text(t) => t.size *= if t.ticker == 0.0 { 1.7 } else { 2.4 },
         Kind::Image(i) => {
@@ -548,6 +555,9 @@ fn demo(item: Drag) -> Project {
     }
     if let Some(m) = &mut l.repeat {
         m.speed = m.speed.max(0.6);
+    }
+    if let Some(m) = &mut l.marker {
+        (m.delay, m.dur) = (0.1, 0.6);
     }
     if let Some(s) = &mut l.shine {
         (s.delay, s.sweep) = (0.1, 0.8);

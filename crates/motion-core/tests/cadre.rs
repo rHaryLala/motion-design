@@ -147,3 +147,16 @@ fn projects_without_frames_do_not_mention_them() {
     let q = framed(checks(400, 500), Some(Mount::new(MountStyle::Torn)));
     assert!(Project::from_json(&q.to_json().unwrap()).unwrap() == q);
 }
+
+#[test]
+fn a_sheet_can_be_cut_to_show_a_whole_picture() {
+    for (style, name) in MountStyle::ALL {
+        for (w, h) in [(1600.0, 900.0), (1080.0, 1920.0), (500.0, 500.0)] {
+            let m = Mount::new(style);
+            let (sw, sh) = m.around(w, h);
+            let part = m.part(m.window(motion_core::geom::Box2::centered(sw, sh)), w, h);
+            let all = part[0].abs() + part[1].abs() + (part[2] - 1.0).abs() + (part[3] - 1.0).abs();
+            assert!(all < 1e-3, "{name} {w}×{h} : {part:?}");
+        }
+    }
+}

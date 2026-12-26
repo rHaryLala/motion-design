@@ -9,7 +9,7 @@ use motion_core::presets::{LoopPreset, Preset, Unit};
 use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
-    Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, ImageProps, Kind,
+    Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, ImageProps, Kind, MountStyle,
     Layer, PhotoTone, Prop, Ramp, ShapeKind, TextProps, TransitionKind, vec2 as v2,
 };
 use std::ops::RangeInclusive;
@@ -24,6 +24,7 @@ struct At {
 /// Action à lancer une fois le calque relâché.
 enum Act {
     Apply(Drag),
+    Mount(Option<MountStyle>),
     Replace,
     Find,
     FitScene,
@@ -322,6 +323,14 @@ fn layer(app: &mut App, ui: &mut Ui) {
                             s.inner = s.inner.clamp(0.02, 0.995);
                         }
                     }
+                    if s.shape == ShapeKind::Paper {
+                        if num(ui, "Déchirure", &mut s.inner, 2.0..=100.0, 100.0, " %") {
+                            s.inner = s.inner.clamp(0.02, 1.0);
+                        }
+                        if ui.button("Autre déchirure").clicked() {
+                            s.sides = s.sides.wrapping_add(1);
+                        }
+                    }
                     if s.shape == ShapeKind::Ring {
                         anum(ui, "Tracé", &mut s.sweep, at, 0.0..=100.0, 100.0, " %");
                     }
@@ -329,14 +338,18 @@ fn layer(app: &mut App, ui: &mut Ui) {
             }
             Kind::Image(i) => {
                 let video = i.video.is_some();
+                let picture = app.doc.media_of(&before).map(|m| m.size());
                 section(ui, if video { "Image" } else { "Photo" }, |ui| {
                     let b = Button::new("Remplacer la photo…").min_size(vec2(ui.available_width(), 30.0));
                     let tip = "La nouvelle image garde la place et les animations. Une vidéo convient aussi.";
                     if !video && ui.add(b).on_hover_text(tip).clicked() {
                         act = Some(Act::Replace);
                     }
-                    apair(ui, "Taille", &mut i.size, at, ["L  ", "H  "], true);
-                    num(ui, "Coins ronds", &mut i.radius, 0.0..=300.0, 1.0, "");
+                    // Dans un cadre, l'image se recadre au lieu de se déformer.
+                    apair(ui, "Taille", &mut i.size, at, ["L  ", "H  "], i.mount.is_none());
+                    if i.mount.as_ref().is_none_or(|m| m.style == MountStyle::Full) {
+                        num(ui, "Coins ronds", &mut i.radius, 0.0..=300.0, 1.0, "");
+                    }
                     let k = &mut i.look;
                     segmented(
                         ui,
@@ -358,6 +371,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
                         k.dot = k.dot.max(2.0);
                     }
                 });
+                section(ui, "Cadre", |ui| mount(ui, i, picture, at, &sw, &mut act));
                 section(ui, "Fond", |ui| background(app, ui, i, &sw, &mut act));
             }
             Kind::Globe(g) => {
@@ -426,10 +440,42 @@ fn layer(app: &mut App, ui: &mut Ui) {
             let t = app.scene_time();
             app.doc.set_cut(before.id, mode, t);
         }
+        Some(Act::Mount(style)) => app.doc.set_mount(before.id, style),
         Some(Act::Pick) => app.stage.pick = if app.stage.pick.is_some() { None } else { Some(before.id) },
         Some(Act::Brush) => app.open_retouch(before.id),
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
+    }
+}
+
+/// Papier autour d'une photo ou d'une vidéo, et partie montrée.
+fn mount(ui: &mut Ui, i: &mut ImageProps, picture: Option<(f32, f32)>, at: At, sw: &[Color], act: &mut Option<Act>) {
+    let mut style = i.mount.as_ref().map(|m| m.style);
+    let mut list = vec![(None, "Sans cadre")];
+    list.extend(MountStyle::ALL.map(|(s, n)| (Some(s), if s == MountStyle::Full { "Recadrée" } else { n })));
+    if choice(ui, "Style", &mut style, &list) {
+        *act = Some(Act::Mount(style));
+    }
+    let Some(m) = &mut i.mount else { return };
+    if m.style != MountStyle::Full {
+        color_row(ui, "Papier", &mut m.color, sw);
+        if num(ui, "Épaisseur", &mut m.border, 0.0..=20.0, 100.0, " %") {
+            m.border = m.border.clamp(0.0, 0.3);
+        }
+    }
+    switch(ui, "Scotch", &mut m.tape);
+    if num(ui, "Zoom", &mut m.zoom, 100.0..=500.0, 100.0, " %") {
+        m.zoom = m.zoom.clamp(1.0, 20.0);
+    }
+    // Rien à déplacer dans le sens où la photo se voit déjà en entier.
+    let z = i.size.at(at.t);
+    let window = m.window(motion_core::geom::Box2::centered(z.x, z.y));
+    let part = picture.map_or([0.0; 4], |(w, h)| m.part(window, w, h));
+    let hidden = [part[2] - part[0] < 0.995, part[3] - part[1] < 0.995];
+    for ((name, v), some) in [("Cadrage X", &mut m.x), ("Cadrage Y", &mut m.y)].into_iter().zip(hidden) {
+        if some && num(ui, name, v, -100.0..=100.0, 100.0, " %") {
+            *v = v.clamp(-1.0, 1.0);
+        }
     }
 }
 
@@ -556,6 +602,9 @@ fn text(ui: &mut Ui, t: &mut TextProps, focus: &mut bool, name: &mut String) {
     let mut roll = t.ticker != 0.0;
     if switch(ui, "Texte défilant", &mut roll) {
         t.ticker = if roll { 190.0 } else { 0.0 };
+    }
+    if !roll {
+        switch(ui, "Curseur qui clignote", &mut t.caret);
     }
     if roll {
         num(ui, "Vitesse", &mut t.ticker, 20.0..=800.0, 1.0, "");
@@ -747,6 +796,17 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
             l.shine = None;
         }
     }
+    if let Some(m) = &mut l.marker {
+        let off = effect_head(ui, "Surligneur");
+        color_row(ui, "Couleur", &mut m.color, sw);
+        num(ui, "Départ", &mut m.delay, 0.0..=5.0, 1.0, " s");
+        m.delay = m.delay.max(0.0);
+        num(ui, "Durée", &mut m.dur, 0.1..=3.0, 1.0, " s");
+        m.dur = m.dur.max(0.05);
+        if off {
+            l.marker = None;
+        }
+    }
     if let Some(s) = &mut l.stroke {
         let off = effect_head(ui, "Contour");
         color_row(ui, "Couleur", &mut s.color, sw);
@@ -793,6 +853,9 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::MotionBlur => l.motion_blur,
         Effect::Gradient => matches!(l.fill.mode, FillMode::Linear | FillMode::Radial),
         Effect::Print | Effect::Mono => false,
+        Effect::Marker => l.marker.is_some(),
+        // Les autres cadres ont leur place dans la section « Cadre ».
+        Effect::Polaroid | Effect::Torn => matches!(&l.kind, Kind::Image(i) if i.mount.is_some()),
         Effect::Cut => matches!(&l.kind, Kind::Image(i) if !i.cut.is_none()),
         // La vitesse a sa place dans la section « Vidéo ».
         Effect::Slow | Effect::Fast | Effect::Ramp(_) => true,

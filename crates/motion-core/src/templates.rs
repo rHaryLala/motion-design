@@ -266,6 +266,11 @@ fn picture(p: Picture) -> Arc<Asset> {
     CACHE[p as usize].get_or_init(|| Arc::new(Asset::decode(name, file.to_vec()).expect("photo fournie valide"))).clone()
 }
 
+/// Une photo d'exemple, pour montrer un effet.
+pub fn sample() -> Arc<Asset> {
+    picture(Picture::Fields)
+}
+
 /// Traitement « photo imprimée » : deux tons et trame.
 pub fn print_look() -> PhotoLook {
     PhotoLook {
