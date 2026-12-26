@@ -2,9 +2,11 @@
 
 use super::{dropped, hovering};
 use crate::app::{App, Then, file_pos, is_project, is_sound, is_video};
-use crate::doc::{Drag, covers};
+use crate::doc::{Drag, Element, covers};
 use crate::theme::*;
+use crate::tie;
 use eframe::egui::*;
+use motion_core::follow::{self, resolve};
 use motion_core::geom::{Box2, Proj};
 use motion_core::scene::{content_area, layer_proj};
 use motion_core::video::For;
@@ -24,11 +26,13 @@ pub struct State {
     pub pixels: u32,
     /// Calque dont on choisit la couleur de fond en cliquant dessus.
     pub pick: Option<u64>,
+    /// Calque dont on choisit l'objet à suivre en cliquant dessus.
+    pub aim: Option<u64>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540, pick: None }
+        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None }
     }
 }
 
@@ -37,6 +41,14 @@ impl State {
         let c = self.view.as_ref().filter(|c| c.canvas.contains(p))?;
         let (x, y) = c.from_screen(p);
         Some(v2(x, y))
+    }
+
+    /// Calque à cacher : on vise l'objet qu'il recouvrirait.
+    pub fn aside(&self) -> Option<u64> {
+        match self.grab {
+            Some(Grab::Dot { id }) => Some(id),
+            _ => self.aim,
+        }
     }
 }
 
@@ -72,6 +84,12 @@ enum Grab {
     /// Bord tiré d'une forme ou d'une photo.
     Side { pos: motion_core::Vec2, size: motion_core::Vec2, vertical: bool, edge: P, fixed: P },
     Turn { rot: f32, from: f32, center: P },
+    /// Point d'une étiquette, ou objet suivi par un autre calque.
+    Dot { id: u64 },
+    /// Textes d'une étiquette, tenus par leur milieu.
+    Texts { center: P, from: P, area: Box2 },
+    /// Coin des textes d'une étiquette, dont le bout du trait reste en place.
+    Letters { size: f32, corner: P, fixed: P },
     Pan(Vec2),
 }
 
@@ -83,8 +101,10 @@ struct Quad {
 }
 
 fn quad(p: &Project, l: &Layer, t: f64) -> Quad {
+    let l = &*resolve(p, l, t);
     let proj = layer_proj(p, l, t);
-    let area = content_area(l, t);
+    // D'une étiquette, on tient les textes ; son point est à part.
+    let area = if let Kind::Label(k) = &l.kind { k.grips().1 } else { content_area(l, t) };
     let c = [(area.x0, area.y0), (area.x1, area.y0), (area.x1, area.y1), (area.x0, area.y1)];
     Quad { pts: c.map(|(x, y)| proj.map(x, y)), proj, area }
 }
@@ -99,6 +119,41 @@ impl Quad {
 
     fn bounds(&self) -> Box2 {
         self.area.mapped(&self.proj)
+    }
+
+    fn area_center(&self) -> P {
+        let c = self.area.center();
+        self.proj.map(c.0, c.1)
+    }
+}
+
+/// Vrai si ce point du projet touche le calque : pour une étiquette, ses textes, son trait ou son point.
+fn touches(p: &Project, l: &Layer, t: f64, at: P, margin: f32) -> bool {
+    let q = quad(p, l, t);
+    if q.contains(at, margin) {
+        return true;
+    }
+    let r = resolve(p, l, t);
+    let Kind::Label(k) = &r.kind else { return false };
+    let (a, b) = (q.proj.map(0.0, 0.0), q.proj.map(k.arm.x, k.arm.y));
+    let near = |c: P| (at.0 - c.0).hypot(at.1 - c.1);
+    let u = along(sub(at, a), sub(b, a)).clamp(0.0, 1.0);
+    let foot = (a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u);
+    near(a) < k.grips().0 * q.proj.scale_near(0.0, 0.0) + margin || near(foot) < margin + k.size * 0.05
+}
+
+/// Opacité à l'écran : un calque dont l'objet se cache ne se voit pas.
+fn seen(p: &Project, l: &Layer, t: f64) -> bool {
+    resolve(p, l, t).opacity.at(t) >= 0.02
+}
+
+/// Geste qui déplace un calque, commencé en `from`.
+fn hold(p: &Project, l: &Layer, t: f64, from: P, margin: f32) -> Grab {
+    let q = quad(p, l, t);
+    match l.kind {
+        Kind::Label(_) if q.contains(from, margin) => Grab::Texts { center: q.area_center(), from, area: q.bounds() },
+        Kind::Label(_) => Grab::Dot { id: l.id },
+        _ => Grab::Move { pos: l.pos.at(t), from, area: q.bounds() },
     }
 }
 
@@ -117,11 +172,11 @@ pub fn photo_at(app: &App, at: Pos2) -> Option<u64> {
 
 /// Calque qu'accompagnerait un bruitage lâché là, verrouillé ou non. Un décor qui remplit l'image n'arrive pas.
 fn heard(p: &Project, s: &Scene, lt: f64, at: P, margin: f32) -> Option<u64> {
-    let mut all = s.layers.iter().rev().filter(|l| l.active_at(lt) && l.opacity.at(lt - l.start) >= 0.02);
+    let mut all = s.layers.iter().rev().filter(|l| l.active_at(lt) && seen(p, l, lt - l.start));
     let photo = |l: &Layer| matches!(l.kind, Kind::Image(_));
     all.find(|l| {
         let t = lt - l.start;
-        quad(p, l, t).contains(at, margin) && (photo(l) || !covers(p, l, t))
+        touches(p, l, t, at, margin) && (photo(l) || !covers(p, l, t))
     })
     .map(|l| l.id)
 }
@@ -149,11 +204,7 @@ fn aimed(p: &Project, s: &Scene, lt: f64, at: P, margin: f32, item: Drag) -> Opt
 fn hit_among(p: &Project, s: &Scene, lt: f64, at: P, margin: f32, ok: impl Fn(&Layer) -> bool) -> Option<u64> {
     let mut back = None;
     for l in s.layers.iter().rev().filter(|l| l.active_at(lt) && !l.locked && ok(l)) {
-        if l.opacity.at(lt - l.start) < 0.02 {
-            continue;
-        }
-        let q = quad(p, l, lt - l.start);
-        if q.contains(at, margin) {
+        if seen(p, l, lt - l.start) && touches(p, l, lt - l.start, at, margin) {
             if !covers(p, l, lt - l.start) {
                 return Some(l.id);
             }
@@ -225,7 +276,7 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
     app.stage.view = Some(cam);
 
     waiting(app, cam, &p);
-    if picking(app, ui, &resp, cam, &p) {
+    if picking(app, ui, &resp, cam, &p) || aiming(app, ui, &resp, cam, &p) {
         app.stage.grab = None;
         return;
     }
@@ -257,9 +308,75 @@ fn waiting(app: &App, cam: Cam, p: &Painter) {
         if let Some(s) = left {
             let b = quad(d, l, lt - l.start).bounds();
             let at = cam.to_screen(((b.x0 + b.x1) / 2.0, b.y1)) - vec2(0.0, 20.0);
-            tag(p, at.clamp(cam.canvas.min + vec2(70.0, 20.0), cam.canvas.max - vec2(70.0, 20.0)), &s);
+            tag(p, inside(at, cam), &s);
         }
     }
+    // Les objets que des calques sont en train de suivre.
+    for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt)) {
+        let Some(on) = l.follow.as_ref().and_then(|f| follow::carrier(app.doc.scene(), f, lt)) else { continue };
+        let Some(v) = app.doc.video_of(on) else { continue };
+        let Some(at) = tie::dot(d, l, lt - l.start) else { continue };
+        let own = app.doc.sel == Some(l.id) && app.play.is_none() && app.stage.grab.is_none();
+        let s = match v.paths_progress(For::Preview) {
+            Some(f) => format!("Suivi… {:.0} %", f * 100.0),
+            None if own && !seen(d, l, lt - l.start) => "Objet caché ici : glisse le point pour le replacer".into(),
+            None => continue,
+        };
+        tag(p, inside(cam.to_screen(at) + vec2(0.0, 28.0), cam), &s);
+    }
+}
+
+/// Garde une petite étiquette dans l'image.
+fn inside(at: Pos2, cam: Cam) -> Pos2 {
+    let m = vec2(70.0, 20.0).min(cam.canvas.size() / 2.0);
+    at.clamp(cam.canvas.min + m, cam.canvas.max - m)
+}
+
+/// Loupe à côté de la souris : ce qu'il y a sous elle, en plus gros.
+fn loupe(app: &App, p: &Painter, cam: Cam, at: Pos2) {
+    let Some(t) = &app.stage.tex else { return };
+    const SIDE: f32 = 108.0;
+    let half = SIDE / 2.0 / 4.0;
+    let area = p.clip_rect().shrink(6.0);
+    let mut c = at + vec2(84.0, -84.0);
+    if c.x + SIDE / 2.0 > area.right() {
+        c.x = at.x - 84.0;
+    }
+    if c.y - SIDE / 2.0 < area.top() {
+        c.y = at.y + 84.0;
+    }
+    let r = Rect::from_center_size(c, Vec2::splat(SIDE));
+    let uv = |q: Pos2| ((q - cam.canvas.min) / cam.canvas.size()).to_pos2();
+    let part = Rect::from_min_max(uv(at - Vec2::splat(half)), uv(at + Vec2::splat(half)));
+    p.rect_filled(r, 0, Color32::BLACK);
+    p.image(t.id(), r, part, Color32::WHITE);
+    p.rect_stroke(r, 0, Stroke::new(2.0, LIME), StrokeKind::Outside);
+    for d in [vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(0.0, -1.0)] {
+        p.line_segment([c + d * 5.0, c + d * 16.0], Stroke::new(1.5, LIME));
+    }
+}
+
+/// Choix de l'objet à suivre : un clic dessus y pose le point. Vrai tant qu'on choisit.
+fn aiming(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bool {
+    let Some(id) = app.stage.aim else { return false };
+    let lt = app.scene_time();
+    if app.doc.sel != Some(id) || app.play.is_some() || app.doc.layer().is_none_or(|l| !l.active_at(lt)) {
+        app.stage.aim = None;
+        return false;
+    }
+    frame_hint(p, cam.canvas, "Clique sur l'objet à suivre");
+    let Some(m) = ui.ctx().pointer_latest_pos().filter(|m| resp.rect.contains(*m)) else { return true };
+    let at = cam.from_screen(m);
+    if app.doc.ground(id, at, lt).is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        loupe(app, p, cam, m);
+    }
+    if resp.clicked() || resp.drag_started() {
+        app.stage.aim = None;
+        let at = if resp.drag_started() { ui.input(|i| i.pointer.press_origin()).unwrap_or(m) } else { m };
+        app.tie(id, cam.from_screen(at));
+    }
+    true
 }
 
 /// Pipette : la couleur sous la souris devient celle du fond à retirer. Vrai tant qu'on choisit.
@@ -325,11 +442,15 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
     } else {
         p.rect_stroke(cam.canvas, 0, Stroke::new(2.5, LIME), StrokeKind::Outside);
     }
+    if item == Drag::Element(Element::Label) && app.doc.ground(0, at_p, lt).is_some() {
+        loupe(app, p, cam, at);
+        tag(p, inside(at + vec2(0.0, 60.0), cam), "L'étiquette suivra cet objet");
+    }
     if let Some((item, _)) = dropped(ui, area, ok) {
         match item {
             Drag::Element(e) => {
                 let pos = cam.canvas.contains(at).then_some(v2(at_p.0.round(), at_p.1.round()));
-                app.doc.insert(e, pos, 0.0);
+                app.insert(e, pos);
             }
             Drag::Template(_) => app.use_item(item),
             _ => match target {
@@ -429,25 +550,32 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
         let t = lt - l.start;
         let q = quad(&app.doc.project, l, t);
         let c = q.pts.map(|x| cam.to_screen(x));
-        p.add(Shape::closed_line(c.to_vec(), Stroke::new(1.5, LIME)));
+        let shown = seen(&app.doc.project, l, t);
+        let tag = matches!(l.kind, Kind::Label(_));
+        if shown {
+            p.add(Shape::closed_line(c.to_vec(), Stroke::new(1.5, LIME)));
+        }
         if !l.locked {
             let near = |a: Pos2, r: f32| mouse.is_some_and(|m| m.distance(a) < r);
-            let (pos, scale) = (l.pos.at(t), l.scale.at(t));
+            // Un calque accroché compte sa position depuis l'objet : à l'écran, on part de l'endroit où il est.
+            let (pos, scale) = (resolve(&app.doc.project, l, t).pos.at(t), l.scale.at(t));
             let dot = |at: Pos2, hot: bool| {
                 p.circle(at, if hot { 7.0 } else { 5.5 }, Color32::WHITE, Stroke::new(2.0, LIME.lerp_to_gamma(DARK, 0.35)));
             };
             // Poignée de rotation, au-dessus du bord supérieur.
-            let top = c[0] + (c[1] - c[0]) / 2.0;
-            let up = (c[0] - c[3]).normalized();
-            let turn = top + if up.is_finite() { up } else { vec2(0.0, -1.0) } * 26.0;
-            p.line_segment([top, turn], Stroke::new(1.5, LIME));
-            let hot = near(turn, 11.0);
-            dot(turn, hot);
-            let center = q.proj.map(0.0, 0.0);
-            if let Some(m) = mouse.filter(|_| hot) {
-                let v = sub(cam.from_screen(m), center);
-                over = Some(Grab::Turn { rot: l.rot.at(t), from: v.1.atan2(v.0).to_degrees(), center });
-                cursor = CursorIcon::Alias;
+            if !tag {
+                let top = c[0] + (c[1] - c[0]) / 2.0;
+                let up = (c[0] - c[3]).normalized();
+                let turn = top + if up.is_finite() { up } else { vec2(0.0, -1.0) } * 26.0;
+                p.line_segment([top, turn], Stroke::new(1.5, LIME));
+                let hot = near(turn, 11.0);
+                dot(turn, hot);
+                let center = q.proj.map(0.0, 0.0);
+                if let Some(m) = mouse.filter(|_| hot) {
+                    let v = sub(cam.from_screen(m), center);
+                    over = Some(Grab::Turn { rot: l.rot.at(t), from: v.1.atan2(v.0).to_degrees(), center });
+                    cursor = CursorIcon::Alias;
+                }
             }
             // Bords : uniquement là où largeur et hauteur ont un sens.
             let size = match &l.kind {
@@ -472,11 +600,15 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
                     }
                 }
             }
-            for i in 0..4 {
+            for i in (0..4).filter(|_| shown || !tag) {
                 let hot = near(c[i], 11.0);
                 dot(c[i], hot);
                 if hot {
-                    over = Some(Grab::Scale { pos, scale, corner: q.pts[i], fixed: q.pts[(i + 2) % 4] });
+                    let (corner, fixed) = (q.pts[i], q.pts[(i + 2) % 4]);
+                    over = Some(match &l.kind {
+                        Kind::Label(k) => Grab::Letters { size: k.size, corner, fixed },
+                        _ => Grab::Scale { pos, scale, corner, fixed },
+                    });
                     cursor = if i % 2 == 0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw };
                 }
             }
@@ -485,8 +617,26 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
                 && !covers(&app.doc.project, l, t)
                 && q.contains(cam.from_screen(m), 2.0 / cam.k)
             {
-                over = Some(Grab::Move { pos, from: cam.from_screen(m), area: q.bounds() });
+                over = Some(hold(&app.doc.project, l, t, cam.from_screen(m), 0.0));
                 cursor = CursorIcon::Move;
+            }
+            // Le point, sur l'objet : par-dessus tout le reste.
+            if let Some(at) = tie::dot(&app.doc.project, l, t).map(|d| cam.to_screen(d)) {
+                let held = matches!(app.stage.grab, Some(Grab::Dot { .. }));
+                let hot = near(at, 13.0) || held;
+                if !tag && !held {
+                    p.line_segment([at, cam.to_screen(q.area_center())], Stroke::new(1.0, LIME.gamma_multiply(0.6)));
+                }
+                if held {
+                    p.circle_stroke(at, 3.0, Stroke::new(1.5, LIME));
+                } else {
+                    p.circle_stroke(at, 10.0, Stroke::new(if hot { 3.5 } else { 2.5 }, LIME));
+                    p.circle_filled(at, 3.0, LIME);
+                }
+                if hot {
+                    over = Some(Grab::Dot { id: l.id });
+                    cursor = CursorIcon::Grab;
+                }
             }
         }
     }
@@ -518,10 +668,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
             // Un seul geste suffit pour choisir un calque et le déplacer.
             let from = cam.from_screen(m);
             app.doc.sel = hit(&app.doc.project, app.doc.scene(), lt, from, 3.0 / cam.k);
-            app.doc.layer().map(|l| {
-                let area = quad(&app.doc.project, l, lt - l.start).bounds();
-                Grab::Move { pos: l.pos.at(lt - l.start), from, area }
-            })
+            app.doc.layer().map(|l| hold(&app.doc.project, l, lt - l.start, from, 3.0 / cam.k))
         } else {
             None
         };
@@ -537,7 +684,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     if resp.clicked() || resp.secondary_clicked() {
         app.doc.sel = under;
     }
-    if resp.double_clicked() && app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Text(_))) {
+    if resp.double_clicked() && app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Text(_) | Kind::Label(_))) {
         app.focus_text = true;
     }
     if app.doc.sel.is_some() {
@@ -600,6 +747,9 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
         Scale(motion_core::Vec2, motion_core::Vec2),
         Size(motion_core::Vec2, motion_core::Vec2),
         Rot(f32),
+        Dot,
+        Texts(P),
+        Letters(f32),
     }
     let round = |v: f32| (v * 10.0).round() / 10.0;
     let set = match g {
@@ -635,22 +785,55 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
             }
             Set::Rot(round(a))
         }
+        Grab::Dot { .. } => Set::Dot,
+        Grab::Texts { center, from, area } => {
+            let mut d = sub(at, *from);
+            if !free {
+                (d, lines) = snap(app, lt, *area, d, 7.0 / cam.k);
+            }
+            Set::Texts((center.0 + d.0, center.1 + d.1))
+        }
+        Grab::Letters { size, corner, fixed } => {
+            Set::Letters(round(size * along(sub(at, *fixed), sub(*corner, *fixed)).max(0.05)).max(8.0))
+        }
         Grab::Pan(_) => return,
     };
     for (vertical, v) in lines {
         let (a, b) = if vertical { ((v, 0.0), (v, cam.h)) } else { ((0.0, v), (cam.w, v)) };
         p.line_segment([cam.to_screen(a), cam.to_screen(b)], Stroke::new(1.5, PINK));
     }
-    let Some(l) = app.doc.layer_mut().filter(|l| !l.locked) else { return };
+    let Some(id) = app.doc.layer().filter(|l| !l.locked).map(|l| l.id) else { return };
+    match set {
+        Set::Dot => {
+            app.doc.aim(id, at, lt);
+            if let Some(m) = resp.interact_pointer_pos() {
+                loupe(app, p, cam, m);
+            }
+            return;
+        }
+        Set::Texts(c) => return app.doc.slide(id, c, lt),
+        Set::Letters(size) => {
+            // Le bout du trait et les textes grandissent ensemble : le milieu glisse avec eux.
+            if let Some(Kind::Label(k)) = app.doc.layer_mut().map(|l| &mut l.kind) {
+                k.size = size;
+            }
+            return;
+        }
+        _ => {}
+    }
+    // Position comptée depuis l'objet, pour un calque accroché.
+    let base = app.doc.layer().and_then(|l| follow::anchor(&app.doc.project, l, lt - l.start)).map_or(v2(0.0, 0.0), |a| a.at);
+    let own = |p: motion_core::Vec2| v2(p.x - base.x, p.y - base.y);
+    let l = app.doc.layer_mut().unwrap();
     let t = lt - l.start;
     match set {
         Set::Pos(v) => l.pos.set(t, v, rec),
         Set::Scale(pos, s) => {
-            l.pos.set(t, pos, rec);
+            l.pos.set(t, own(pos), rec);
             l.scale.set(t, s, rec);
         }
         Set::Size(pos, z) => {
-            l.pos.set(t, pos, rec);
+            l.pos.set(t, own(pos), rec);
             match &mut l.kind {
                 Kind::Shape(s) => s.size.set(t, z, rec),
                 Kind::Image(i) => i.size.set(t, z, rec),
@@ -662,6 +845,7 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
             let at = resp.hover_pos().unwrap_or(resp.rect.center());
             tag(p, at + vec2(0.0, -26.0), &format!("{a:.0}°"));
         }
+        _ => {}
     }
 }
 
@@ -693,7 +877,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     }
     item("Mettre au premier plan", &mut |a| a.doc.move_layer(id, 0));
     item("Mettre à l'arrière-plan", &mut |a| a.doc.move_layer(id, n));
-    item("Supprimer", &mut |a| a.doc.delete());
+    item("Supprimer", &mut |a| a.doc.delete(t));
 }
 
 fn clock(t: f64) -> String {

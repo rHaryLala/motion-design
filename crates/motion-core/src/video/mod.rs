@@ -383,24 +383,6 @@ impl Video {
         }
     }
 
-    /// Passages du fichier où l'objet se cache, parmi ce qui est déjà trouvé.
-    pub fn hidden(&self, marks: &[Mark], from: f64, to: f64) -> Vec<(f64, f64)> {
-        let (Some(f), Some(p)) = (self.file.as_ref(), self.paths()) else { return Vec::new() };
-        let mut out: Vec<(f64, f64)> = Vec::new();
-        let mut open = false;
-        for n in f.index.at(from)..=f.index.at(to) {
-            let gone = p.at(marks, n).is_some_and(|h| h.sure && h.seen == 0.0);
-            let t = f.index.pts(n);
-            match (gone, open) {
-                (true, false) => out.push((t, t + f.index.usual)),
-                (true, true) => out.last_mut().unwrap().1 = t + f.index.usual,
-                _ => {}
-            }
-            open = gone;
-        }
-        out
-    }
-
     /// Image à retoucher : entière, puis découpée sans les coups de pinceau. Faux si la découpe manque encore.
     /// `side` : plus grand côté utile. `fine` : prise dans l'original plutôt que dans la copie légère.
     pub fn bench(&self, t: f64, side: u32, fine: bool, cut: &Cut) -> Option<(Pixmap, Pixmap, bool)> {

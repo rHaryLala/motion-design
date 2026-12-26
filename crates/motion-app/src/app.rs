@@ -1,6 +1,6 @@
 //! État de l'application et enchaînement des écrans.
 
-use crate::doc::{Doc, Drag, Effect, Media};
+use crate::doc::{Doc, Drag, Effect, Element, Media};
 use crate::engine::{Engine, preview_fps};
 use crate::mine;
 use crate::sound::Player;
@@ -279,19 +279,23 @@ impl App {
         let down = self.ctx.input(|i| i.pointer.any_down());
         // La fenêtre de retouche demande elle-même tout le passage qu'elle montre.
         let free = !down && self.retouch.is_none();
-        if free && (films || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
+        let ties = p.scenes.iter().flat_map(|s| &s.layers).any(|l| l.follow.is_some());
+        if free && (films || ties || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
             let fps = preview_fps(p);
             let times = (0..p.frame_count(fps)).map(|i| i as f64 / fps as f64);
             for (id, ranks) in p.people(times.clone()) {
                 p.videos[&id].find_people(For::Preview, ranks, None, Some(&light_dir()));
             }
-            for (id, spans) in p.brushed(times) {
+            for (id, spans) in p.brushed(times.clone()) {
                 p.videos[&id].find_trail(For::Preview, &spans, None, Some(&light_dir()));
             }
-            self.cut_for = films.then(|| p.clone());
+            for (id, quests) in p.quests(times) {
+                p.videos[&id].find_paths(For::Preview, quests, Some(&light_dir()));
+            }
+            self.cut_for = (films || ties).then(|| p.clone());
         }
         let late = |v: &Arc<Video>| v.people_progress(For::Preview).or(v.trail_progress(For::Preview)).is_some();
-        let busy = films && p.videos.values().any(late);
+        let busy = films && p.videos.values().any(late) || ties && p.videos.values().any(|v| v.paths_progress(For::Preview).is_some());
         if busy && self.play.is_none() && self.retouch.is_none() {
             // Ce qu'on regarde passe en premier.
             for (id, ranks) in p.people(std::iter::once(self.time)) {
@@ -435,7 +439,7 @@ impl App {
     fn add(&mut self, m: Media, on: Option<u64>, at: Option<motion_core::Vec2>) {
         let empty = self.doc.scene().layers.is_empty();
         let length = if let Media::Video(v) = &m { Some(v.duration) } else { None };
-        self.doc.import(m, on, at, 0.0);
+        self.doc.import(m, on, at, if on.is_some() { self.scene_time() } else { 0.0 });
         self.prepare_videos();
         if let Some(d) = length {
             // La scène a pu changer de durée : on reste dedans.
@@ -452,7 +456,7 @@ impl App {
 
     /// Le système n'annonce « coller » que si son presse-papiers est rempli : on y met le nom.
     pub fn copy(&mut self, ctx: &egui::Context) {
-        if let Some(name) = self.doc.copy() {
+        if let Some(name) = self.doc.copy(self.scene_time()) {
             ctx.copy_text(if name.is_empty() { "Motion Design".into() } else { name });
         }
     }
@@ -855,6 +859,43 @@ impl App {
     }
 
     /// Clic dans la bibliothèque : agit sur la sélection, ou ajoute au centre.
+    /// Pose un élément. Une étiquette lâchée sur une vidéo suit aussitôt ce qui est sous elle ;
+    /// posée d'un clic, elle demande quoi suivre.
+    pub fn insert(&mut self, e: Element, at: Option<motion_core::Vec2>) {
+        let id = self.doc.insert(e, at, 0.0);
+        if e == Element::Label {
+            let now = self.scene_time();
+            match at {
+                Some(p) if self.doc.ground(id, (p.x, p.y), now).is_some() => self.tie(id, (p.x, p.y)),
+                Some(_) => {}
+                None => self.ask_object(id),
+            }
+        }
+    }
+
+    /// Demande de cliquer sur l'objet qu'un calque doit suivre.
+    pub fn ask_object(&mut self, id: u64) {
+        if !self.doc.has_ground(id) {
+            return;
+        }
+        if self.play.is_some() {
+            self.seek(self.time);
+        }
+        self.stage.aim = Some(id);
+    }
+
+    /// Accroche un calque à l'objet qui est sous ce point, et commence à le suivre.
+    pub fn tie(&mut self, id: u64, at: (f32, f32)) {
+        let now = self.scene_time();
+        if let Err(why) = self.doc.attach(id, at, now) {
+            return self.fail(why);
+        }
+        // Encore en train de se dessiner, l'étiquette ne se verrait pas : on avance jusqu'à la voir entière.
+        if let Some(rest) = self.doc.scene().layer(id).map(|l| l.rest_time()).filter(|t| *t > now) {
+            self.seek_in_scene(rest);
+        }
+    }
+
     pub fn use_item(&mut self, item: Drag) {
         match item {
             // Un second clic arrête un son long ; un bruitage repart du début.
@@ -863,7 +904,7 @@ impl App {
                 _ => self.sound_item(item, Then::Listen(item)),
             },
             Drag::Element(e) => {
-                self.doc.insert(e, None, 0.0);
+                self.insert(e, None);
             }
             Drag::Template(i) => {
                 let at = self.doc.scene + 1;
@@ -942,7 +983,7 @@ impl App {
             self.copy(ctx);
         }
         if cut {
-            self.doc.delete();
+            self.doc.delete(self.scene_time());
         }
         if paste {
             let t = self.scene_time();
@@ -953,10 +994,10 @@ impl App {
             self.toggle_play();
         }
         if hit(plain, Key::Delete) || hit(plain, Key::Backspace) {
-            self.doc.delete();
+            self.doc.delete(self.scene_time());
         }
         // Un menu ouvert se ferme d'abord.
-        if !Popup::is_any_open(ctx) && hit(plain, Key::Escape) && self.stage.pick.take().is_none() {
+        if !Popup::is_any_open(ctx) && hit(plain, Key::Escape) && self.stage.pick.take().or(self.stage.aim.take()).is_none() {
             self.doc.sel = None;
         }
         if hit(plain, Key::S) {
@@ -1480,6 +1521,8 @@ impl eframe::App for App {
             }
             // Pendant qu'on choisit la couleur d'un fond, il doit être visible.
             let whole = self.stage.pick.map(|id| self.doc.with_background(id));
+            // Pendant qu'on vise un objet, rien ne doit le couvrir.
+            let whole = whole.or(self.stage.aside().map(|id| self.doc.without(id)));
             let shown = whole.as_ref().unwrap_or(&self.doc.project);
             self.engine.update(shown, self.time, playing, calm, self.stage.pixels.max(16), range);
             if playing {

@@ -109,6 +109,43 @@ pub fn anchor(p: &Project, l: &Layer, t: f64) -> Option<Anchor> {
     Some(Anchor { at: vec2(x, y), scale: h.scale, seen })
 }
 
+/// Ce qu'on sait du suivi d'un calque sur toute sa durée, en secondes depuis son début.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Trace {
+    /// Passages où l'objet se cache.
+    pub gaps: Vec<(f64, f64)>,
+    /// Instants où un point a été posé.
+    pub marks: Vec<f64>,
+}
+
+pub fn trace(p: &Project, l: &Layer) -> Trace {
+    let mut out = Trace::default();
+    let Some((f, s)) = l.follow.as_ref().zip(scene_of(p, l.id)) else { return out };
+    // Une image sur soixante par seconde, ou un peu moins sur un très long calque.
+    let n = (l.len() * 60.0).ceil().clamp(1.0, 4000.0) as usize;
+    let step = l.len() / n as f64;
+    let mut near = vec![(f64::MAX, 0.0); f.marks.len()];
+    let mut open = false;
+    for i in 0..n {
+        let t = (i as f64 + 0.5) * step;
+        let gone = anchor(p, l, t).is_some_and(|a| a.seen <= 0.0);
+        match (gone, open) {
+            (true, false) => out.gaps.push((t - step / 2.0, t + step / 2.0)),
+            (true, true) => out.gaps.last_mut().unwrap().1 = t + step / 2.0,
+            _ => {}
+        }
+        open = gone;
+        if let Some(v) = carrier(s, f, l.start + t).filter(|v| v.take().is_some()) {
+            let at = moment(p, v, l.start + t - v.start).t;
+            for (m, best) in f.marks.iter().zip(&mut near) {
+                *best = if (m.at - at).abs() < best.0 { ((m.at - at).abs(), t) } else { *best };
+            }
+        }
+    }
+    out.marks = near.into_iter().filter(|b| b.0 < 0.05).map(|b| b.1).collect();
+    out
+}
+
 /// Le calque tel qu'il se montre `t` secondes après son début, une fois rendu à l'objet qu'il suit.
 pub fn resolve<'a>(p: &Project, l: &'a Layer, t: f64) -> Cow<'a, Layer> {
     let Some(f) = &l.follow else { return Cow::Borrowed(l) };

@@ -116,6 +116,7 @@ pub fn kind_color(k: &Kind) -> Color32 {
         Kind::Image(_) => Color32::from_rgb(0x2D, 0xBC, 0xA6),
         Kind::Globe(_) => Color32::from_rgb(0x4C, 0x92, 0xFF),
         Kind::Decor(_) => Color32::from_rgb(0xE3, 0xB3, 0x35),
+        Kind::Label(_) => Color32::from_rgb(0xF0, 0x5A, 0x5A),
     }
 }
 
@@ -127,6 +128,7 @@ pub fn kind_icon(k: &Kind) -> Icon {
         Kind::Image(_) => Icon::Image,
         Kind::Globe(_) => Icon::Globe,
         Kind::Decor(_) => Icon::Spark,
+        Kind::Label(_) => Icon::Tag,
     }
 }
 
@@ -162,6 +164,8 @@ pub enum Icon {
     Note,
     Speaker,
     SpeakerOff,
+    /// Un titre relié à un point.
+    Tag,
 }
 
 /// Dessine une icône, décrite sur une grille de 24.
@@ -190,6 +194,11 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
         p.add(egui::Shape::line(v, st));
     };
     match i {
+        Icon::Tag => {
+            arc(6.0, 18.0, 2.6, 0.0, 360.0);
+            line(&[(8.0, 16.0), (13.0, 11.0), (21.5, 11.0)]);
+            full(&[(12.5, 3.5), (21.5, 3.5), (21.5, 8.5), (12.5, 8.5)]);
+        }
         Icon::Play => full(&[(7.0, 4.5), (20.0, 12.0), (7.0, 19.5)]),
         Icon::Pause => {
             full(&[(6.5, 5.0), (10.0, 5.0), (10.0, 19.0), (6.5, 19.0)]);

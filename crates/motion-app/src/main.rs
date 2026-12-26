@@ -7,6 +7,7 @@ mod engine;
 mod mine;
 mod sound;
 mod theme;
+mod tie;
 mod ui;
 
 use eframe::egui::ViewportBuilder;

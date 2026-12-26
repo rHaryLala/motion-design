@@ -472,7 +472,7 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
         ui.close();
     }
     if ui.button("Supprimer").clicked() {
-        app.doc.delete();
+        app.doc.delete(0.0);
         ui.close();
     }
 }
@@ -703,7 +703,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             app.doc.project.place_cues();
         }
         if delete {
-            app.doc.delete();
+            app.doc.delete(0.0);
         } else if copy {
             app.doc.duplicate();
         }
@@ -784,7 +784,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         app.sync(id);
     }
     if delete {
-        app.doc.delete();
+        app.doc.delete(0.0);
     } else if copy {
         app.doc.duplicate();
     } else if replace {

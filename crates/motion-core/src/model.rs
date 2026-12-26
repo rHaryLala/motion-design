@@ -851,7 +851,8 @@ impl Layer {
 
     /// Instant de la scène où l'entrée est finie : le calque y est au repos.
     pub fn rest_time(&self) -> f64 {
-        let e = self.enter.as_ref().map_or(0.0, |m| (m.delay + m.dur) as f64);
+        let own = if let Kind::Label(k) = &self.kind { k.draw_in as f64 } else { 0.0 };
+        let e = self.enter.as_ref().map_or(own, |m| (m.delay + m.dur) as f64);
         // Une entrée très longue ne doit pas mener dans la sortie.
         let out = self.len() - self.exit.as_ref().map_or(0.0, |m| m.dur as f64) - 0.05;
         self.start + (e + 0.02).min(out.max(self.len() * 0.6))

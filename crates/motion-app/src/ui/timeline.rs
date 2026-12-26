@@ -2,11 +2,11 @@
 
 use super::{dropped, film, hovering, sounds, stage};
 use crate::app::{App, Then};
-use crate::doc::Drag;
+use crate::doc::{Drag, Element};
 use crate::engine::preview_fps;
 use crate::theme::*;
 use eframe::egui::*;
-use motion_core::{Dir, Hook, Layer, MIN_SCENE, Prop, TransitionKind};
+use motion_core::{Dir, follow, Hook, Layer, MIN_SCENE, Prop, TransitionKind};
 use std::sync::Arc;
 
 pub struct State {
@@ -502,6 +502,9 @@ fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
             let t = if at.x > track.left() { ax.t(at.x) } else { 0.0 };
             let id = app.doc.insert(e, None, (t * 20.0).round() / 20.0);
             app.doc.move_layer(id, slot);
+            if e == Element::Label {
+                app.ask_object(id);
+            }
         }
         Some((d @ Drag::Template(_), _)) => app.use_item(d),
         Some((d, _)) => match under {
@@ -645,6 +648,23 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
             let w = seen.width() * x.clamp(0.0, 1.0);
             p.rect_filled(Rect::from_min_size(seen.left_bottom() - vec2(0.0, 2.5), vec2(w, 2.5)), 1, LIME);
         }
+    }
+
+    // Suivi d'un objet : passages où il se cache, et points posés.
+    let trace = if l.follow.is_some() { follow::trace(&app.doc.project, l) } else { Default::default() };
+    for (a, b) in trace.gaps {
+        let r = Rect::from_x_y_ranges(ax.x(l.start + a)..=ax.x(l.start + b), bar.y_range()).intersect(bar);
+        let q = p.with_clip_rect(r.intersect(p.clip_rect()));
+        q.rect_filled(r, 0, Color32::from_black_alpha(130));
+        let mut x = r.left() - r.height();
+        while x < r.right() {
+            q.line_segment([pos2(x, r.bottom()), pos2(x + r.height(), r.top())], Stroke::new(1.5, Color32::from_black_alpha(140)));
+            x += 7.0;
+        }
+    }
+    for t in trace.marks {
+        let c = Rect::from_center_size(pos2(ax.x(l.start + t), bar.bottom() - 5.0), Vec2::splat(11.0));
+        icon(&p, c, Icon::DiamondFull, LIME);
     }
 
     // Entrée et sortie : zones plus sombres, dont le bord se tire.

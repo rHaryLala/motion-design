@@ -2,14 +2,16 @@
 
 use super::{film, sounds, timeline};
 use crate::app::{App, Pick};
-use crate::doc::{Drag, Effect};
+use crate::doc::{Drag, Effect, Element};
 use crate::theme::*;
+use crate::tie;
 use eframe::egui::{self, *};
 use motion_core::presets::{LoopPreset, Preset, Unit};
+use motion_core::follow;
 use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
-    Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, ImageProps, Kind, MountStyle,
+    Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Fill, FillMode, GlobeStyle, ImageProps, Kind, LabelProps, MountStyle,
     Layer, PhotoTone, Prop, Ramp, ShapeKind, TextProps, TransitionKind, vec2 as v2,
 };
 use std::ops::RangeInclusive;
@@ -36,6 +38,7 @@ enum Act {
     Delete,
     Duplicate,
     See(f64, f64),
+    Chase(Chase),
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -296,6 +299,13 @@ fn layer(app: &mut App, ui: &mut Ui) {
             Kind::Text(t) => {
                 section(ui, "Texte", |ui| text(ui, t, &mut app.focus_text, &mut l.name));
             }
+            Kind::Label(k) => {
+                let own = before.enter.is_none() || before.exit.is_none();
+                let turn = section(ui, "Étiquette", |ui| tag(ui, k, &mut l.name, &mut app.focus_text, own, &sw));
+                if turn == Some(true) {
+                    act = Some(Act::Chase(Chase::Pin(k.pin.is_none())));
+                }
+            }
             Kind::Shape(s) => {
                 section(ui, "Forme", |ui| {
                     choice(ui, "Type", &mut s.shape, &ShapeKind::ALL);
@@ -405,9 +415,14 @@ fn layer(app: &mut App, ui: &mut Ui) {
                 });
             }
         }
-        if !matches!(l.kind, Kind::Image(_)) {
-            section(ui, "Couleur", |ui| fill(ui, &mut l.fill, at, &sw, "Vide"));
+        if l.follow.is_some() || app.doc.has_ground(l.id) {
+            section(ui, "Suivre un objet", |ui| chase(app, ui, &mut l, at, &mut act));
         }
+        if !matches!(l.kind, Kind::Image(_)) {
+            let name = if matches!(l.kind, Kind::Label(_)) { "Bandeau" } else { "Couleur" };
+            section(ui, name, |ui| fill(ui, &mut l.fill, at, &sw, "Vide"));
+        }
+
         section(ui, "Animations", |ui| {
             motions(ui, &mut l, &mut act);
         });
@@ -420,7 +435,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
     }
     match act {
         None => {}
-        Some(Act::Delete) => app.doc.delete(),
+        Some(Act::Delete) => app.doc.delete(app.scene_time()),
         Some(Act::Duplicate) => app.doc.duplicate(),
         Some(Act::Replace) => app.ask_media(app.doc.sel, Pick::Both),
         Some(Act::Find) => {
@@ -445,6 +460,21 @@ fn layer(app: &mut App, ui: &mut Ui) {
         Some(Act::Brush) => app.open_retouch(before.id),
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
+        Some(Act::Chase(c)) => {
+            let (id, now) = (before.id, app.scene_time());
+            match c {
+                Chase::Choose => app.ask_object(id),
+                Chase::Here => {
+                    if let Some(at) = tie::dot(&app.doc.project, &before, at.t) {
+                        app.tie(id, at);
+                    }
+                }
+                Chase::Release => app.doc.release(id, now),
+                Chase::Forget => app.doc.forget_fixes(id),
+                Chase::See(t) => app.seek_in_scene(t),
+                Chase::Pin(on) => app.doc.pin(id, on, now),
+            }
+        }
     }
 }
 
@@ -565,26 +595,9 @@ fn text(ui: &mut Ui, t: &mut TextProps, focus: &mut bool, name: &mut String) {
         *name = t.text.replace('\n', " ");
     }
     if std::mem::take(focus) {
-        out.response.request_focus();
-        let mut st = out.state;
-        let all = text::CCursorRange::two(text::CCursor::new(0), text::CCursor::new(t.text.chars().count()));
-        st.cursor.set_char_range(Some(all));
-        st.store(ui.ctx(), out.response.id);
+        select_all(ui, out, &t.text);
     }
-    ui.horizontal(|ui| {
-        label(ui, "Police", LABEL);
-        font_picker(ui, t);
-    });
-    if let Some(f) = fonts().families.iter().find(|f| f.name == t.font) {
-        let near = |w: u16| f.weights.iter().copied().min_by_key(|x| x.abs_diff(w)).unwrap_or(w);
-        let mut w = near(t.weight);
-        if f.weights.len() > 1 {
-            let list: Vec<(u16, &str)> = f.weights.iter().map(|w| (*w, weight(*w))).collect();
-            if choice(ui, "Graisse", &mut w, &list) {
-                t.weight = w;
-            }
-        }
-    }
+    face(ui, &mut t.font, &mut t.weight);
     if num(ui, "Taille", &mut t.size, 10.0..=700.0, 1.0, "") {
         t.size = t.size.max(4.0);
         // Un réglage voulu l'emporte sur la réduction automatique.
@@ -613,6 +626,149 @@ fn text(ui: &mut Ui, t: &mut TextProps, focus: &mut bool, name: &mut String) {
     }
 }
 
+/// Police et graisse.
+fn face(ui: &mut Ui, font: &mut String, heavy: &mut u16) {
+    ui.horizontal(|ui| {
+        label(ui, "Police", LABEL);
+        font_picker(ui, font);
+    });
+    if let Some(f) = fonts().families.iter().find(|f| f.name == *font) {
+        let near = |w: u16| f.weights.iter().copied().min_by_key(|x| x.abs_diff(w)).unwrap_or(w);
+        let mut w = near(*heavy);
+        if f.weights.len() > 1 {
+            let list: Vec<(u16, &str)> = f.weights.iter().map(|w| (*w, weight(*w))).collect();
+            if choice(ui, "Graisse", &mut w, &list) {
+                *heavy = w;
+            }
+        }
+    }
+}
+
+/// Textes et allure d'une étiquette. Renvoie vrai quand son titre doit devenir immobile, ou cesser de l'être.
+fn tag(ui: &mut Ui, k: &mut LabelProps, name: &mut String, focus: &mut bool, own: bool, sw: &[Color]) -> bool {
+    let old = k.title.replace('\n', " ");
+    let first = Element::Label.label();
+    let e = TextEdit::multiline(&mut k.title).desired_rows(1).desired_width(f32::INFINITY).font(FontId::proportional(15.0));
+    let out = e.hint_text("Titre").show(ui);
+    if out.response.changed() && (*name == old || name == first) {
+        *name = k.title.replace('\n', " ");
+    }
+    if std::mem::take(focus) {
+        select_all(ui, out, &k.title);
+    }
+    let e = TextEdit::singleline(&mut k.note).desired_width(f32::INFINITY).font(FontId::proportional(13.5));
+    ui.add(e.hint_text("Seconde ligne"));
+    face(ui, &mut k.font, &mut k.weight);
+    if num(ui, "Taille", &mut k.size, 10.0..=300.0, 1.0, "") {
+        k.size = k.size.max(4.0);
+    }
+    switch(ui, "Majuscules", &mut k.caps);
+    color_row(ui, "Titre", &mut k.ink, sw);
+    color_row(ui, "Trait", &mut k.line, sw);
+    if own {
+        for (name, v) in [("Se dessine en", &mut k.draw_in), ("Se retire en", &mut k.draw_out)] {
+            if num(ui, name, v, 0.0..=3.0, 1.0, " s") {
+                *v = v.max(0.0);
+            }
+        }
+    }
+    let mut still = k.pin.is_some();
+    switch(ui, "Titre immobile", &mut still)
+}
+
+/// Donne le clavier à un champ et choisit tout son texte.
+fn select_all(ui: &Ui, out: text_edit::TextEditOutput, s: &str) {
+    out.response.request_focus();
+    let mut st = out.state;
+    let all = text::CCursorRange::two(text::CCursor::new(0), text::CCursor::new(s.chars().count()));
+    st.cursor.set_char_range(Some(all));
+    st.store(ui.ctx(), out.response.id);
+}
+
+/// Ce qu'on peut demander au suivi d'un objet.
+enum Chase {
+    /// Choisir l'objet d'un clic dans l'image.
+    Choose,
+    /// Suivre ce qui est sous le point de l'étiquette.
+    Here,
+    Release,
+    Forget,
+    See(f64),
+    Pin(bool),
+}
+
+/// Accrocher le calque à un objet d'une vidéo ou d'une photo.
+fn chase(app: &App, ui: &mut Ui, l: &mut Layer, at: At, act: &mut Option<Act>) {
+    let wide = |ui: &Ui, s: &str| Button::new(s.to_string()).min_size(vec2(ui.available_width(), 30.0));
+    let note = |ui: &mut Ui, s: &str| ui.add(Label::new(weak(s).size(12.0)).wrap());
+    let choosing = app.stage.aim == Some(l.id);
+    let p = &app.doc.project;
+    let Some(f) = l.follow.clone() else {
+        let tag = matches!(l.kind, Kind::Label(_));
+        if choosing {
+            note(ui, "Clique sur l'objet, dans l'image. Échap pour annuler.");
+        } else if tag {
+            note(ui, "Pose le point sur l'objet, puis :");
+        } else {
+            note(ui, "Ce calque restera collé à l'objet que tu choisis dans une vidéo ou une photo.");
+        }
+        let (name, what) = if tag { ("Suivre", Chase::Here) } else { ("Choisir l'objet…", Chase::Choose) };
+        if !choosing && ui.add(wide(ui, name)).clicked() {
+            *act = Some(Act::Chase(what));
+        }
+        return;
+    };
+    let on = app.doc.scene().layer(f.on);
+    let film = on.and_then(|o| app.doc.video_of(o));
+    ui.horizontal(|ui| {
+        label(ui, "Suit", LABEL);
+        ui.add(Label::new(strong(on.map_or("", |o| o.name.as_str()), 12.5)).truncate());
+    });
+    if let Some(e) = film.and_then(|v| v.paths_error()) {
+        ui.add(Label::new(RichText::new(e).color(REC)).wrap());
+    }
+    match film.and_then(|v| v.paths_progress(For::Preview)) {
+        Some(part) => progress(ui, "Suivi de l'objet", part),
+        None if film.is_some() => {
+            let t = follow::trace(p, l);
+            let step = app.frame_len();
+            // Le prochain passage perdu, ou le premier. On va juste au bord, là où l'objet se voit encore.
+            let next = t.gaps.iter().find(|g| g.0 > at.t + step).or(t.gaps.first());
+            if let Some(g) = next {
+                let n = t.gaps.len();
+                let s = if n > 1 { format!("L'objet ne se voit plus à {n} moments : ce calque s'efface.") } else { "L'objet ne se voit plus à un moment : ce calque s'efface.".into() };
+                note(ui, &s);
+                let to = if g.0 > step { g.0 } else { (g.1 - step).max(0.0) };
+                if ui.add(wide(ui, "Aller à l'endroit perdu")).clicked() {
+                    *act = Some(Act::Chase(Chase::See(l.start + to + step * 0.5)));
+                }
+            }
+            note(ui, "S'il glisse, remets le point sur l'objet, à n'importe quelle image.");
+            if f.marks.len() > 1 && ui.add(wide(ui, &format!("Effacer mes corrections ({})", f.marks.len() - 1))).clicked() {
+                *act = Some(Act::Chase(Chase::Forget));
+            }
+            let mut grow = f.grow;
+            if switch(ui, "Grandit avec l'objet", &mut grow) {
+                l.follow.as_mut().unwrap().grow = grow;
+            }
+        }
+        None => {}
+    }
+    if choosing {
+        note(ui, "Clique sur l'objet, dans l'image. Échap pour annuler.");
+    } else {
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 6.0) / 2.0;
+            if ui.add_sized([w, 28.0], Button::new("Autre objet…")).clicked() {
+                *act = Some(Act::Chase(Chase::Choose));
+            }
+            if ui.add_sized([w, 28.0], Button::new("Ne plus suivre")).clicked() {
+                *act = Some(Act::Chase(Chase::Release));
+            }
+        });
+    }
+}
+
 fn weight(w: u16) -> &'static str {
     match w {
         0..=250 => "Très fin",
@@ -626,9 +782,9 @@ fn weight(w: u16) -> &'static str {
     }
 }
 
-fn font_picker(ui: &mut Ui, t: &mut TextProps) {
-    let known = fonts().has(&t.font);
-    let shown = if known { t.font.clone() } else { format!("{} (absente)", t.font) };
+fn font_picker(ui: &mut Ui, font: &mut String) {
+    let known = fonts().has(font);
+    let shown = if known { font.clone() } else { format!("{} (absente)", *font) };
     let w = ui.available_width();
     ComboBox::from_id_salt("police")
         .width(w)
@@ -647,8 +803,8 @@ fn font_picker(ui: &mut Ui, t: &mut TextProps) {
                     ui.label(weak("Polices de ton ordinateur").small());
                     own = false;
                 }
-                if ui.selectable_label(f.name == t.font, &f.name).clicked() {
-                    t.font = f.name.clone();
+                if ui.selectable_label(f.name == *font, &f.name).clicked() {
+                    *font = f.name.clone();
                     ui.close();
                 }
             }
@@ -656,7 +812,13 @@ fn font_picker(ui: &mut Ui, t: &mut TextProps) {
 }
 
 fn place(ui: &mut Ui, l: &mut Layer, at: At) {
-    apair(ui, "Position", &mut l.pos, at, ["X  ", "Y  "], false);
+    let tag = matches!(l.kind, Kind::Label(_));
+    match l.follow.is_some() {
+        // Son point est sur l'objet.
+        true if tag => {}
+        true => apair(ui, "Écart", &mut l.pos, at, ["X  ", "Y  "], false),
+        false => apair(ui, "Position", &mut l.pos, at, ["X  ", "Y  "], false),
+    }
     // Une seule valeur suffit presque toujours : la largeur mène, la hauteur suit.
     ui.horizontal(|ui| {
         key_of(ui, &mut l.scale, at);

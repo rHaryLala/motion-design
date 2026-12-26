@@ -73,6 +73,7 @@ impl Effect {
     pub fn suits(self, k: &Kind) -> bool {
         let photo = matches!(k, Kind::Image(_));
         match self {
+            Effect::Outline if matches!(k, Kind::Label(_)) => false,
             Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn => photo,
             Effect::Marker => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline => !photo,
@@ -89,6 +90,8 @@ pub enum Element {
     Title,
     Text,
     Ticker,
+    /// Un titre relié par un trait à un point posé sur un objet.
+    Label,
     Shape(ShapeKind),
     Decor(DecorStyle),
     Globe,
@@ -103,6 +106,7 @@ impl Element {
             Element::Title => "Titre",
             Element::Text => "Texte",
             Element::Ticker => "Bandeau défilant",
+            Element::Label => "Étiquette",
             Element::Shape(s) => s.label(),
             Element::Decor(d) => d.label(),
             Element::Globe => "Globe",
@@ -186,6 +190,14 @@ impl Media {
         }
     }
 
+    fn same(&self, o: &Media) -> bool {
+        match (self, o) {
+            (Media::Image(a), Media::Image(b)) => Arc::ptr_eq(a, b),
+            (Media::Video(a), Media::Video(b)) => a == b,
+            _ => false,
+        }
+    }
+
     pub fn size(&self) -> (f32, f32) {
         match self {
             Media::Image(a) => (a.image.width() as f32, a.image.height() as f32),
@@ -201,10 +213,17 @@ pub fn covers(p: &Project, l: &Layer, t: f64) -> bool {
     b.x0 <= w * 0.03 && b.y0 <= h * 0.03 && b.x1 >= w * 0.97 && b.y1 >= h * 0.97
 }
 
+/// Ce que suivait un calque copié, et où était l'objet.
+#[derive(Clone)]
+struct Tie {
+    media: Media,
+    at: follow::Anchor,
+}
+
 /// Ce qui a été copié, avec les fichiers dont il a besoin.
 #[derive(Clone)]
 enum Clip {
-    Layer(Layer, Option<Media>, Vec<(Sound, Arc<Audio>)>),
+    Layer(Layer, Option<Media>, Vec<(Sound, Arc<Audio>)>, Option<Tie>),
     Sound(Sound, Arc<Audio>),
 }
 
@@ -434,6 +453,15 @@ impl Doc {
         p
     }
 
+    /// Le même projet, où ce calque est caché.
+    pub fn without(&self, id: u64) -> Project {
+        let mut p = self.project.clone();
+        if let Some(l) = p.scenes[self.scene].layer_mut(id) {
+            l.visible = false;
+        }
+        p
+    }
+
     /// Ce que montre un calque à cet instant de la scène, avant toute découpe.
     fn source(&self, l: &Layer, now: f64) -> Option<Arc<Asset>> {
         let Kind::Image(i) = &l.kind else { return None };
@@ -515,6 +543,10 @@ impl Doc {
                 (p.ticker, p.ticker_width) = (u * 0.18, w);
                 (Kind::Text(p), Fill::solid(ink))
             }
+            Element::Label => {
+                let at = at.unwrap_or(vec2(w / 2.0, h / 2.0));
+                (Kind::Label(LabelProps::fresh(at, (w, h))), Fill::solid(Color::hex(0xF6C52A)))
+            }
             Element::Shape(k) => {
                 let (sw, sh) = match k {
                     ShapeKind::Line => (u * 0.5, u * 0.008),
@@ -588,6 +620,10 @@ impl Doc {
         {
             p.fit = w * 0.92;
         }
+        if e == Element::Label {
+            // Sur une vidéo claire, un trait blanc a besoin d'une ombre.
+            l.shadow = Some(Shadow { color: Color::BLACK.alpha(110), offset: vec2(0.0, u * 0.003), blur: u * 0.013 });
+        }
         if e == Element::Shape(ShapeKind::Cross) {
             l.stroke = Some(Stroke { color: Color::hex(0xFF3A0A), width: u * 0.004 });
             l.fill = Fill::none();
@@ -624,12 +660,18 @@ impl Doc {
     }
 
     /// Ajoute une image ou une vidéo, ou la met à la place de celle du calque `on`.
+    /// `t` : départ du nouveau calque, ou instant affiché quand on en remplace un.
     pub fn import(&mut self, m: Media, on: Option<u64>, at: Option<Vec2>, t: f64) -> u64 {
         let (iw, ih) = m.size();
         if let Some(id) = on
             && let Some(Kind::Image(_)) = self.scene().layer(id).map(|l| &l.kind)
         {
-            let (new, old) = (m.name(), self.media_of(self.scene().layer(id).unwrap()).map(|m| m.name()));
+            let was = self.media_of(self.scene().layer(id).unwrap());
+            // Ce qui suivait un objet de l'ancienne image reste où il est.
+            if !was.as_ref().is_some_and(|w| w.same(&m)) {
+                self.project.unhook_from(self.scene, &[id], t);
+            }
+            let (new, old) = (m.name(), was.map(|m| m.name()));
             let total = if let Media::Video(v) = &m { v.duration } else { 0.0 };
             let (asset, video) = match m {
                 Media::Image(a) => {
@@ -795,8 +837,10 @@ impl Doc {
         ls.insert(if slot > i { slot - 1 } else { slot }, l);
     }
 
-    pub fn delete(&mut self) {
+    /// `now` : instant affiché, dans la scène. Ce qui suivait un calque supprimé reste où il est à cet instant.
+    pub fn delete(&mut self, now: f64) {
         if let Some(id) = self.sel.take() {
+            self.project.unhook_from(self.scene, &[id], now);
             self.scene_mut().layers.retain(|l| l.id != id);
             self.project.sounds.retain(|s| s.id != id);
         }
@@ -821,7 +865,14 @@ impl Doc {
         l.id = self.project.new_id();
         self.project.copy_cues(&[(old, l.id)]);
         l.locked = false;
-        l.pos.map(|p| *p = vec2(p.x + 40.0, p.y + 40.0));
+        match &mut l.kind {
+            // Le point reste sur l'objet : c'est le titre qui s'écarte.
+            Kind::Label(k) if l.follow.is_some() => {
+                k.arm.y += 60.0;
+                k.pin = k.pin.map(|q| vec2(q.x, q.y + 60.0));
+            }
+            _ => l.pos.map(|p| *p = vec2(p.x + 40.0, p.y + 40.0)),
+        }
         self.sel = Some(l.id);
         self.scene_mut().layers.insert(i + 1, l);
     }
@@ -852,8 +903,8 @@ impl Doc {
         }
     }
 
-    /// Renvoie le nom de ce qui a été copié.
-    pub fn copy(&mut self) -> Option<String> {
+    /// Renvoie le nom de ce qui a été copié. `now` : instant affiché, dans la scène.
+    pub fn copy(&mut self, now: f64) -> Option<String> {
         if let Some(s) = self.sound()
             && let Some(a) = self.project.audios.get(&s.audio)
         {
@@ -867,13 +918,16 @@ impl Doc {
         let on = [Some(Hook::Enter(l.id)), Some(Hook::Exit(l.id))];
         let with = self.project.sounds.iter().filter(|s| s.cue.is_some_and(|c| on.contains(&c.on)));
         let sounds = with.filter_map(|s| Some((s.clone(), self.project.audios.get(&s.audio)?.clone()))).collect();
-        self.clipboard = Some(Clip::Layer(l, media, sounds));
+        let on = l.follow.as_ref().and_then(|f| self.media_of(self.scene().layer(f.on)?));
+        let place = follow::anchor(&self.project, &l, (now - l.start).clamp(0.0, l.len()));
+        let tie = on.zip(place).map(|(media, at)| Tie { media, at });
+        self.clipboard = Some(Clip::Layer(l, media, sounds, tie));
         Some(name)
     }
 
     pub fn paste(&mut self, t: f64) {
-        let (mut l, media, sounds) = match self.clipboard.clone() {
-            Some(Clip::Layer(l, media, sounds)) => (l, media, sounds),
+        let (mut l, media, sounds, tie) = match self.clipboard.clone() {
+            Some(Clip::Layer(l, media, sounds, tie)) => (l, media, sounds, tie),
             Some(Clip::Sound(mut s, a)) => {
                 s.id = self.project.new_id();
                 s.audio = self.keep_audio(a);
@@ -904,6 +958,13 @@ impl Doc {
         };
         if let (Kind::Image(i), Some(new)) = (&mut l.kind, new) {
             i.asset = new;
+        }
+        // Ailleurs que dans sa scène, un calque accroché n'a plus rien à suivre : il reste où il était.
+        if let (Some(f), Some(t)) = (&l.follow, tie) {
+            let here = self.scene().layer(f.on).and_then(|on| self.media_of(on));
+            if !here.is_some_and(|m| m.same(&t.media)) {
+                l.unhook(t.at);
+            }
         }
         l.id = self.project.new_id();
         let end = self.scene().duration;
@@ -1678,7 +1739,7 @@ mod tests {
     fn a_video_can_be_pasted_into_another_project() {
         let mut d = doc();
         d.import(Media::Video(video("images-b.mp4")), None, None, 0.0);
-        d.copy();
+        d.copy(0.0);
         let mut e = Doc::new(reel(), None);
         e.clipboard = d.clipboard.clone();
         e.paste(0.0);
@@ -1710,7 +1771,7 @@ mod tests {
     fn copy_paste_works_across_scenes() {
         let mut d = Doc::new(reel(), None);
         d.sel = d.scene().layers.iter().find(|l| matches!(l.kind, Kind::Image(_))).map(|l| l.id);
-        d.copy();
+        d.copy(0.0);
         d.scene = 1;
         let n = d.scene().layers.len();
         d.paste(0.0);
@@ -1755,7 +1816,7 @@ mod tests {
         assert_eq!(d.sel, Some(id));
         assert!(d.layer().is_none() && d.sound().unwrap().start == 2.0);
         d.commit();
-        d.delete();
+        d.delete(0.0);
         assert!(d.project.sounds.is_empty() && d.scene().layer(layer).is_some());
         d.undo();
         assert_eq!(d.project.sounds.len(), 1);
@@ -1772,7 +1833,7 @@ mod tests {
         let ends: Vec<_> = d.project.sounds.iter().map(|s| (s.start, s.end())).collect();
         assert_eq!(ends, [(0.0, 6.0), (6.0, 12.0)]);
         assert_eq!(d.sound_end(&d.project.sounds[1]), 8.0);
-        d.copy();
+        d.copy(0.0);
         d.paste(0.5);
         assert_eq!(d.sound().unwrap().start, 5.5);
         // Le fichier n'est rangé qu'une fois dans le projet.
@@ -1839,7 +1900,7 @@ mod tests {
         assert!((d.project.sounds[0].struck().unwrap() - first - 1.0).abs() < 1e-9);
         d.commit();
         d.sel = Some(l);
-        d.delete();
+        d.delete(0.0);
         d.tidy();
         d.commit();
         assert!(d.project.sounds.is_empty());
@@ -1862,7 +1923,7 @@ mod tests {
         d.duplicate();
         assert_eq!(d.project.sounds.len(), 4);
         d.sel = Some(l);
-        d.copy();
+        d.copy(0.0);
         d.duplicate_scene(0);
         assert_eq!(d.project.sounds.len(), 8);
         d.paste(0.0);
@@ -1912,7 +1973,7 @@ mod tests {
         d.scene_mut().layer_mut(l).unwrap().start = 0.0;
         d.tidy();
         assert!((d.sound().unwrap().struck().unwrap() - at - 0.3).abs() < 1e-9);
-        d.copy();
+        d.copy(0.0);
         d.paste(4.0);
         assert!((d.sound().unwrap().struck().unwrap() - 4.0).abs() < 1e-9);
         d.sel = Some(id);

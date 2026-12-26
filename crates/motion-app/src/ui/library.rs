@@ -117,7 +117,7 @@ fn elements(app: &mut App, ui: &mut Ui) {
     ui.add_space(2.0);
     imports(app, ui);
     group(app, ui, templates::GROUPS[0], &[Drag::Element(Element::Logo)]);
-    group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Ticker].map(Drag::Element));
+    group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Label, Element::Ticker].map(Drag::Element));
     let shapes: Vec<Drag> = ShapeKind::ALL.iter().map(|s| Drag::Element(Element::Shape(s.0))).collect();
     group(app, ui, "Formes", &shapes);
     let mut decors: Vec<Drag> = DecorStyle::ALL.iter().map(|d| Drag::Element(Element::Decor(d.0))).collect();
@@ -538,6 +538,11 @@ fn demo(item: Drag) -> Project {
             }
         }
         Kind::Globe(g) => g.radius *= 1.35,
+        Kind::Label(k) => {
+            l.pos.v = motion_core::vec2(w as f32 * 0.2, h as f32 * 0.76);
+            (k.title, k.note) = ("Un titre".into(), "relié à un objet".into());
+            (k.size, k.arm, k.left) = (h as f32 * 0.24, motion_core::vec2(w as f32 * 0.15, h as f32 * -0.29), false);
+        }
         Kind::Decor(c) => {
             (c.count, c.scale) = (c.count / 2 + 2, 2.2);
             l.fill = Fill::linear(Color::hex(0xFF5A2A), Color::hex(0xD8F20A), 0.0);

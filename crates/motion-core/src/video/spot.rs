@@ -8,6 +8,8 @@ const LEAST: f32 = 12.0;
 const WIDER: [f32; 4] = [1.0, 1.5, 2.25, 3.4];
 /// Pente moyenne, dans la direction la moins marquée, qui suffit à se repérer.
 const GRIP: f32 = 14.0;
+/// Sous un ciel gris ou dans l'ombre, tout est pâle : cela suffit encore, bien au-dessus du grain de l'image.
+const PALE: f32 = 1.0;
 /// Points comparés sur un côté : pour chercher, pour s'approcher, pour finir.
 const FAR: usize = 13;
 const NEAR: usize = 21;
@@ -206,23 +208,32 @@ impl Look {
     }
 
     /// Pente moyenne dans la direction la moins marquée : une surface unie, ou un simple bord, n'en a pas.
-    fn grip(&self, reach: f32) -> f32 {
+    /// D'abord brute, puis sans la part du grain : entre deux points, un vrai dégradé double quand l'écart double,
+    /// pas le grain.
+    fn grip(&self, reach: f32) -> (f32, f32) {
         let (t, n) = (&self.near, NEAR);
-        let step = 2.0 * (2.0 * reach / (n - 1) as f32);
-        let (mut xx, mut yy, mut xy, mut all) = (0.0, 0.0, 0.0, 0.0);
+        let step = 2.0 * reach / (n - 1) as f32;
+        let (mut raw, mut clean, mut all) = ([0.0f32; 3], [0.0f32; 3], 0.0);
         for (i, (_, _, w)) in grid(n).enumerate() {
             let (x, y) = (i % n, i / n);
             if x == 0 || y == 0 || x == n - 1 || y == n - 1 {
                 continue;
             }
-            let (gx, gy) = ((t[i + 1] - t[i - 1]) / step, (t[i + n] - t[i - n]) / step);
-            if (gx + gy).is_nan() {
+            let side = |d: usize| (t[i] - t[i - d], t[i + d] - t[i]);
+            let ((a, b), (c, d)) = (side(1), side(n));
+            if (a + b + c + d).is_nan() {
                 continue;
             }
-            (xx, yy, xy, all) = (xx + w * gx * gx, yy + w * gy * gy, xy + w * gx * gy, all + w);
+            let (xx, yy, xy) = ((a + b).powi(2), (c + d).powi(2), (a + b) * (c + d));
+            let add = [xx, yy, xy].map(|v| v / 4.0);
+            let less = [xx - (a * a + b * b) / 2.0, yy - (c * c + d * d) / 2.0, xy].map(|v| v / 3.0);
+            raw.iter_mut().zip(add).for_each(|(m, v)| *m += w * v);
+            clean.iter_mut().zip(less).for_each(|(m, v)| *m += w * v);
+            all += w;
         }
-        let (m, d) = ((xx + yy) / 2.0, ((xx - yy) / 2.0).hypot(xy));
-        (m - d) / f32::max(all, 1e-3)
+        let least = |[xx, yy, xy]: [f32; 3]| (xx + yy) / 2.0 - ((xx - yy) / 2.0).hypot(xy);
+        let k = f32::max(all, 1e-3) * step * step;
+        (least(raw) / k, least(clean) / k)
     }
 }
 
@@ -257,7 +268,7 @@ impl Spot {
             (look.grip(reach), reach, look)
         });
         // Le plus serré qui se reconnaît ; à défaut, le plus large.
-        let i = all.iter().position(|a| a.0 >= GRIP);
+        let i = all.iter().position(|a| a.0.0 >= GRIP).or_else(|| all.iter().position(|a| a.0.1 >= PALE));
         let (_, reach, look) = all.into_iter().nth(i.unwrap_or(WIDER.len() - 1)).unwrap();
         Spot { reach, grip: i.is_some(), now, speed: (0.0, 0.0), last: look.clone(), look, usual: 1.0, clear: (now, (0.0, 0.0), 0), lost: 0 }
     }
@@ -612,6 +623,27 @@ mod tests {
     fn a_plain_wall_does_not_move() {
         let r = follow(40, |_| Pose::default(), |_, _, _| Some(200.0));
         assert!(worst(&r) < 0.5, "{}", worst(&r));
+    }
+
+    #[test]
+    fn a_grainy_wall_does_not_move_either() {
+        let grain = |k: usize, x: f32, y: f32| {
+            let n = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263) ^ (k as u32).wrapping_mul(2_147_001_325);
+            let n = (n ^ n >> 13).wrapping_mul(1_274_126_177);
+            Some(120.0 + ((n ^ n >> 16) % 1000) as f32 / 1000.0 * 14.0 - 7.0)
+        };
+        let r = follow(60, |_| Pose::default(), grain);
+        assert!(worst(&r) < 1.0, "{}", worst(&r));
+    }
+
+    #[test]
+    fn a_thing_in_the_shade_is_followed() {
+        let at = |k: usize| {
+            let k = k as f32;
+            Pose { x: 120.0 + 5.0 * k, y: 180.0 - k, size: 24.0 + 0.1 * k, light: 0.13, back: (5.0 * k, -k), ..Pose::default() }
+        };
+        let r = follow(60, at, |_, _, _| None);
+        assert!(worst(&r) < 1.0, "{}", worst(&r));
     }
 
     #[test]
