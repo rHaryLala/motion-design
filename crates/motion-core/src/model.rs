@@ -606,12 +606,14 @@ pub enum DecorStyle {
     Grid,
     Rays,
     Blobs,
+    Confetti,
 }
 
 impl DecorStyle {
-    pub const ALL: [(DecorStyle, &'static str); 6] = [
+    pub const ALL: [(DecorStyle, &'static str); 7] = [
         (DecorStyle::Blobs, "Dégradé vivant"),
         (DecorStyle::Particles, "Particules"),
+        (DecorStyle::Confetti, "Confettis"),
         (DecorStyle::Streaks, "Faisceaux"),
         (DecorStyle::Stripes, "Bandes"),
         (DecorStyle::Grid, "Grille"),
@@ -1733,26 +1735,57 @@ impl Project {
         other.set_size(self.width, self.height);
         let mut asset_ids = BTreeMap::new();
         for (id, a) in std::mem::take(&mut other.assets) {
-            let new = self.new_id();
-            self.assets.insert(new, a);
-            asset_ids.insert(id, new);
+            asset_ids.insert(id, self.keep_asset(a));
         }
         for (id, v) in std::mem::take(&mut other.videos) {
             let new = self.keep_video(v);
             asset_ids.insert(id, new);
         }
         let n = other.scenes.len();
+        let mut pairs = Vec::new();
         for (k, mut s) in other.scenes.into_iter().enumerate() {
-            s.id = self.new_id();
+            let id = self.new_id();
+            pairs.push((std::mem::replace(&mut s.id, id), id));
             for l in &mut s.layers {
-                l.id = self.new_id();
+                let id = self.new_id();
+                pairs.push((std::mem::replace(&mut l.id, id), id));
                 if let Kind::Image(i) = &mut l.kind {
                     i.asset = asset_ids.get(&i.asset).copied().unwrap_or(0);
                 }
             }
             self.scenes.insert((at + k).min(self.scenes.len()), s);
         }
+        // Les bruitages attachés suivent leurs calques ; une musique appartient à l'autre projet.
+        for mut s in other.sounds {
+            let Some(c) = &mut s.cue else { continue };
+            let Some(on) = c.on.and_then(|h| h.moved(&pairs)) else { continue };
+            c.on = Some(on);
+            s.id = self.new_id();
+            s.audio = self.keep_audio(other.audios[&s.audio].clone());
+            self.sounds.push(s);
+        }
+        self.place_cues();
         n
+    }
+
+    /// Range une image dans le projet. La même n'y est qu'une fois.
+    pub fn keep_asset(&mut self, a: Arc<Asset>) -> u64 {
+        if let Some((id, _)) = self.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
+            return *id;
+        }
+        let id = self.new_id();
+        self.assets.insert(id, a);
+        id
+    }
+
+    /// Range un son dans le projet. Le même n'y est qu'une fois.
+    pub fn keep_audio(&mut self, a: Arc<Audio>) -> u64 {
+        if let Some((id, _)) = self.audios.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
+            return *id;
+        }
+        let id = self.new_id();
+        self.audios.insert(id, a);
+        id
     }
 
     /// Range une vidéo dans le projet. Le même fichier n'y est qu'une fois.

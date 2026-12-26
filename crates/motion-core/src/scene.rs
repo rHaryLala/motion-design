@@ -770,6 +770,23 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
                 put(PathBuilder::from_circle(x, y, size), paint, tw);
             }
         }
+        DecorStyle::Confetti => {
+            for i in 0..n {
+                let r = |j| rnd(d.seed, i, j);
+                let depth = 0.6 + 0.8 * r(0);
+                let y = (r(1) + t * 0.16 * depth).rem_euclid(1.0) * 1.12 - 0.56;
+                let x = r(2) - 0.5 + (t * (0.8 + r(3)) + r(4) * TAU).sin() * 0.025;
+                let (x, y) = (x * w, y * h);
+                // Un papier qui tourne sur lui-même : vu de côté, il s'amincit.
+                let flat = (t * (2.0 + 3.0 * r(5)) + r(6) * TAU).cos();
+                let (a, b) = (15.0 * depth * d.scale * u, 8.5 * depth * d.scale * u * (flat.abs() * 0.92 + 0.08));
+                let (s, c) = (r(7) * TAU + t * (r(8) - 0.5) * 2.0).sin_cos();
+                let at = |p: f32, q: f32| (x + p * a * c - q * b * s, y + p * a * s + q * b * c);
+                let col = pick(i).shade(if flat > 0.0 { 1.0 } else { 0.78 });
+                let sheet = [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)];
+                put(polygon(&sheet), Paint::Solid(col), 1.0);
+            }
+        }
         DecorStyle::Streaks => {
             for i in 0..n {
                 let r = |j| rnd(d.seed, i, j);

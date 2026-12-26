@@ -19,6 +19,18 @@ pub enum Hook {
     Scene(u64),
 }
 
+impl Hook {
+    /// La même attache sur une copie, d'après les paires (ancien, nouveau).
+    pub fn moved(self, pairs: &[(u64, u64)]) -> Option<Hook> {
+        let new = |id: u64| pairs.iter().find(|p| p.0 == id).map(|p| p.1);
+        match self {
+            Hook::Enter(id) => new(id).map(Hook::Enter),
+            Hook::Exit(id) => new(id).map(Hook::Exit),
+            Hook::Scene(id) => new(id).map(Hook::Scene),
+        }
+    }
+}
+
 /// Ce qui fait d'un son un bruitage. `start`, `offset` et `len` du son en découlent.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cue {
@@ -220,16 +232,10 @@ impl Project {
 
     /// Recopie les bruitages attachés à d'anciens calques ou scènes sur leurs copies.
     pub fn copy_cues(&mut self, pairs: &[(u64, u64)]) {
-        let new = |id: u64| pairs.iter().find(|p| p.0 == id).map(|p| p.1);
         let mut more = Vec::new();
         for s in &self.sounds {
             let Some(c) = s.cue else { continue };
-            let on = match c.on {
-                Some(Hook::Enter(id)) => new(id).map(Hook::Enter),
-                Some(Hook::Exit(id)) => new(id).map(Hook::Exit),
-                Some(Hook::Scene(id)) => new(id).map(Hook::Scene),
-                None => None,
-            };
+            let on = c.on.and_then(|h| h.moved(pairs));
             if on.is_some() {
                 more.push(Sound { cue: Some(Cue { on, ..c }), ..s.clone() });
             }

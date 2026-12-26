@@ -1,10 +1,18 @@
 //! Les templates fournis. Chacun existe dans les trois formats et peut aussi être ajouté,
 //! comme une ou plusieurs scènes, à un projet déjà commencé.
 
-use crate::Ease;
+use crate::audio::Sound;
+use crate::cue::{self, Hook};
 use crate::model::*;
+use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
+use crate::sfx::Sfx;
+use crate::{Ease, Key};
 use std::sync::{Arc, OnceLock};
+
+mod hooks;
+mod school;
+mod stories;
 
 pub struct Template {
     pub name: &'static str,
@@ -13,9 +21,105 @@ pub struct Template {
     pub build: fn(Aspect) -> Project,
 }
 
-pub const GROUPS: [&str; 3] = ["Affiches", "Titres", "News"];
+pub const GROUPS: [&str; 6] = ["Université Zurcher", "Hooks", "Histoires", "Affiches", "Titres", "News"];
 
 pub const ALL: &[Template] = &[
+    Template {
+        name: "Logo animé",
+        about: "Pour ouvrir ou finir une vidéo",
+        group: "Université Zurcher",
+        build: |a| one("Logo animé", a, school::logo),
+    },
+    Template {
+        name: "Inscriptions ouvertes",
+        about: "L'annonce, les filières et le contact",
+        group: "Université Zurcher",
+        build: |a| project("Inscriptions ouvertes", a, &[school::open, school::fields, school::contact]),
+    },
+    Template {
+        name: "Événement",
+        about: "La date, l'heure et le lieu",
+        group: "Université Zurcher",
+        build: |a| one("Événement", a, school::event),
+    },
+    Template {
+        name: "Portrait d'étudiant",
+        about: "Une photo et une phrase qui marque",
+        group: "Université Zurcher",
+        build: |a| one("Portrait d'étudiant", a, school::portrait),
+    },
+    Template {
+        name: "Pensée de la semaine",
+        about: "Un verset ou une phrase, au calme",
+        group: "Université Zurcher",
+        build: |a| one("Pensée de la semaine", a, school::thought),
+    },
+    Template {
+        name: "Félicitations",
+        about: "Les diplômés, sous les confettis",
+        group: "Université Zurcher",
+        build: |a| project("Félicitations", a, &[school::congrats, school::graduate]),
+    },
+    Template {
+        name: "Notification",
+        about: "Elle tombe, puis le message s'ouvre",
+        group: "Hooks",
+        build: |a| project("Notification", a, &[hooks::phone, hooks::message]),
+    },
+    Template {
+        name: "Recherche",
+        about: "La question s'écrit, la réponse claque",
+        group: "Hooks",
+        build: |a| project("Recherche", a, &[hooks::search, hooks::answer]),
+    },
+    Template {
+        name: "Surligneur",
+        about: "Les mots importants se colorent",
+        group: "Hooks",
+        build: |a| one("Surligneur", a, hooks::highlight),
+    },
+    Template {
+        name: "Stop",
+        about: "Un panneau, puis à qui tu parles",
+        group: "Hooks",
+        build: |a| project("Stop", a, &[hooks::stop, hooks::you]),
+    },
+    Template {
+        name: "3 choses à savoir",
+        about: "De gros chiffres qui s'enchaînent",
+        group: "Hooks",
+        build: |a| project("3 choses à savoir", a, &[hooks::three, hooks::point, hooks::point, hooks::point]),
+    },
+    Template {
+        name: "Avant / Après",
+        about: "Deux photos et un trait qui glisse",
+        group: "Hooks",
+        build: |a| one("Avant / Après", a, hooks::before),
+    },
+    Template {
+        name: "Album photo",
+        about: "Des photos qui tombent sur la table",
+        group: "Histoires",
+        build: |a| one("Album photo", a, stories::album),
+    },
+    Template {
+        name: "Papier déchiré",
+        about: "Un collage qui bouge image par image",
+        group: "Histoires",
+        build: |a| project("Papier déchiré", a, &[stories::collage, stories::scrap, stories::ending]),
+    },
+    Template {
+        name: "Parcours",
+        about: "Quatre dates sur une ligne",
+        group: "Histoires",
+        build: |a| one("Parcours", a, stories::journey),
+    },
+    Template {
+        name: "Chapitres",
+        about: "Comme un documentaire",
+        group: "Histoires",
+        build: |a| project("Chapitres", a, &[stories::chapter, stories::scene_one, stories::next]),
+    },
     Template {
         name: "Reel affiches",
         about: "Cinq affiches qui s'enchaînent",
@@ -125,6 +229,43 @@ pub fn object(i: usize) -> Arc<Asset> {
         .clone()
 }
 
+/// Le logo de l'université, tel qu'elle l'a fourni.
+pub fn logo() -> Arc<Asset> {
+    static LOGO: OnceLock<Arc<Asset>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        let file = include_bytes!("../assets/zurcher.webp");
+        Arc::new(Asset::decode("Logo Zurcher", file.to_vec()).expect("logo valide"))
+    })
+    .clone()
+}
+
+/// Photos d'exemple : des dessins à remplacer par les siennes.
+#[derive(Clone, Copy)]
+enum Picture {
+    Baobabs,
+    Campus,
+    Graduates,
+    Students,
+    Books,
+    Fields,
+    /// Détouré.
+    Portrait,
+}
+
+fn picture(p: Picture) -> Arc<Asset> {
+    static CACHE: [OnceLock<Arc<Asset>>; 7] = [const { OnceLock::new() }; 7];
+    let (name, file): (&str, &[u8]) = match p {
+        Picture::Baobabs => ("Baobabs", include_bytes!("../assets/pictures/baobabs.jpg")),
+        Picture::Campus => ("Campus", include_bytes!("../assets/pictures/campus.jpg")),
+        Picture::Graduates => ("Diplômés", include_bytes!("../assets/pictures/diplomes.jpg")),
+        Picture::Students => ("Étudiants", include_bytes!("../assets/pictures/etudiants.jpg")),
+        Picture::Books => ("Livres", include_bytes!("../assets/pictures/livres.jpg")),
+        Picture::Fields => ("Rizières", include_bytes!("../assets/pictures/rizieres.jpg")),
+        Picture::Portrait => ("Portrait", include_bytes!("../assets/pictures/portrait.webp")),
+    };
+    CACHE[p as usize].get_or_init(|| Arc::new(Asset::decode(name, file.to_vec()).expect("photo fournie valide"))).clone()
+}
+
 /// Traitement « photo imprimée » : deux tons et trame.
 pub fn print_look() -> PhotoLook {
     PhotoLook {
@@ -224,6 +365,7 @@ fn project(name: &str, a: Aspect, scenes: &[fn(&mut Build, u32)]) -> Project {
     for (i, f) in scenes.iter().enumerate() {
         scene(&mut p, a, i as u32, *f);
     }
+    p.place_cues();
     p
 }
 
@@ -290,6 +432,72 @@ impl Build<'_> {
         let l = self.add(style.label(), Kind::Decor(d), x, y);
         l.fill = fill;
         l
+    }
+
+    /// Valeur selon le format : vertical, horizontal, carré.
+    fn by<T>(&self, tall: T, wide: T, square: T) -> T {
+        match self.a {
+            Aspect::Tall => tall,
+            Aspect::Wide => wide,
+            Aspect::Square => square,
+        }
+    }
+
+    fn image(&mut self, name: &str, asset: Arc<Asset>, w: f32, h: f32, mount: Option<Mount>, x: f32, y: f32) -> &mut Layer {
+        let asset = self.p.keep_asset(asset);
+        let size = vec2(w, h).into();
+        let look = PhotoLook::default();
+        let props = ImageProps { asset, size, radius: 0.0, look, video: None, cut: Default::default(), mount };
+        self.add(name, Kind::Image(props), x, y)
+    }
+
+    /// Photo d'exemple dans un cadre : on la remplace sans toucher à la mise en page.
+    fn print(&mut self, p: Picture, m: Mount, w: f32, h: f32, x: f32, y: f32) -> &mut Layer {
+        self.image("Photo", picture(p), w, h, Some(m), x, y)
+    }
+
+    /// Photo sur toute l'image, qui avance ou recule doucement.
+    fn backdrop(&mut self, p: Picture, from: f32, to: f32) -> &mut Layer {
+        let (w, h, end) = (self.w, self.h, self.s.duration);
+        let l = self.print(p, Mount::new(MountStyle::Full), w, h, w / 2.0, h / 2.0);
+        l.name = "Photo de fond".into();
+        l.scale.keys = vec![key(0.0, vec2(from, from), Ease::Linear), key(end, vec2(to, to), Ease::Linear)];
+        l
+    }
+
+    /// Voile de couleur sur toute l'image.
+    fn veil(&mut self, fill: Fill) -> &mut Layer {
+        let (w, h) = (self.w, self.h);
+        let l = self.shape("Voile", ShapeKind::Rect, w * 1.02, h * 1.02, Color::BLACK, w / 2.0, h / 2.0);
+        l.fill = fill;
+        l
+    }
+
+    /// Le logo de l'université, toujours entier et à ses proportions.
+    fn logo(&mut self, size: f32, x: f32, y: f32) -> &mut Layer {
+        self.image("Logo Zurcher", logo(), size, size, None, x, y)
+    }
+
+    fn sound(&mut self, s: Sfx, volume: f32, on: Hook, nudge: f64) {
+        let (a, hit) = cue::ready(s);
+        let id = self.p.keep_audio(a.clone());
+        let mut sound = Sound::cue(self.p.new_id(), id, &a, hit, 0.0);
+        sound.volume = volume;
+        if let Some(c) = &mut sound.cue {
+            (c.on, c.nudge) = (Some(on), nudge);
+        }
+        self.p.sounds.push(sound);
+    }
+
+    /// Bruitage à l'arrivée du dernier calque posé, `late` secondes plus tard.
+    fn hit(&mut self, s: Sfx, volume: f32, late: f64) {
+        let id = self.s.layers.last().unwrap().id;
+        self.sound(s, volume, Hook::Enter(id), late);
+    }
+
+    /// Bruitage au milieu de la transition qui suit la scène.
+    fn cut(&mut self, s: Sfx, volume: f32) {
+        self.sound(s, volume, Hook::Scene(self.s.id), 0.0);
     }
 
     /// Objet détouré, à remplacer par une photo. `size` est sa plus grande dimension.
@@ -364,6 +572,26 @@ impl Build<'_> {
 fn tune(l: &mut Layer, align: Align, tracking: f32, fit: f32) {
     if let Kind::Text(t) = &mut l.kind {
         (t.align, t.tracking, t.fit) = (align, tracking, fit);
+    }
+}
+
+fn key<T>(t: f64, v: T, ease: Ease) -> Key<T> {
+    Key { t, v, ease }
+}
+
+fn enter(p: Preset, dur: f32, delay: f32) -> Option<Motion> {
+    Some(Motion::new(p, dur).delay(delay))
+}
+
+fn soft(alpha: u8, y: f32, blur: f32) -> Option<Shadow> {
+    Some(Shadow { color: Color::BLACK.alpha(alpha), offset: vec2(0.0, y), blur })
+}
+
+fn round(l: &mut Layer, r: f32) {
+    match &mut l.kind {
+        Kind::Shape(s) => s.radius = r,
+        Kind::Image(i) => i.radius = r,
+        _ => {}
     }
 }
 
@@ -984,5 +1212,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn new_ones() -> impl Iterator<Item = (&'static Template, Project)> {
+        let mine = ALL.iter().filter(|t| GROUPS[..3].contains(&t.group));
+        mine.flat_map(|t| Aspect::ALL.map(|(a, _)| (t, (t.build)(a))))
+    }
+
+    #[test]
+    fn the_logo_is_whole_and_never_deformed() {
+        let mut seen = 0;
+        for (t, p) in new_ones() {
+            for s in &p.scenes {
+                for l in &s.layers {
+                    let Kind::Image(i) = &l.kind else { continue };
+                    if !Arc::ptr_eq(&p.assets[&i.asset], &logo()) {
+                        continue;
+                    }
+                    seen += 1;
+                    let z = i.size.at(0.0);
+                    assert!((z.x / z.y - 1.0).abs() < 1e-6 && i.mount.is_none() && i.look == PhotoLook::default(), "{}", t.name);
+                    let q = crate::scene::layer_proj(&p, l, l.len());
+                    let b = crate::scene::content_area(l, l.len()).mapped(&q);
+                    let inside = b.x0 > 15.0 && b.y0 > 15.0 && b.x1 < p.width as f32 - 15.0 && b.y1 < p.height as f32 - 15.0;
+                    assert!(inside, "{} : logo coupé, {b:?}", t.name);
+                }
+            }
+        }
+        assert!(seen >= 18, "{seen} logos");
+    }
+
+    #[test]
+    fn a_hook_speaks_within_a_second_and_is_heard() {
+        for (t, p) in new_ones().filter(|(t, _)| t.group == "Hooks") {
+            let first = p.scenes[0].layers.iter().filter(|l| matches!(l.kind, Kind::Text(_))).map(cue::arrives);
+            assert!(first.fold(f64::MAX, f64::min) < 1.0, "{}", t.name);
+            assert!(p.sounds.len() >= 2, "{} n'a que {} bruitages", t.name, p.sounds.len());
+        }
+        for (t, p) in new_ones() {
+            for s in &p.sounds {
+                assert!(s.cue.is_some_and(|c| c.on.is_some()) && !p.unheard(s), "{} : {}", t.name, s.name);
+                assert!(s.start < p.duration(), "{} : {}", t.name, s.name);
+            }
+            // Un même son n'est rangé qu'une fois.
+            let used: std::collections::BTreeSet<u64> = p.sounds.iter().map(|s| s.audio).collect();
+            assert_eq!(used.len(), p.audios.len(), "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn a_template_added_to_a_project_keeps_its_sounds() {
+        let build = |n: &str| (ALL.iter().find(|t| t.name == n).unwrap().build)(Aspect::Tall);
+        let mut p = build("Stop");
+        let (mine, files) = (p.sounds.len(), p.audios.len());
+        let other = build("Notification");
+        let theirs: Vec<f64> = other.sounds.iter().map(|s| s.struck().unwrap()).collect();
+        // Une musique posée dans l'autre projet, elle, n'est pas emportée.
+        let mut with_music = other.clone();
+        let (id, a) = with_music.audios.iter().next().map(|(id, a)| (*id, a.clone())).unwrap();
+        with_music.sounds.push(Sound::new(9999, id, &a, 0.0));
+        let start = p.duration();
+        p.insert_from(with_music, p.scenes.len());
+        assert_eq!(p.sounds.len(), mine + theirs.len());
+        for (s, t) in p.sounds[mine..].iter().zip(&theirs) {
+            assert!((s.struck().unwrap() - start - t).abs() < 1e-6, "{} : {:?} au lieu de {}", s.name, s.struck(), start + t);
+            assert!(p.audios.contains_key(&s.audio));
+        }
+        assert!(p.audios.len() < files + other.audios.len(), "les bruitages communs sont rangés deux fois");
+        let mut ids: Vec<u64> = p.scenes.iter().flat_map(|s| s.layers.iter().map(|l| l.id).chain([s.id])).chain(p.sounds.iter().map(|s| s.id)).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n);
+        // Ajouté deux fois, le logo n'est qu'une fois dans le fichier.
+        let mut q = build("Logo animé");
+        q.insert_from(build("Logo animé"), 1);
+        assert_eq!(q.assets.len(), 1);
     }
 }
