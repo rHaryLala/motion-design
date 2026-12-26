@@ -315,7 +315,7 @@ fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, o: &Optio
     }
 
     let blur = l.blur.at(t).max(0.0) * k;
-    let layered = l.stroke.is_some() || l.extrude.is_some() || matches!(l.kind, Kind::Globe(_));
+    let layered = l.stroke.is_some() || l.extrude.is_some() || matches!(l.kind, Kind::Globe(_) | Kind::Label(_));
     let simple = samples.is_empty()
         && sweep.is_none()
         && blur < 0.3

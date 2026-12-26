@@ -4,6 +4,7 @@ use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::cut::{Brain, Cut, CutMode, Mask, Net};
 use crate::follow::{self, Follow};
+use crate::label::LabelProps;
 use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, Motion};
 use crate::ramp::{Pace, Ramp};
@@ -648,6 +649,7 @@ pub enum Kind {
     Image(ImageProps),
     Globe(GlobeProps),
     Decor(DecorProps),
+    Label(LabelProps),
 }
 
 // ---------------------------------------------------------------- calque
@@ -999,6 +1001,10 @@ impl Layer {
         b.enter = None;
         self.end = t;
         self.exit = None;
+        // Une étiquette coupée ne se redessine pas au milieu.
+        if let (Kind::Label(first), Kind::Label(second)) = (&mut self.kind, &mut b.kind) {
+            (first.draw_out, second.draw_in) = (0.0, 0.0);
+        }
         Some(b)
     }
 
@@ -1027,6 +1033,10 @@ impl Layer {
             f(&mut m.color);
         }
         match &mut self.kind {
+            Kind::Label(p) => {
+                f(&mut p.ink);
+                f(&mut p.line);
+            }
             Kind::Globe(g) => {
                 f(&mut g.ocean);
                 f(&mut g.grid);
@@ -1861,6 +1871,9 @@ impl Project {
             l.pos.map(|p| {
                 *p = if hooked { vec2(p.x * k, p.y * k) } else { vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0) }
             });
+            if let Kind::Label(LabelProps { pin: Some(p), .. }) = &mut l.kind {
+                *p = vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0);
+            }
             if full {
                 let stretch = |z: Vec2| vec2(z.x * nw / ow, z.y * nh / oh);
                 match &mut l.kind {
@@ -1955,6 +1968,11 @@ impl Project {
         for s in &mut self.scenes {
             s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
             s.layers.iter_mut().filter_map(Layer::take_mut).for_each(Take::sanitize);
+            for l in &mut s.layers {
+                if let Kind::Label(p) = &mut l.kind {
+                    p.sanitize();
+                }
+            }
             follow::sanitize(s, (self.width as f32, self.height as f32));
         }
         let ids = self.scenes.iter().flat_map(|s| s.layers.iter().map(|l| l.id).chain([s.id]));

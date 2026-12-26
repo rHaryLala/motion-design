@@ -4,6 +4,7 @@ use crate::cut::Cut;
 use crate::follow;
 use crate::geom::{Box2, M3, Proj, polygon, trim};
 use crate::globe;
+use crate::label::{self, LabelProps};
 use crate::model::*;
 use crate::paper::{self, TAPE};
 use crate::presets::*;
@@ -100,6 +101,7 @@ pub fn content_area(l: &Layer, t: f64) -> Box2 {
         }
         Kind::Globe(g) => Box2::centered(g.radius * 2.0, g.radius * 2.0),
         Kind::Decor(d) => Box2::centered(d.size.x, d.size.y),
+        Kind::Label(p) => p.plan().area,
     }
 }
 
@@ -244,6 +246,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         }
         Kind::Globe(g) => globe_items(&c, g, &mut out),
         Kind::Decor(d) => decor_items(&c, d, &mut out),
+        Kind::Label(p) => label_items(&c, p, &mut out),
     }
     out
 }
@@ -537,6 +540,48 @@ fn vector(c: &Ctx, b: &Bit, clip_frame: bool, out: &mut Vec<Item>) {
             let area = Box2::of_path(&path);
             put(Geom::Path(Arc::new(path), false), Paint::Solid(color), area, &fx, 0.0);
         }
+    }
+}
+
+/// Le point, le trait, le bandeau, puis les textes : ils arrivent dans cet ordre et repartent à l'envers.
+fn label_items(c: &Ctx, p: &LabelProps, out: &mut Vec<Item>) {
+    let plan = p.plan();
+    let (l, k) = (c.l, c.view.k * c.view.zoom);
+    let done = p.drawn(c.t, l.len(), l.enter.is_none(), l.exit.is_none());
+    let fx = fx_at(c, &[0; 4], plan.area, plan.area);
+    let from = if p.left { Dir::Right } else { Dir::Left };
+    // Ce qui se dévoile depuis le coude est coupé net, à la hauteur de sa propre boîte.
+    let mut put = |path: Option<Path>, paint: Option<Paint>, shown: Option<(Box2, f32)>, alpha: f32| {
+        let (Some(path), Some(paint)) = (path, paint) else { return };
+        let mut fx = Fx { alpha: fx.alpha * alpha, ..fx };
+        let mut pivot = plan.area;
+        if let Some((b, amount)) = shown.filter(|s| s.1 < 1.0) {
+            (fx.clip, pivot) = (Some(Clip::Part { from, amount }), b);
+        }
+        let ink = Box2::of_path(&path);
+        push(c, Geom::Path(Arc::new(path), false), paint, ink, pivot, pivot, &fx, 0.0, out);
+    };
+    let ink = |c: Color| Some(Paint::Solid(c));
+    let pop = crate::Ease::Back.apply((done / 0.25).min(1.0));
+    if done <= 0.0 {
+        return;
+    }
+    put(plan.disc(pop), ink(p.line), None, 1.0);
+    put(plan.ring(pop, k), ink(p.line), None, 1.0);
+    let part = label::stage(done, 0.12, 0.6);
+    if part > 0.0 {
+        put(plan.stroke(part, k), ink(p.line), None, 1.0);
+    }
+    let open = label::stage(done, 0.45, 0.85);
+    if let Some(b) = plan.band.filter(|_| open > 0.0) {
+        put(polygon(&b.corners()), fill_paint(&l.fill, c.t, b, false), Some((b, open)), 1.0);
+        let title = plan.title.as_ref().map(|t| (*t.path).clone());
+        put(title, ink(p.ink), Some((b, label::stage(done, 0.5, 0.95))), 1.0);
+    }
+    let last = label::stage(done, 0.65, 1.0);
+    if let Some(n) = plan.note.as_ref().filter(|_| last > 0.0) {
+        // Un peu de marge : les jambages dépassent de la ligne.
+        put(Some((*n.path).clone()), ink(p.line), Some((n.area.grow(p.size * 0.1), last)), 1.0);
     }
 }
 

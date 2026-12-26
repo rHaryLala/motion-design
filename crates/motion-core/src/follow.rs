@@ -2,6 +2,7 @@
 //! quoi qu'on fasse à l'image qui le porte.
 
 use crate::geom::{Box2, Proj};
+use crate::label::LabelProps;
 use crate::model::*;
 use crate::scene;
 use crate::video::{Held, Mark, Quest, Shot};
@@ -120,8 +121,37 @@ pub fn resolve<'a>(p: &Project, l: &'a Layer, t: f64) -> Cow<'a, Layer> {
         let s = l.scale.at(t);
         out.scale = vec2(s.x * a.scale, s.y * a.scale).into();
     }
+    if let Kind::Label(_) = out.kind {
+        let since = appeared(p, l, t);
+        let arm = pinned(&out, t);
+        let Kind::Label(k) = &mut out.kind else { unreachable!() };
+        (k.since, k.arm) = (since, arm.unwrap_or(k.arm));
+    }
     out.opacity = (l.opacity.at(t).clamp(0.0, 1.0) * a.seen).into();
     Cow::Owned(out)
+}
+
+/// Bras d'une étiquette dont le titre est immobile, pour un point placé là où est le calque.
+fn pinned(l: &Layer, t: f64) -> Option<Vec2> {
+    let Kind::Label(LabelProps { pin: Some(q), .. }) = &l.kind else { return None };
+    let (at, s, r) = (l.pos.at(t), l.scale.at(t), -l.rot.at(t).to_radians());
+    let nonzero = |v: f32| if v.abs() < 1e-4 { 1e-4 } else { v };
+    let (x, y) = (q.x - at.x, q.y - at.y);
+    Some(vec2((x * r.cos() - y * r.sin()) / nonzero(s.x), (x * r.sin() + y * r.cos()) / nonzero(s.y)))
+}
+
+/// Temps écoulé depuis que l'objet suivi par une étiquette est visible. Rien s'il l'était déjà au début du dessin.
+fn appeared(p: &Project, l: &Layer, t: f64) -> Option<f32> {
+    let Kind::Label(k) = &l.kind else { return None };
+    let hidden = |t: f64| anchor(p, l, t).is_some_and(|a| a.seen <= 0.0);
+    let steps = (k.draw_in as f64 * 30.0).ceil().min(240.0) as usize;
+    let back = (0..=steps).map(|i| t - i as f64 / 30.0).take_while(|x| *x >= 0.0).find(|x| hidden(*x))?;
+    let (mut a, mut b) = (back, (back + 1.0 / 30.0).min(t));
+    for _ in 0..6 {
+        let m = (a + b) / 2.0;
+        if hidden(m) { a = m } else { b = m }
+    }
+    Some((t - b) as f32)
 }
 
 impl Layer {
@@ -131,6 +161,11 @@ impl Layer {
         self.pos.map(|p| *p = vec2(p.x + a.at.x, p.y + a.at.y));
         if f.grow {
             self.scale.map(|s| *s = vec2(s.x * a.scale, s.y * a.scale));
+        }
+        if let Some(arm) = pinned(self, 0.0)
+            && let Kind::Label(k) = &mut self.kind
+        {
+            (k.arm, k.pin) = (arm, None);
         }
     }
 }
