@@ -9,6 +9,7 @@ use crate::label::{self, LabelProps};
 use crate::model::*;
 use crate::paper::{self, MountStyle, TAPE};
 use crate::presets::*;
+use crate::relief::Lit;
 use crate::text::{LAYOUTS, Layout};
 use crate::texture;
 use crate::video::{Shot, Video};
@@ -27,8 +28,8 @@ pub enum Paint {
 #[derive(Clone)]
 pub enum Geom {
     Path(Arc<Path>, bool),
-    /// `part` : portion montrée (gauche, haut, droite, bas). `edge` : contour qui la découpe.
-    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook, part: [f32; 4], edge: Option<Arc<Path>> },
+    /// `part` : portion montrée (gauche, haut, droite, bas). `edge` : contour qui la découpe. `relief` : sa lumière.
+    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook, part: [f32; 4], edge: Option<Arc<Path>>, relief: Option<Lit> },
 }
 
 #[derive(Clone)]
@@ -243,11 +244,11 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                 }),
             };
             if let Some(asset) = asset {
-                let mut put = |g: Geom, color: Color, ink: Box2| push(&c, g, Paint::Solid(color), ink, area, area, &fx, 0.0, &mut out);
+                let put = |g: Geom, color: Color, ink: Box2, out: &mut Vec<Item>| push(&c, g, Paint::Solid(color), ink, area, area, &fx, 0.0, out);
                 let path = |p: Path| (Box2::of_path(&p), Geom::Path(Arc::new(p), false));
                 let m = i.mount.as_ref();
                 if let Some((ink, g)) = m.and_then(|m| m.sheet(area)).map(path) {
-                    put(g, m.unwrap().color, ink);
+                    put(g, m.unwrap().color, ink, &mut out);
                 }
                 let (_, part) = framed(i, area, asset.image.width() as f32, asset.image.height() as f32);
                 // Peinte au pinceau, une photo se dévoile à mesure que le pinceau passe.
@@ -257,9 +258,47 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                     return out;
                 }
                 let radius = if window == area { i.radius } else { 0.0 };
-                put(Geom::Image { asset, radius, look: i.look.clone(), part, edge }, Color::WHITE, window);
+                // Dessinée : ses traits d'abord, au crayon, puis l'image elle-même.
+                let sketch = (fx.draw < 1.0 && !painted && i.video.is_none()).then(|| asset.clone());
+                let there = if sketch.is_some() { ((fx.draw - 0.72) / 0.28).max(0.0) } else { 1.0 };
+                let (sx, sy) = (window.w() / (part[2] - part[0]), window.h() / (part[3] - part[1]));
+                // Du carré de l'image entière vers sa place dans le calque.
+                let at = Transform::from_translate(-part[0], -part[1]).post_scale(sx, sy).post_translate(window.x0, window.y0);
+                if let Some(e) = l.extrude.as_ref().filter(|e| e.depth > 0.0 && sketch.is_none()) {
+                    let whole = part == [0.0, 0.0, 1.0, 1.0] && edge.is_none() && radius == 0.0;
+                    let side = match &edge {
+                        Some(e) => Some((**e).clone()),
+                        None if whole => asset.silhouette().and_then(|p| p.clone().transform(at)),
+                        None => rounded(&window.corners(), radius),
+                    };
+                    // Dans la pénombre, la tranche ne brille pas non plus.
+                    let shade = 1.0 - 0.7 * i.relief.as_ref().map_or(0.0, |r| r.dim.clamp(0.0, 1.0));
+                    let e = &Extrude { color: e.color.shade(shade), ..e.clone() };
+                    if let Some(g) = side.map(|p| Geom::Path(Arc::new(p), whole)) {
+                        thickness(&c, e, &g, window, area, &fx, &mut out);
+                    }
+                }
+                if there > 0.0 {
+                    let relief = i.relief.as_ref().map(|r| r.at(t, &c.base));
+                    let g = Geom::Image { asset, radius, look: i.look.clone(), part, edge, relief };
+                    put(g, Color::WHITE.alpha((255.0 * there).round() as u8), window, &mut out);
+                }
+                if let Some(a) = sketch {
+                    let own = l.stroke.as_ref().filter(|s| s.width > 0.0);
+                    let width = own.map_or((sx.max(sy) * 0.0035).max(1.0), |s| s.width);
+                    let c = Ctx { slice: (part != [0.0, 0.0, 1.0, 1.0]).then_some(window), ..c };
+                    let fx = Fx { alpha: fx.alpha * (1.0 - there).min(1.0), ..fx };
+                    for (color, path) in a.outline().drawn((fx.draw / 0.78).min(1.0), at) {
+                        let pen = own.map_or(color, |s| s.color);
+                        if let Some(line) = pencil(&path, width, view.k * view.zoom) {
+                            let ink = Box2::of_path(&line);
+                            push(&c, Geom::Path(Arc::new(line), false), Paint::Solid(pen), ink, area, area, &fx, 0.0, &mut out);
+                        }
+                    }
+                    return out;
+                }
                 if let Some((ink, g)) = m.and_then(|m| m.strip(area)).map(path) {
-                    put(g, TAPE, ink);
+                    put(g, TAPE, ink, &mut out);
                 }
             }
         }
@@ -577,6 +616,16 @@ fn push(
     });
 }
 
+/// L'épaisseur d'un calque : sa silhouette, empilée vers l'arrière.
+fn thickness(c: &Ctx, e: &Extrude, shape: &Geom, ink: Box2, pivot: Box2, fx: &Fx, out: &mut Vec<Item>) {
+    let n = ((e.depth * c.view.k / 1.5).ceil() as usize).clamp(2, 40);
+    for i in (1..=n).rev() {
+        let far = i as f32 / n as f32;
+        let paint = Paint::Solid(e.color.shade(1.0 - 0.45 * far));
+        push(c, shape.clone(), paint, ink, pivot, pivot, fx, e.depth * far, out);
+    }
+}
+
 /// Couleur ou dégradé du calque, étalé sur toute sa surface.
 pub fn fill_paint(f: &Fill, t: f64, area: Box2, round: bool) -> Option<Paint> {
     let (c1, c2) = (f.c1.at(t), f.c2.at(t));
@@ -615,18 +664,12 @@ fn vector(c: &Ctx, b: &Bit, clip_frame: bool, out: &mut Vec<Item>) {
     let geom = Geom::Path(b.path.clone(), b.even_odd);
     let ink = Box2::of_path(&b.path);
     let drawing = fx.draw < 1.0;
+    if let Some(e) = l.extrude.as_ref().filter(|e| e.depth > 0.0 && !drawing) {
+        thickness(c, e, &geom, ink, b.area, &fx, out);
+    }
     let mut put = |g: Geom, paint: Paint, area: Box2, fx: &Fx, depth: f32| {
         push(c, g, paint, area, b.area, b.frame, fx, depth, out)
     };
-
-    if let Some(e) = l.extrude.as_ref().filter(|e| e.depth > 0.0 && !drawing) {
-        let n = ((e.depth * c.view.k / 1.5).ceil() as usize).clamp(2, 40);
-        for i in (1..=n).rev() {
-            let far = i as f32 / n as f32;
-            let paint = Paint::Solid(e.color.shade(1.0 - 0.45 * far));
-            put(geom.clone(), paint, ink, &fx, e.depth * far);
-        }
-    }
     let mut fill_fx = fx;
     if drawing {
         fill_fx.alpha *= ((fx.draw - 0.65) / 0.35).max(0.0);
@@ -687,6 +730,12 @@ fn label_items(c: &Ctx, p: &LabelProps, out: &mut Vec<Item>) {
         // Un peu de marge : les jambages dépassent de la ligne.
         put(Some((*n.path).clone()), ink(p.line), Some((n.area.grow(p.size * 0.1), last)), 1.0);
     }
+}
+
+/// Trait de crayon, aux bouts ronds.
+fn pencil(p: &Path, width: f32, scale: f32) -> Option<Path> {
+    let s = tiny_skia::Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+    p.stroke(&s, scale.max(0.1))
 }
 
 fn outline(p: &Path, width: f32, scale: f32) -> Option<Path> {
@@ -924,7 +973,7 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
         let deep = if d.style == DecorStyle::Wall { 0.12 } else { 0.62 };
         let look = PhotoLook { tone: PhotoTone::Duo, light: c1, dark: if two { c2 } else { c1.shade(deep) }, ..Default::default() };
         let part = texture::piece(w, h, 1.0 / (u * d.scale.max(0.05)), seed);
-        let g = Geom::Image { asset, radius: 0.0, look, part, edge: None };
+        let g = Geom::Image { asset, radius: 0.0, look, part, edge: None, relief: None };
         push(c, g, Paint::Solid(c1), c.area, c.area, c.area, &Fx { alpha: fx.alpha * c1.a as f32 / 255.0, ..fx }, 0.0, out);
         return;
     }

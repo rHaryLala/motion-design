@@ -83,7 +83,7 @@ impl Effect {
             Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
             Effect::Marker | Effect::Echo => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline => !photo,
-            Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)),
+            Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)) || matches!(k, Kind::Image(i) if i.video.is_none()),
             Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
             _ => true,
         }
@@ -1544,7 +1544,13 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
         }
         Effect::Cutout => l.cutout = Some(Stroke { color: Color::hex(0xFBF4E4), width: 12.0 }),
         Effect::Relief => {
-            l.extrude = Some(Extrude { depth: 60.0, color: l.fill.c1.v.shade(0.45) });
+            let color = if photo { Color::hex(0x5A5A62) } else { l.fill.c1.v.shade(0.45) };
+            let area = motion_core::scene::content_area(l, 0.0);
+            let depth = if photo { area.w().max(area.h()) * 0.04 } else { 60.0 };
+            l.extrude = Some(Extrude { depth, color });
+            if let Kind::Image(i) = &mut l.kind {
+                i.relief = Some(Relief::default());
+            }
             if l.tilt_y.v == 0.0 && l.tilt_x.v == 0.0 && !l.tilt_y.animated() && !l.tilt_x.animated() {
                 // Vu de face, le relief serait invisible.
                 (l.tilt_x.v, l.tilt_y.v) = (-10.0, 18.0);

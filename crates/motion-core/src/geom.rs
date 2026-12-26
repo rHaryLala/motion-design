@@ -275,69 +275,66 @@ pub fn polygon(pts: &[(f32, f32)]) -> Option<Path> {
     b.finish()
 }
 
+/// Chaque contour d'un chemin, aplati en points. Un contour fermé finit où il commence.
+fn flat(path: &Path) -> Vec<Vec<(f32, f32)>> {
+    const N: usize = 12;
+    let mut out: Vec<Vec<(f32, f32)>> = Vec::new();
+    for s in path.segments() {
+        if let PathSegment::MoveTo(p) = s {
+            out.push(vec![(p.x, p.y)]);
+            continue;
+        }
+        let Some(line) = out.last_mut() else { continue };
+        let Some(&a) = line.last() else { continue };
+        let steps = (1..=N).map(|i| i as f32 / N as f32);
+        match s {
+            PathSegment::MoveTo(_) => {}
+            PathSegment::LineTo(p) => line.push((p.x, p.y)),
+            PathSegment::QuadTo(c, p) => line.extend(steps.map(|t| {
+                let u = 1.0 - t;
+                (u * u * a.0 + 2.0 * u * t * c.x + t * t * p.x, u * u * a.1 + 2.0 * u * t * c.y + t * t * p.y)
+            })),
+            PathSegment::CubicTo(c, d, p) => line.extend(steps.map(|t| {
+                let u = 1.0 - t;
+                let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                (k0 * a.0 + k1 * c.x + k2 * d.x + k3 * p.x, k0 * a.1 + k1 * c.y + k2 * d.y + k3 * p.y)
+            })),
+            PathSegment::Close => line.push(line[0]),
+        }
+    }
+    out
+}
+
+fn measure(line: &[(f32, f32)]) -> f32 {
+    line.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum()
+}
+
+/// Longueur de tous les contours mis bout à bout.
+pub fn length(path: &Path) -> f32 {
+    flat(path).iter().map(|l| measure(l)).sum()
+}
+
 /// Garde la portion initiale `part` (0..1) de chaque contour, pour l'effet de tracé.
 pub fn trim(path: &Path, part: f32) -> Option<Path> {
     let mut out = PathBuilder::new();
-    let mut contour: Vec<(f32, f32)> = Vec::new();
-    let mut flush = |c: &mut Vec<(f32, f32)>| {
-        let len = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).hypot(b.1 - a.1);
-        let total: f32 = c.windows(2).map(|w| len(w[0], w[1])).sum();
-        let mut left = total * part.clamp(0.0, 1.0);
-        if left > 0.0 {
-            out.move_to(c[0].0, c[0].1);
-            for w in c.windows(2) {
-                let l = len(w[0], w[1]);
-                if l >= left {
-                    let k = left / l.max(1e-6);
-                    out.line_to(w[0].0 + (w[1].0 - w[0].0) * k, w[0].1 + (w[1].1 - w[0].1) * k);
-                    break;
-                }
-                out.line_to(w[1].0, w[1].1);
-                left -= l;
-            }
+    for line in flat(path) {
+        let mut left = measure(&line) * part.clamp(0.0, 1.0);
+        if left <= 0.0 {
+            continue;
         }
-        c.clear();
-    };
-    const N: usize = 12;
-    for s in path.segments() {
-        match s {
-            PathSegment::MoveTo(p) => {
-                flush(&mut contour);
-                contour.push((p.x, p.y));
+        out.move_to(line[0].0, line[0].1);
+        for w in line.windows(2) {
+            let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+            let l = dx.hypot(dy);
+            if l >= left {
+                let k = left / l.max(1e-6);
+                out.line_to(w[0].0 + dx * k, w[0].1 + dy * k);
+                break;
             }
-            PathSegment::LineTo(p) => contour.push((p.x, p.y)),
-            PathSegment::QuadTo(c, p) => {
-                let a = *contour.last()?;
-                for i in 1..=N {
-                    let t = i as f32 / N as f32;
-                    let u = 1.0 - t;
-                    contour.push((
-                        u * u * a.0 + 2.0 * u * t * c.x + t * t * p.x,
-                        u * u * a.1 + 2.0 * u * t * c.y + t * t * p.y,
-                    ));
-                }
-            }
-            PathSegment::CubicTo(c, d, p) => {
-                let a = *contour.last()?;
-                for i in 1..=N {
-                    let t = i as f32 / N as f32;
-                    let u = 1.0 - t;
-                    let (k0, k1, k2, k3) =
-                        (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-                    contour.push((
-                        k0 * a.0 + k1 * c.x + k2 * d.x + k3 * p.x,
-                        k0 * a.1 + k1 * c.y + k2 * d.y + k3 * p.y,
-                    ));
-                }
-            }
-            PathSegment::Close => {
-                if let Some(&f) = contour.first() {
-                    contour.push(f);
-                }
-            }
+            out.line_to(w[1].0, w[1].1);
+            left -= l;
         }
     }
-    flush(&mut contour);
     out.finish()
 }
 

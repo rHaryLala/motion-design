@@ -1137,13 +1137,27 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
             l.cutout = None;
         }
     }
-    if let Some(e) = &mut l.extrude {
+    let lit = matches!(&l.kind, Kind::Image(i) if i.relief.is_some());
+    if l.extrude.is_some() || lit {
         let off = effect_head(ui, "Relief 3D");
-        color_row(ui, "Couleur", &mut e.color, sw);
-        num(ui, "Profondeur", &mut e.depth, 5.0..=250.0, 1.0, "");
-        e.depth = e.depth.clamp(1.0, 600.0);
+        if let Some(e) = &mut l.extrude {
+            color_row(ui, if lit { "Tranche" } else { "Couleur" }, &mut e.color, sw);
+            num(ui, "Profondeur", &mut e.depth, 5.0..=250.0, 1.0, "");
+            e.depth = e.depth.clamp(1.0, 600.0);
+        }
+        if let Kind::Image(ImageProps { relief: Some(r), .. }) = &mut l.kind {
+            anum(ui, "Lumière", &mut r.angle, at, -180.0..=180.0, 1.0, "°");
+            color_row(ui, "Sa couleur", &mut r.light, sw);
+            for (name, v, most) in [("Bords", &mut r.height, 2.0), ("Brillance", &mut r.gloss, 2.0), ("Pénombre", &mut r.dim, 1.0)] {
+                num(ui, name, v, 0.0..=most * 100.0, 100.0, " %");
+                *v = v.clamp(0.0, most);
+            }
+        }
         if off {
             l.extrude = None;
+            if let Kind::Image(i) = &mut l.kind {
+                i.relief = None;
+            }
         }
     }
     if l.blur.animated() || l.blur.v > 0.0 {
@@ -1160,7 +1174,7 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::Shine => l.shine.is_some(),
         Effect::Outline => l.stroke.is_some(),
         Effect::Cutout => l.cutout.is_some(),
-        Effect::Relief => l.extrude.is_some(),
+        Effect::Relief => l.extrude.is_some() || matches!(&l.kind, Kind::Image(i) if i.relief.is_some()),
         Effect::Blur => l.blur.animated() || l.blur.v > 0.0,
         Effect::MotionBlur => l.motion_blur,
         Effect::Gradient => matches!(l.fill.mode, FillMode::Linear | FillMode::Radial),

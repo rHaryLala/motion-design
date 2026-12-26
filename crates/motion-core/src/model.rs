@@ -6,9 +6,11 @@ use crate::captions::{Source, Track};
 use crate::cut::{Brain, Cut, CutMode, Mask, Net};
 use crate::follow::{self, Follow};
 use crate::label::LabelProps;
+use crate::outline::{self, Outline};
 use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, Motion, Preset};
 use crate::ramp::{Pace, Ramp};
+use crate::relief::{Relief, Slopes};
 use crate::video::{Shot, Video};
 use crate::want::{Want, wish};
 use base64::Engine;
@@ -19,7 +21,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet.
+/// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
 pub const FORMAT_VERSION: u32 = 13;
 
 // ---------------------------------------------------------------- couleurs
@@ -535,12 +537,15 @@ pub struct ImageProps {
     /// Sans cadre, l'image entière prend la taille du calque.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mount: Option<Mount>,
+    /// Éclairée comme un objet en relief. Son épaisseur est celle du calque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relief: Option<Relief>,
 }
 
 impl ImageProps {
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None }
     }
 }
 
@@ -884,10 +889,11 @@ pub enum Prop {
     Color2,
     Size,
     Sweep,
+    Light,
 }
 
 impl Prop {
-    pub const ALL: [Prop; 11] = [
+    pub const ALL: [Prop; 12] = [
         Prop::Pos,
         Prop::Size,
         Prop::Scale,
@@ -899,6 +905,7 @@ impl Prop {
         Prop::Color1,
         Prop::Color2,
         Prop::Sweep,
+        Prop::Light,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -913,6 +920,7 @@ impl Prop {
             Prop::Color2 => "Couleur 2",
             Prop::Size => "Taille",
             Prop::Sweep => "Portion",
+            Prop::Light => "Lumière",
         }
     }
 }
@@ -932,6 +940,7 @@ macro_rules! with_prop {
             Prop::Color2 => { let $a = $layer.c2; $body }
             Prop::Size => match $layer.size { Some($a) => $body, None => $none },
             Prop::Sweep => match $layer.sweep { Some($a) => $body, None => $none },
+            Prop::Light => match $layer.light { Some($a) => $body, None => $none },
         }
     };
 }
@@ -948,6 +957,7 @@ struct PropsRef<'a> {
     c2: &'a Anim<Color>,
     size: Option<&'a Anim<Vec2>>,
     sweep: Option<&'a Anim<f32>>,
+    light: Option<&'a Anim<f32>>,
 }
 
 struct PropsMut<'a> {
@@ -962,6 +972,7 @@ struct PropsMut<'a> {
     c2: &'a mut Anim<Color>,
     size: Option<&'a mut Anim<Vec2>>,
     sweep: Option<&'a mut Anim<f32>>,
+    light: Option<&'a mut Anim<f32>>,
 }
 
 impl Layer {
@@ -1042,10 +1053,10 @@ impl Layer {
     }
 
     fn props(&self) -> PropsRef<'_> {
-        let (size, sweep) = match &self.kind {
-            Kind::Shape(s) => (Some(&s.size), Some(&s.sweep)),
-            Kind::Image(i) => (Some(&i.size), None),
-            _ => (None, None),
+        let (size, sweep, light) = match &self.kind {
+            Kind::Shape(s) => (Some(&s.size), Some(&s.sweep), None),
+            Kind::Image(i) => (Some(&i.size), None, i.relief.as_ref().map(|r| &r.angle)),
+            _ => (None, None, None),
         };
         PropsRef {
             pos: &self.pos,
@@ -1059,14 +1070,15 @@ impl Layer {
             c2: &self.fill.c2,
             size,
             sweep,
+            light,
         }
     }
 
     fn props_mut(&mut self) -> PropsMut<'_> {
-        let (size, sweep) = match &mut self.kind {
-            Kind::Shape(s) => (Some(&mut s.size), Some(&mut s.sweep)),
-            Kind::Image(i) => (Some(&mut i.size), None),
-            _ => (None, None),
+        let (size, sweep, light) = match &mut self.kind {
+            Kind::Shape(s) => (Some(&mut s.size), Some(&mut s.sweep), None),
+            Kind::Image(i) => (Some(&mut i.size), None, i.relief.as_mut().map(|r| &mut r.angle)),
+            _ => (None, None, None),
         };
         PropsMut {
             pos: &mut self.pos,
@@ -1080,6 +1092,7 @@ impl Layer {
             c2: &mut self.fill.c2,
             size,
             sweep,
+            light,
         }
     }
 
@@ -1226,6 +1239,9 @@ impl Layer {
                     f(&mut i.look.dark);
                     f(&mut i.look.light);
                 }
+                if let Some(r) = &mut i.relief {
+                    f(&mut r.light);
+                }
                 if let Some(m) = i.mount.as_mut().filter(|m| !matches!(m.style, MountStyle::Full | MountStyle::Brush)) {
                     f(&mut m.color);
                 }
@@ -1250,6 +1266,10 @@ pub struct Asset {
     seeking: AtomicBool,
     /// Dernières découpes, par réglage et largeur.
     cuts: Mutex<Vec<(Cut, u32, Arc<Asset>)>>,
+    outline: OnceLock<Outline>,
+    shape: OnceLock<Option<tiny_skia::Path>>,
+    /// Pentes de l'image, par largeur : une par taille affichée.
+    slopes: Mutex<BTreeMap<u32, Arc<Slopes>>>,
 }
 
 /// Une découpe de photo occupe plus d'un gigaoctet pendant son calcul : jamais deux à la fois.
@@ -1324,7 +1344,28 @@ impl Asset {
             mask: OnceLock::new(),
             seeking: AtomicBool::new(false),
             cuts: Mutex::default(),
+            outline: OnceLock::new(),
+            shape: OnceLock::new(),
+            slopes: Mutex::default(),
         }
+    }
+
+    /// Sa silhouette, dans le carré de (0, 0) à (1, 1).
+    pub fn silhouette(&self) -> Option<&tiny_skia::Path> {
+        let small = || self.level(outline::scale(self.image.width(), self.image.height()));
+        self.shape.get_or_init(|| outline::silhouette(small())).as_ref()
+    }
+
+    /// Pentes de `level`, une de ses tailles.
+    pub fn slopes(&self, level: &tiny_skia::Pixmap) -> Arc<Slopes> {
+        let mut all = self.slopes.lock().unwrap();
+        all.entry(level.width()).or_insert_with(|| Arc::new(Slopes::of(level))).clone()
+    }
+
+    /// Ses traits, pour la dessiner. Cherchés une seule fois.
+    pub fn outline(&self) -> &Outline {
+        let small = || self.level(outline::scale(self.image.width(), self.image.height()));
+        self.outline.get_or_init(|| Outline::of(small()))
     }
 
     /// Sujet de la photo, s'il est déjà reconnu.

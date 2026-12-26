@@ -43,7 +43,7 @@ seule fois.
 - `Kind::Banner(BannerProps)` : `style` (`Bar`, `Boxes`, `Emblem`, `Line`, `Squares`, `Live`), `name`, `role`, `tag`, police et
   taille du nom, `paper`, `ink`, `logo`, `right`, `fit`, `draw_in`, `draw_out`. La couleur principale est celle du calque.
   L'origine est le bord gauche, au milieu : un nom plus long s'étend vers la droite (l'inverse si `right`). Posé, il dure 5 s.
-- `ImageProps::relief` : `Relief { height, thick, side, light, angle, dim, gloss }`. Les pentes viennent du contour et des
+- `ImageProps::relief` : `Relief { height, light, angle, dim, gloss }`, et l'épaisseur est celle du calque (`extrude`). Les pentes viennent du contour et des
   couleurs de l'image ; l'angle de la lumière s'anime ; l'épaisseur se voit quand l'image pivote. L'effet « Relief 3D » accepte
   les photos.
 - « Tracé » sur une photo : ses contours se dessinent au crayon, puis elle apparaît. Sur une photo « Coup de pinceau »

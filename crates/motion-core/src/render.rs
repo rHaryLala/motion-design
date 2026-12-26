@@ -5,6 +5,7 @@ use crate::cloud::Lens;
 use crate::follow;
 use crate::geom::{Box2, Proj, polygon};
 use crate::model::*;
+use crate::relief::Lit;
 use crate::scene::{self, Geom, Item, Paint, Pictures, View};
 use std::sync::{Arc, Mutex};
 use tiny_skia::{
@@ -564,15 +565,15 @@ fn raw(dst: &mut Pixmap, proj: &Proj, it: &Item, alpha: f32) {
             let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
             dst.fill_path(&path, &paint, rule, Transform::identity(), None);
         }
-        Geom::Image { asset, radius, look, part, edge: None } => {
-            photo(dst, proj, asset, *part, it.area, *radius, look, alpha)
+        Geom::Image { asset, radius, look, part, edge: None, relief } => {
+            photo(dst, proj, asset, *part, it.area, *radius, look, relief.as_ref(), alpha)
         }
-        Geom::Image { asset, radius, look, part, edge: Some(edge) } => {
+        Geom::Image { asset, radius, look, part, edge: Some(edge), relief } => {
             let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32);
             let Some((x, y, w, h)) = region(it.area.mapped(proj).grow(1.0), limit) else { return };
             let (Some(mut pm), Some(mut m)) = (Pixmap::new(w, h), Mask::new(w, h)) else { return };
             let near = proj.shifted(-x as f32, -y as f32);
-            photo(&mut pm, &near, asset, *part, it.area, *radius, look, 1.0);
+            photo(&mut pm, &near, asset, *part, it.area, *radius, look, relief.as_ref(), 1.0);
             if let Some(path) = near.path(edge) {
                 m.fill_path(&path, FillRule::Winding, true, Transform::identity());
             }
@@ -593,6 +594,7 @@ fn photo(
     area: Box2,
     radius: f32,
     look: &PhotoLook,
+    relief: Option<&Lit>,
     alpha: f32,
 ) {
     let Some(inv) = proj.inverse() else { return };
@@ -604,6 +606,8 @@ fn photo(
     let img = asset.level(scale * area.w() / (pw * asset.image.width() as f32));
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     let src = img.data();
+    let lit = relief.map(|r| (r, asset.slopes(img)));
+    let side = area.w().max(area.h()) / pw.max(ph);
     let texel = |x: i32, y: i32| -> [f32; 4] {
         let x = x.clamp(0, img.width() as i32 - 1) as usize;
         let y = y.clamp(0, img.height() as i32 - 1) as usize;
@@ -677,6 +681,9 @@ fn photo(
                 for n in 0..3 {
                     px[n] = out[n] * px[3] / 255.0;
                 }
+            }
+            if let Some((r, slopes)) = &lit {
+                r.shine(&mut px, slopes.at(iu, iv, ax, ay), ((x - cx) / side, (y - cy) / side));
             }
             let m = cover * alpha;
             let keep = 1.0 - px[3] * m / 255.0;
