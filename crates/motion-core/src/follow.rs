@@ -294,4 +294,9 @@ pub(crate) fn renumber(s: &mut Scene, pairs: &[(u64, u64)]) {
             f.on = p.1;
         }
     }
+    for f in s.camera.iter_mut().flat_map(|c| &mut c.focus) {
+        if let Some(p) = pairs.iter().find(|p| p.0 == f.on) {
+            f.on = p.1;
+        }
+    }
 }

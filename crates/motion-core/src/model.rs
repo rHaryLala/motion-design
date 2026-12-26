@@ -3,6 +3,7 @@
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::banner::BannerProps;
+use crate::camera::Camera;
 use crate::captions::{Source, Track};
 use crate::cut::{Brain, Cut, CutMode, Mask, Net};
 use crate::follow::{self, Follow};
@@ -23,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 13;
+pub const FORMAT_VERSION: u32 = 14;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -835,6 +836,12 @@ pub struct Layer {
     /// Part du chemin de la caméra où elle atteint le calque, alors à sa vraie taille. Rien : il reste devant elle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<f32>,
+    /// Profondeur sous la caméra, en distances de regard : 0 sur l'image, plus loin au-delà, devant en dessous.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub away: f32,
+    /// Collé à l'écran : la caméra ne le fait pas bouger.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 
     pub pos: Anim<Vec2>,
     /// 1 = 100 %.
@@ -992,6 +999,8 @@ impl Layer {
             end,
             follow: None,
             depth: None,
+            away: 0.0,
+            still: false,
             pos: vec2(0.0, 0.0).into(),
             scale: vec2(1.0, 1.0).into(),
             rot: 0.0.into(),
@@ -1732,6 +1741,8 @@ pub struct Scene {
     /// Chemin de la caméra à travers les calques en profondeur, en distances de regard. 0 : elle ne bouge pas.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub travel: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera>,
 }
 
 impl Scene {
@@ -1745,6 +1756,7 @@ impl Scene {
             transition: Transition::default(),
             drift: 0.0,
             travel: 0.0,
+            camera: None,
         }
     }
 
@@ -1768,6 +1780,9 @@ impl Scene {
             if (l.end - old).abs() < 1e-3 {
                 l.end = self.duration.max(l.start + 0.1);
             }
+        }
+        if let Some(c) = &mut self.camera {
+            c.stretch(old, self.duration);
         }
     }
 
@@ -2337,8 +2352,10 @@ impl Project {
             s.layers.iter_mut().filter_map(Layer::take_mut).for_each(Take::sanitize);
             let sane = |v: f32, r: std::ops::RangeInclusive<f32>| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0 };
             s.travel = sane(s.travel, crate::cloud::TRAVELS);
+            s.camera.iter_mut().for_each(Camera::sanitize);
             for l in &mut s.layers {
                 l.depth = l.depth.map(|d| sane(d, -1.0..=2.0));
+                l.away = sane(l.away, crate::camera::AWAY);
                 match &mut l.kind {
                     Kind::Label(p) => p.sanitize(),
                     Kind::Banner(p) => p.sanitize(),

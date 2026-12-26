@@ -4,6 +4,7 @@
 pub mod anim;
 pub mod audio;
 pub mod banner;
+pub mod camera;
 pub mod captions;
 pub mod cloud;
 pub mod cue;
@@ -38,6 +39,7 @@ pub mod want;
 pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
 pub use banner::{BannerProps, BannerStyle};
+pub use camera::{Camera, Focus, Make, Move, Pose};
 pub use captions::{Caption, Look, Shown, Source, Style};
 pub use cue::{Cue, Hook};
 pub use cut::{Cut, CutMode, Touch};

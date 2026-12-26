@@ -1,5 +1,7 @@
 //! La traversée : la caméra d'une scène avance, et ses calques en profondeur grossissent, se troublent puis sortent.
 
+use crate::camera::Eye;
+use crate::geom::Proj;
 use crate::model::*;
 
 /// Part de la scène où la caméra s'arrête, pour laisser lire ce qui reste.
@@ -21,10 +23,12 @@ pub struct Lens {
     /// Flou, en pixels du projet.
     pub blur: f32,
     pub alpha: f32,
+    /// Vue de la caméra libre, qui tourne et se déplace. Rien : elle ne fait que grossir.
+    pub eye: Option<Eye>,
 }
 
 impl Lens {
-    pub const FLAT: Lens = Lens { zoom: 1.0, blur: 0.0, alpha: 1.0 };
+    pub const FLAT: Lens = Lens { zoom: 1.0, blur: 0.0, alpha: 1.0, eye: None };
 
     /// À quelle distance s'est arrêté le regard. Rien : le calque est passé.
     fn at(distance: f32, blur: f32) -> Option<Lens> {
@@ -32,16 +36,31 @@ impl Lens {
             zoom: 1.0 / distance,
             blur: blur * (SOFT / distance - 1.0).clamp(0.0, 1.5),
             alpha: ((distance - GONE) / (FADE - GONE)).min(1.0),
+            eye: None,
         })
+    }
+
+    /// Du projet à l'image, dont le centre est `c`, pour ce qui est dans le plan du calque.
+    pub fn plane(self, c: (f32, f32)) -> Proj {
+        match self.eye {
+            Some(e) => e.plane(c),
+            None => Proj([self.zoom, 0.0, c.0 * (1.0 - self.zoom), 0.0, self.zoom, c.1 * (1.0 - self.zoom), 0.0, 0.0, 1.0]),
+        }
     }
 
     /// Point du projet montré à l'endroit `at` de l'image, dont le centre est `c`.
     pub fn under(self, at: (f32, f32), c: (f32, f32)) -> (f32, f32) {
+        if let Some(e) = self.eye {
+            return e.plane(c).inverse().map_or(at, |i| Proj::unmap(&i, at.0, at.1));
+        }
         ((at.0 - c.0) / self.zoom + c.0, (at.1 - c.1) / self.zoom + c.1)
     }
 
     /// L'inverse : où se montre un point du projet.
     pub fn over(self, p: (f32, f32), c: (f32, f32)) -> (f32, f32) {
+        if let Some(e) = self.eye {
+            return e.plane(c).map(p.0, p.1);
+        }
         ((p.0 - c.0) * self.zoom + c.0, (p.1 - c.1) * self.zoom + c.1)
     }
 }
@@ -50,7 +69,7 @@ impl Layer {
     /// Change la caméra qui montre le calque, sans que rien ne bouge à l'écran.
     pub fn view_from(&mut self, old: Lens, new: Lens, c: (f32, f32)) {
         let k = old.zoom / new.zoom;
-        if k == 1.0 {
+        if k == 1.0 && old.eye == new.eye {
             return;
         }
         self.pos.map(|p| {
@@ -68,7 +87,7 @@ impl Project {
 
     /// Comment la caméra de la scène montre un calque. Rien : il est derrière elle.
     pub fn lens(&self, s: &Scene, l: &Layer, lt: f64) -> Option<Lens> {
-        s.lens(l, lt, self.width.min(self.height) as f32)
+        s.lens(l, lt, self.width as f32, self.height as f32)
     }
 }
 
@@ -99,9 +118,12 @@ impl Scene {
     }
 
     /// Comment la caméra montre un calque, `lt` secondes après le début de la scène. Rien : il est derrière elle.
-    pub fn lens(&self, l: &Layer, lt: f64, short: f32) -> Option<Lens> {
+    pub fn lens(&self, l: &Layer, lt: f64, w: f32, h: f32) -> Option<Lens> {
+        if let Some(c) = self.eye() {
+            return self.seen(c, l, lt, w, h);
+        }
         match self.depth_of(l) {
-            Some(d) if self.travel > 0.0 => Lens::at(1.0 + self.travel * (d - self.advance(lt)), short * 0.022),
+            Some(d) if self.travel > 0.0 => Lens::at(1.0 + self.travel * (d - self.advance(lt)), w.min(h) * 0.022),
             _ => Some(Lens::FLAT),
         }
     }
@@ -109,10 +131,11 @@ impl Scene {
     /// Ordre du dessin. Les calques en profondeur prennent les places qu'ils occupent, du plus loin au plus proche.
     pub fn order(&self) -> Vec<usize> {
         let mut all: Vec<usize> = (0..self.layers.len()).collect();
-        if self.travel <= 0.0 {
+        if self.travel <= 0.0 && self.camera.is_none() {
             return all;
         }
-        let deep: Vec<(usize, f32)> = all.iter().filter_map(|i| Some((*i, self.depth_of(&self.layers[*i])?))).collect();
+        let far = |l: &Layer| if self.travel > 0.0 { self.depth_of(l) } else { self.away_of(l) };
+        let deep: Vec<(usize, f32)> = all.iter().filter_map(|i| Some((*i, far(&self.layers[*i])?))).collect();
         let mut far = deep.clone();
         far.sort_by(|a, b| b.1.total_cmp(&a.1));
         for ((place, _), (i, _)) in deep.iter().zip(far) {
@@ -193,7 +216,7 @@ mod tests {
     #[test]
     fn a_card_has_its_own_size_when_the_camera_reaches_it() {
         let s = scene(6.0, &[Some(0.4)]);
-        let at = |t: f64| s.lens(&s.layers[0], t, 1080.0);
+        let at = |t: f64| s.lens(&s.layers[0], t, 1920.0, 1080.0);
         let t = s.reached(0.4);
         assert!(t > 1.0 && (at(t).unwrap().zoom - 1.0).abs() < 1e-3);
         assert!((s.advance(t) - 0.4).abs() < 1e-4);
@@ -210,10 +233,10 @@ mod tests {
     #[test]
     fn without_a_journey_nothing_changes() {
         let s = scene(0.0, &[Some(0.9), None, Some(0.1)]);
-        assert!(s.layers.iter().all(|l| s.lens(l, 5.0, 1080.0) == Some(Lens::FLAT)));
+        assert!(s.layers.iter().all(|l| s.lens(l, 5.0, 1920.0, 1080.0) == Some(Lens::FLAT)));
         assert_eq!(s.order(), [0, 1, 2]);
         let s = scene(5.0, &[None]);
-        assert_eq!(s.lens(&s.layers[0], 5.0, 1080.0), Some(Lens::FLAT));
+        assert_eq!(s.lens(&s.layers[0], 5.0, 1920.0, 1080.0), Some(Lens::FLAT));
     }
 
     #[test]
@@ -226,8 +249,8 @@ mod tests {
     fn the_camera_stops_before_the_end() {
         let s = scene(5.0, &[Some(1.0)]);
         assert_eq!((s.advance(-1.0), s.advance(0.0), s.advance(8.8), s.advance(10.0)), (0.0, 0.0, 1.0, 1.0));
-        assert_eq!(s.lens(&s.layers[0], 9.5, 1080.0), Some(Lens::FLAT));
-        assert!((s.lens(&s.layers[0], 0.0, 1080.0).unwrap().zoom - 1.0 / 6.0).abs() < 1e-3);
+        assert_eq!(s.lens(&s.layers[0], 9.5, 1920.0, 1080.0), Some(Lens::FLAT));
+        assert!((s.lens(&s.layers[0], 0.0, 1920.0, 1080.0).unwrap().zoom - 1.0 / 6.0).abs() < 1e-3);
     }
 
     #[test]
@@ -281,7 +304,7 @@ mod tests {
         let (w, x, y) = lit(&p, p.scenes[0].reached(0.5)).unwrap();
         assert!((w - 25.0).abs() < 2.0 && (x - 290.0).abs() < 1.0 && (y - 135.0).abs() < 1.0, "{w} {x} {y}");
         let (w0, x0, _) = lit(&p, 0.0).unwrap();
-        let z = p.scenes[0].lens(&p.scenes[0].layers[0], 0.0, 1080.0).unwrap().zoom;
+        let z = p.scenes[0].lens(&p.scenes[0].layers[0], 0.0, 1920.0, 1080.0).unwrap().zoom;
         assert!((w0 - 25.0 * z).abs() < 2.0 && (x0 - 240.0 - 50.0 * z).abs() < 1.0, "{w0} {x0} {z}");
         assert!(lit(&p, 9.5).is_none(), "passée derrière la caméra");
         // Sans avancée, l'image est exactement celle d'un calque ordinaire.

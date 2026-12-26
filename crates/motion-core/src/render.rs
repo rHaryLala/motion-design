@@ -212,9 +212,8 @@ fn disc(p: &Project, s: &Scene, next: &Scene, lt: f64, view: View) -> (Color, f3
     };
     let sized = s.layers.iter().filter(round).filter_map(|l| {
         let t = lt - l.start;
-        let lens = s.lens(l, lt, view.w.min(view.h))?;
-        let view = View { zoom: view.zoom * lens.zoom, ..view };
-        let b = scene::place(p, l, t, view);
+        let lens = s.lens(l, lt, view.w, view.h)?;
+        let b = scene::place(p, l, t, view.through(&lens));
         Some((l.fill.c1.at(t), (b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0, b.w().min(b.h()) / 2.0))
     });
     sized.max_by(|a, b| a.3.total_cmp(&b.3)).unwrap_or_else(|| {
@@ -268,8 +267,8 @@ fn mosaic(dst: &mut Pixmap, next: &Pixmap, q: f32, dir: Dir, seed: u32, (cols, r
 
 fn content(dst: &mut Pixmap, p: &Project, s: &Scene, lt: f64, view: View, o: &Options) {
     for l in s.order().into_iter().map(|i| &s.layers[i]).filter(|l| l.active_at(lt)) {
-        if let Some(lens) = s.lens(l, lt, view.w.min(view.h)) {
-            layer(dst, p, l, lt - l.start, view, lens, o);
+        if let Some(lens) = s.lens(l, lt, view.w, view.h) {
+            layer(dst, p, s, l, lt - l.start, view, lens, o);
         }
     }
 }
@@ -314,7 +313,7 @@ fn blend_mode(b: Blend) -> BlendMode {
 /// Étendue réellement visible d'un élément, en pixels de sortie.
 fn ink(it: &Item) -> Box2 {
     let mut b = it.area.mapped(&it.proj).grow(it.blur * 3.0 + 1.5);
-    if let Some(c) = it.clip {
+    if let Some(c) = &it.clip {
         let mut k = Box2::EMPTY;
         c.iter().for_each(|p| k.add(p.0, p.1));
         b = Box2::new(b.x0.max(k.x0), b.y0.max(k.y0), b.x1.min(k.x1), b.y1.min(k.y1));
@@ -334,8 +333,9 @@ fn region(b: Box2, limit: Box2) -> Option<(i32, i32, u32, u32)> {
     Some((x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
-fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, lens: Lens, o: &Options) {
-    let view = View { zoom: view.zoom * lens.zoom, ..view };
+#[allow(clippy::too_many_arguments)]
+fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View, lens: Lens, o: &Options) {
+    let view = bare.through(&lens);
     let opacity = follow::resolve(p, l, t).opacity.at(t).clamp(0.0, 1.0) * lens.alpha;
     if opacity <= 0.001 {
         return;
@@ -344,7 +344,7 @@ fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, lens: Len
     if items.is_empty() {
         return;
     }
-    let k = view.k * view.zoom;
+    let k = view.pen();
 
     // Flou de mouvement : on compare la position au début et à la fin de l'ouverture.
     let mut sweep: Option<(f32, f32)> = None;
@@ -357,7 +357,9 @@ fn layer(dst: &mut Pixmap, p: &Project, l: &Layer, t: f64, view: View, lens: Len
         let end = l.len() - 1e-4;
         // Une vidéo garde la même image pendant toute l'ouverture : elle a déjà son propre flou.
         let moved = |dt: f64| {
-            let mut v = scene::build(p, l, (t + dt).min(end), View { pictures: Pictures::Skip, ..view });
+            // La caméra aussi a bougé.
+            let then = lens.eye.and_then(|_| s.lens(l, l.start + t + dt, view.w, view.h)).map_or(view, |z| bare.through(&z));
+            let mut v = scene::build(p, l, (t + dt).min(end), View { pictures: Pictures::Skip, ..then });
             for (a, b) in v.iter_mut().zip(&items) {
                 if matches!(a.geom, Geom::Image { .. }) {
                     a.geom = b.geom.clone();
@@ -591,8 +593,8 @@ fn item(dst: &mut Pixmap, off: (f32, f32), it: &Item, alpha: f32) {
     if it.blur >= 0.4 {
         blur_pixmap(&mut pm, it.blur);
     }
-    if let (Some(c), Some(mut m)) = (it.clip, Mask::new(w, h)) {
-        if let Some(path) = polygon(&c.map(|p| (p.0 - o.0, p.1 - o.1))) {
+    if let (Some(c), Some(mut m)) = (&it.clip, Mask::new(w, h)) {
+        if let Some(path) = polygon(&c.iter().map(|p| (p.0 - o.0, p.1 - o.1)).collect::<Vec<_>>()) {
             m.fill_path(&path, FillRule::Winding, true, Transform::identity());
         }
         pm.apply_mask(&m);
@@ -672,6 +674,8 @@ fn photo(
     alpha: f32,
 ) {
     let Some(inv) = proj.inverse() else { return };
+    // Une partie de l'image est derrière la caméra.
+    let crossed = !area.corners().iter().all(|c| proj.faces(c.0, c.1));
     let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32);
     let Some((x0, y0, w, h)) = region(area.mapped(proj).grow(1.0), limit) else { return };
     let (cx, cy) = area.center();
@@ -703,7 +707,11 @@ fn photo(
     for py in y0..y0 + h as i32 {
         let row = &mut data[py as usize * stride..][x0 as usize * 4..(x0 as usize + w as usize) * 4];
         for (i, d) in row.chunks_exact_mut(4).enumerate() {
-            let (x, y) = Proj::unmap(&inv, x0 as f32 + i as f32 + 0.5, py as f32 + 0.5);
+            let at = (x0 as f32 + i as f32 + 0.5, py as f32 + 0.5);
+            if crossed && inv.ahead(at.0, at.1).is_none() {
+                continue;
+            }
+            let (x, y) = Proj::unmap(&inv, at.0, at.1);
             // Distance au bord du rectangle arrondi, pour un contour lisse.
             let (ex, ey) = ((x - cx).abs() - hw + radius, (y - cy).abs() - hh + radius);
             let far = ex.max(ey);

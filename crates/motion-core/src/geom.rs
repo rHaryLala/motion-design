@@ -3,7 +3,7 @@
 use tiny_skia::{Path, PathBuilder, PathSegment, Transform};
 
 /// Transformation affine 3D, en colonnes : x, y, z puis translation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct M3 {
     pub x: [f32; 3],
     pub y: [f32; 3],
@@ -162,6 +162,38 @@ impl Proj {
         Some(Proj(m.map(|v| v * k)))
     }
 
+    /// Ce point est-il devant la caméra ?
+    pub fn faces(&self, x: f32, y: f32) -> bool {
+        self.0[6] * x + self.0[7] * y + self.0[8] > NEAR
+    }
+
+    /// Un inverse : point du plan sous un pixel. Rien si le regard ne rencontre le plan que dans son dos.
+    pub fn ahead(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let w = self.0[6] * x + self.0[7] * y + self.0[8];
+        (w > 1e-6 && w <= 1.0 / NEAR).then(|| Proj::unmap(self, x, y))
+    }
+
+    /// Ce polygone vu par la caméra. Ce qui est derrière elle est coupé.
+    pub fn poly(&self, pts: &[(f32, f32)]) -> Vec<(f32, f32)> {
+        if pts.iter().all(|p| self.faces(p.0, p.1)) {
+            return pts.iter().map(|p| self.map(p.0, p.1)).collect();
+        }
+        let far = |p: (f32, f32)| self.0[6] * p.0 + self.0[7] * p.1 + self.0[8] - NEAR;
+        let mut out = Vec::with_capacity(pts.len() + 2);
+        for (i, &b) in pts.iter().enumerate() {
+            let a = pts[(i + pts.len() - 1) % pts.len()];
+            let (u, v) = (far(a), far(b));
+            if (u > 0.0) != (v > 0.0) {
+                let k = u / (u - v);
+                out.push(self.map(a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k));
+            }
+            if v > 0.0 {
+                out.push(self.map(b.0, b.1));
+            }
+        }
+        out
+    }
+
     /// Point du calque qui se trouve sous un pixel (sans la borne de sécurité de `map`).
     pub fn unmap(inv: &Proj, x: f32, y: f32) -> (f32, f32) {
         let h = &inv.0;
@@ -175,6 +207,15 @@ impl Proj {
             return p.clone().transform(t);
         }
         let mut b = PathBuilder::with_capacity(p.len(), p.points().len());
+        if !p.points().iter().all(|q| self.faces(q.x, q.y)) {
+            for line in flat(p) {
+                for (i, q) in self.poly(&line).into_iter().enumerate() {
+                    if i == 0 { b.move_to(q.0, q.1) } else { b.line_to(q.0, q.1) }
+                }
+                b.close();
+            }
+            return b.finish();
+        }
         for s in p.segments() {
             match s {
                 PathSegment::MoveTo(a) => {
@@ -250,8 +291,7 @@ impl Box2 {
     }
     pub fn mapped(&self, p: &Proj) -> Box2 {
         let mut b = Box2::EMPTY;
-        for (x, y) in self.corners() {
-            let q = p.map(x, y);
+        for q in p.poly(&self.corners()) {
             b.add(q.0, q.1);
         }
         b

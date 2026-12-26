@@ -18,16 +18,18 @@ pub enum Ease {
     Bounce,
     Elastic,
     Hold,
+    Settle,
 }
 
 impl Ease {
-    pub const ALL: [Ease; 10] = [
+    pub const ALL: [Ease; 11] = [
         Ease::Smooth,
         Ease::Linear,
         Ease::In,
         Ease::Out,
         Ease::Snappy,
         Ease::OutExpo,
+        Ease::Settle,
         Ease::Back,
         Ease::Bounce,
         Ease::Elastic,
@@ -46,6 +48,7 @@ impl Ease {
             Ease::Bounce => "Rebond",
             Ease::Elastic => "Élastique",
             Ease::Hold => "Saut (sans transition)",
+            Ease::Settle => "Rapide puis lente",
         }
     }
 
@@ -101,6 +104,8 @@ impl Ease {
                 2f32.powf(-10.0 * p) * ((p * 10.0 - 0.75) * c).sin() + 1.0
             }
             Ease::Hold => 0.0,
+            // Presque arrivée tout de suite, elle finit en glissant doucement.
+            Ease::Settle => 0.8 * (1.0 - (-8.0 * p).exp()) / (1.0 - (-8f32).exp()) + 0.2 * p,
         }
     }
 }

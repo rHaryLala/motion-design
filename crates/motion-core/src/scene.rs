@@ -1,6 +1,8 @@
 //! Traduit un calque à un instant donné en une liste d'éléments à dessiner.
 
 use crate::banner::{Act, BannerProps, Tone};
+use crate::camera::Eye;
+use crate::cloud::Lens;
 use crate::cut::Cut;
 use crate::detail;
 use crate::follow;
@@ -18,6 +20,9 @@ use std::sync::{Arc, LazyLock};
 use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Transform};
 
 pub type Pt = (f32, f32);
+
+/// Distance de l'œil à l'image, par rapport à son plus grand côté.
+pub(crate) const FOCAL: f32 = 1.1;
 
 #[derive(Clone, Debug)]
 pub enum Paint {
@@ -44,7 +49,7 @@ pub struct Item {
     /// Flou en pixels de sortie.
     pub blur: f32,
     /// Zone visible, en pixels de sortie.
-    pub clip: Option<[Pt; 4]>,
+    pub clip: Option<Vec<Pt>>,
     /// 1 = tout blanc.
     pub flash: f32,
 }
@@ -59,6 +64,8 @@ pub struct View {
     pub dx: f32,
     pub dy: f32,
     pub zoom: f32,
+    /// Ce que la caméra de la scène voit du calque dessiné. Rien : il est à plat, face à elle.
+    pub eye: Option<Eye>,
     pub pictures: Pictures,
 }
 
@@ -76,14 +83,33 @@ pub enum Pictures {
 impl View {
     pub fn new(p: &Project, k: f32) -> View {
         let (w, h) = (p.width as f32, p.height as f32);
-        View { k, w, h, dx: 0.0, dy: 0.0, zoom: 1.0, pictures: Pictures::Exact }
+        View { k, w, h, dx: 0.0, dy: 0.0, zoom: 1.0, eye: None, pictures: Pictures::Exact }
+    }
+
+    /// Le même cadrage, à travers la caméra de la scène.
+    pub fn through(self, lens: &Lens) -> View {
+        match lens.eye {
+            Some(e) => View { eye: Some(e), ..self },
+            None => View { zoom: self.zoom * lens.zoom, ..self },
+        }
+    }
+
+    /// Pixels de sortie par point du projet, sur le calque : pour l'épaisseur des traits et la finesse des images.
+    pub fn pen(&self) -> f32 {
+        self.k * self.zoom * self.eye.map_or(1.0, |e| e.mag)
     }
 
     fn focal(&self) -> f32 {
-        self.w.max(self.h) * 1.1
+        self.w.max(self.h) * FOCAL
     }
 
     fn proj(&self, m: &M3, depth: f32, pos: Vec2) -> Proj {
+        if let Some(e) = &self.eye {
+            let at = M3 { t: m.apply([0.0, 0.0, depth]), ..*m };
+            let (x, y) = (self.w / 2.0, self.h / 2.0);
+            let a = e.look(&at, pos.x - x, pos.y - y);
+            return Proj::new(&a, 0.0, self.focal(), self.k * self.zoom * e.zoom, (x + self.dx) * self.k, (y + self.dy) * self.k);
+        }
         let x = (pos.x - self.w / 2.0) * self.zoom + self.w / 2.0 + self.dx;
         let y = (pos.y - self.h / 2.0) * self.zoom + self.h / 2.0 + self.dy;
         Proj::new(m, depth, self.focal(), self.k * self.zoom, x * self.k, y * self.k)
@@ -114,7 +140,7 @@ fn ticker_area(p: &TextProps) -> Box2 {
     Box2::centered(p.ticker_width.max(10.0), p.size * 1.3)
 }
 
-fn layer_matrix(l: &Layer, t: f64) -> M3 {
+pub(crate) fn layer_matrix(l: &Layer, t: f64) -> M3 {
     let s = l.scale.at(t);
     M3::rotate(l.tilt_x.at(t), l.tilt_y.at(t), l.rot.at(t)).after(&M3::scale(s.x, s.y))
 }
@@ -181,6 +207,8 @@ struct Ctx<'a> {
 /// Éléments du calque `l`, `t` secondes après son début, du plus lointain au plus proche.
 pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
     let l = &*follow::resolve(p, l, t);
+    let longer = view.eye.and_then(|e| e.spill(l, t, view.w, view.h));
+    let l = longer.as_ref().unwrap_or(l);
     let area = content_area(l, t);
     let mut base = layer_matrix(l, t);
     let step = match &l.kind {
@@ -234,7 +262,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                 let (_, p) = framed(i, area, w as f32, h as f32);
                 let (pw, ph) = ((p[2] - p[0]) * w as f32, (p[3] - p[1]) * h as f32);
                 let (x, y) = (window.w() * s.x * fx.sx / pw, window.h() * s.y * fx.sy / ph);
-                view.k * view.zoom * x.abs().max(y.abs())
+                view.pen() * x.abs().max(y.abs())
             };
             let asset = match &i.video {
                 None => p.assets.get(&i.asset).map(|a| if i.light { a.bright().unwrap_or(a) } else { a }).map(|a| match view.pictures {
@@ -292,7 +320,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                     let fx = Fx { alpha: fx.alpha * (1.0 - there).min(1.0), ..fx };
                     for (color, path) in a.outline().drawn((fx.draw / 0.78).min(1.0), at) {
                         let pen = own.map_or(color, |s| s.color);
-                        if let Some(line) = pencil(&path, width, view.k * view.zoom) {
+                        if let Some(line) = pencil(&path, width, view.pen()) {
                             let ink = Box2::of_path(&line);
                             push(&c, Geom::Path(Arc::new(line), false), Paint::Solid(pen), ink, area, area, &fx, 0.0, &mut out);
                         }
@@ -605,7 +633,7 @@ fn push(
     }
     let clip = clip.map(|b| {
         let q = c.view.proj(&c.base, 0.0, c.pos);
-        b.corners().map(|(x, y)| q.map(x, y))
+        q.poly(&b.corners())
     });
     out.push(Item {
         geom,
@@ -613,7 +641,7 @@ fn push(
         proj: c.view.proj(&m, depth, c.pos),
         area,
         alpha: fx.alpha,
-        blur: fx.blur * c.view.k * c.view.zoom,
+        blur: fx.blur * c.view.pen(),
         clip,
         flash: fx.flash,
     });
@@ -686,7 +714,7 @@ fn vector(c: &Ctx, b: &Bit, clip_frame: bool, out: &mut Vec<Item>) {
     let auto = || (l.fill.c1.at(c.t), (c.area.h() * 0.012).clamp(1.5, 8.0));
     if let Some((color, width)) = own.or_else(|| drawing.then(auto)) {
         let src = if drawing { trim(&b.path, fx.draw).map(Arc::new) } else { Some(b.path.clone()) };
-        if let Some(path) = src.and_then(|p| outline(&p, width, c.view.k * c.view.zoom)) {
+        if let Some(path) = src.and_then(|p| outline(&p, width, c.view.pen())) {
             let area = Box2::of_path(&path);
             put(Geom::Path(Arc::new(path), false), Paint::Solid(color), area, &fx, 0.0);
         }
@@ -696,7 +724,7 @@ fn vector(c: &Ctx, b: &Bit, clip_frame: bool, out: &mut Vec<Item>) {
 /// Le point, le trait, le bandeau, puis les textes : ils arrivent dans cet ordre et repartent à l'envers.
 fn label_items(c: &Ctx, p: &LabelProps, out: &mut Vec<Item>) {
     let plan = p.plan();
-    let (l, k) = (c.l, c.view.k * c.view.zoom);
+    let (l, k) = (c.l, c.view.pen());
     let done = p.drawn(c.t, l.len(), l.enter.is_none(), l.exit.is_none());
     let fx = fx_at(c, &[0; 4], plan.area, plan.area);
     let from = if p.left { Dir::Right } else { Dir::Left };
