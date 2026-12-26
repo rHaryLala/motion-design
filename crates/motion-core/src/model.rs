@@ -2,6 +2,7 @@
 
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
+use crate::banner::BannerProps;
 use crate::captions::{Source, Track};
 use crate::cut::{Brain, Cut, CutMode, Mask, Net};
 use crate::follow::{self, Follow};
@@ -809,6 +810,7 @@ pub enum Kind {
     Globe(GlobeProps),
     Decor(DecorProps),
     Label(LabelProps),
+    Banner(BannerProps),
 }
 
 // ---------------------------------------------------------------- calque
@@ -1020,7 +1022,11 @@ impl Layer {
 
     /// Instant de la scène où l'entrée est finie : le calque y est au repos.
     pub fn rest_time(&self) -> f64 {
-        let own = if let Kind::Label(k) = &self.kind { k.draw_in as f64 } else { 0.0 };
+        let own = match &self.kind {
+            Kind::Label(k) => k.draw_in as f64,
+            Kind::Banner(b) => b.draw_in as f64,
+            _ => 0.0,
+        };
         let e = self.entrance().map_or(own, |(_, b)| b as f64);
         // Une entrée très longue ne doit pas mener dans la sortie.
         let out = self.len() - self.exit.as_ref().map_or(0.0, |m| m.dur as f64) - 0.05;
@@ -1198,6 +1204,9 @@ impl Layer {
         if let (Kind::Label(first), Kind::Label(second)) = (&mut self.kind, &mut b.kind) {
             (first.draw_out, second.draw_in) = (0.0, 0.0);
         }
+        if let (Kind::Banner(first), Kind::Banner(second)) = (&mut self.kind, &mut b.kind) {
+            (first.draw_out, second.draw_in) = (0.0, 0.0);
+        }
         Some(b)
     }
 
@@ -1229,6 +1238,10 @@ impl Layer {
             Kind::Label(p) => {
                 f(&mut p.ink);
                 f(&mut p.line);
+            }
+            Kind::Banner(b) => {
+                f(&mut b.paper);
+                f(&mut b.ink);
             }
             Kind::Globe(g) => {
                 f(&mut g.ocean);
@@ -2056,8 +2069,10 @@ impl Project {
             for l in &mut s.layers {
                 let id = self.new_id();
                 pairs.push((std::mem::replace(&mut l.id, id), id));
-                if let Kind::Image(i) = &mut l.kind {
-                    i.asset = asset_ids.get(&i.asset).copied().unwrap_or(0);
+                match &mut l.kind {
+                    Kind::Image(i) => i.asset = asset_ids.get(&i.asset).copied().unwrap_or(0),
+                    Kind::Banner(b) => b.logo = b.logo.and_then(|id| asset_ids.get(&id).copied()),
+                    _ => {}
                 }
             }
             follow::renumber(&mut s, &pairs);
@@ -2207,6 +2222,7 @@ impl Project {
             .flat_map(|s| &s.layers)
             .filter_map(|l| match &l.kind {
                 Kind::Image(i) => Some(i.asset),
+                Kind::Banner(b) => b.logo,
                 _ => None,
             })
             .collect();
@@ -2288,6 +2304,7 @@ impl Project {
                 l.depth = l.depth.map(|d| sane(d, -1.0..=2.0));
                 match &mut l.kind {
                     Kind::Label(p) => p.sanitize(),
+                    Kind::Banner(p) => p.sanitize(),
                     Kind::Text(p) => {
                         if let Some(n) = &mut p.next {
                             (n.at, n.dur) = (sane(n.at, 0.0..=3600.0), sane(n.dur, 0.05..=60.0).max(0.05));

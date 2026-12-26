@@ -619,6 +619,7 @@ fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
             let t = if at.x > track.left() { ax.t(at.x) } else { 0.0 };
             let id = app.doc.insert(e, None, (t * 20.0).round() / 20.0);
             app.doc.move_layer(id, slot);
+            app.write_name(id);
             if e == Element::Label {
                 app.ask_object(id);
             }

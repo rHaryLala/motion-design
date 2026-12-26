@@ -118,6 +118,7 @@ pub fn kind_color(k: &Kind) -> Color32 {
         Kind::Globe(_) => Color32::from_rgb(0x4C, 0x92, 0xFF),
         Kind::Decor(_) => Color32::from_rgb(0xE3, 0xB3, 0x35),
         Kind::Label(_) => Color32::from_rgb(0xF0, 0x5A, 0x5A),
+        Kind::Banner(_) => Color32::from_rgb(0x7F, 0xC2, 0x5A),
     }
 }
 
@@ -130,6 +131,7 @@ pub fn kind_icon(k: &Kind) -> Icon {
         Kind::Globe(_) => Icon::Globe,
         Kind::Decor(_) => Icon::Spark,
         Kind::Label(_) => Icon::Tag,
+        Kind::Banner(_) => Icon::Badge,
     }
 }
 
@@ -167,6 +169,7 @@ pub enum Icon {
     SpeakerOff,
     /// Un titre relié à un point.
     Tag,
+    Badge,
     /// Deux lignes de texte dans un cadre.
     Caption,
     ZoomIn,
@@ -201,6 +204,11 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
         p.add(egui::Shape::line(v, st));
     };
     match i {
+        Icon::Badge => {
+            full(&[(3.0, 6.0), (5.6, 6.0), (5.6, 18.0), (3.0, 18.0)]);
+            line(&[(9.0, 8.6), (21.0, 8.6)]);
+            closed(&[(8.6, 12.8), (17.5, 12.8), (17.5, 17.4), (8.6, 17.4)]);
+        }
         Icon::Tag => {
             arc(6.0, 18.0, 2.6, 0.0, 360.0);
             line(&[(8.0, 16.0), (13.0, 11.0), (21.5, 11.0)]);

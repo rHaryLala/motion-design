@@ -79,7 +79,7 @@ impl Effect {
     pub fn suits(self, k: &Kind) -> bool {
         let photo = matches!(k, Kind::Image(_));
         match self {
-            Effect::Outline if matches!(k, Kind::Label(_)) => false,
+            Effect::Outline if matches!(k, Kind::Label(_) | Kind::Banner(_)) => false,
             Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
             Effect::Marker | Effect::Echo => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline => !photo,
@@ -98,6 +98,8 @@ pub enum Element {
     Ticker,
     /// Un titre relié par un trait à un point posé sur un objet.
     Label,
+    /// Le nom et la fonction d'une personne, en bas d'une vidéo.
+    Banner(BannerStyle),
     Shape(ShapeKind),
     Decor(DecorStyle),
     Globe,
@@ -113,6 +115,7 @@ impl Element {
             Element::Text => "Texte",
             Element::Ticker => "Bandeau défilant",
             Element::Label => "Étiquette",
+            Element::Banner(b) => BannerStyle::ALL.iter().find(|x| x.0 == b).unwrap().1,
             Element::Shape(s) => s.label(),
             Element::Decor(d) => d.label(),
             Element::Globe => "Globe",
@@ -165,6 +168,14 @@ impl Drag {
 }
 
 const HISTORY: usize = 200;
+
+/// Temps qu'un nom reste à l'image, en secondes.
+const BANNER: f64 = 5.0;
+
+/// Ombre d'un texte posé à même une vidéo : sur une image claire, un trait blanc en a besoin.
+fn soft_shadow(u: f32) -> Shadow {
+    Shadow { color: Color::BLACK.alpha(110), offset: vec2(0.0, u * 0.003), blur: u * 0.013 }
+}
 
 pub struct Doc {
     pub project: Project,
@@ -589,6 +600,13 @@ impl Doc {
                 let at = at.unwrap_or(vec2(w / 2.0, h / 2.0));
                 (Kind::Label(LabelProps::fresh(at, (w, h))), Fill::solid(Color::hex(0xF6C52A)))
             }
+            Element::Banner(style) => {
+                let mut b = BannerProps::fresh(style, w, h);
+                if style == BannerStyle::Emblem {
+                    b.logo = Some(self.project.keep_asset(templates::logo()));
+                }
+                (Kind::Banner(b), Fill::solid(self.vivid().unwrap_or(templates::BLUE)))
+            }
             Element::Shape(k) => {
                 let (sw, sh) = match k {
                     ShapeKind::Line => (u * 0.5, u * 0.008),
@@ -670,13 +688,20 @@ impl Doc {
             }
         };
         let end = self.scene().duration;
-        let start = if t > end - 0.3 { 0.0 } else { t.max(0.0) };
+        let mut start = if t > end - 0.3 { 0.0 } else { t.max(0.0) };
+        let mut stop = end;
+        if matches!(e, Element::Banner(_)) {
+            // Un nom reste cinq secondes à l'image, puis repart. Près de la fin, il commence un peu plus tôt.
+            start = t.clamp(0.0, (end - BANNER / 2.0).max(0.0));
+            stop = (start + BANNER).min(end);
+        }
         // Un texte porte son contenu comme nom, et le suivra quand on l'écrira.
         let name = match &kind {
             Kind::Text(p) if p.ticker == 0.0 => p.text.clone(),
+            Kind::Banner(b) => b.name.clone(),
             _ => e.label().to_string(),
         };
-        let mut l = Layer::new(id, &name, kind, start, end);
+        let mut l = Layer::new(id, &name, kind, start, stop);
         l.fill = fill;
         l.pos = at.filter(|_| !full).unwrap_or(vec2(w / 2.0, h / 2.0)).into();
         if let Kind::Text(p) = &mut l.kind
@@ -686,7 +711,21 @@ impl Doc {
         }
         if e == Element::Label {
             // Sur une vidéo claire, un trait blanc a besoin d'une ombre.
-            l.shadow = Some(Shadow { color: Color::BLACK.alpha(110), offset: vec2(0.0, u * 0.003), blur: u * 0.013 });
+            l.shadow = Some(soft_shadow(u));
+        }
+        if let Kind::Banner(b) = &mut l.kind {
+            l.shadow = b.style.is_bare().then(|| soft_shadow(u));
+            // Lâché du côté droit, il s'aligne à droite : un nom plus long s'étend vers le milieu.
+            b.right = at.is_some_and(|p| p.x > w * 0.66);
+            let a = b.area();
+            // Sur une vidéo en hauteur, le bas de l'image est pris par les boutons des réseaux.
+            let (mx, my) = (w * 0.05, if h > w { h * 0.2 } else { h * 0.08 });
+            let p = at.map_or(vec2(mx, h - my - a.y1), |p| {
+                let keep = |v: f32, lo: f32, hi: f32| v.clamp(lo.min(hi), hi);
+                let m = u * 0.04;
+                vec2(keep(p.x - (a.x0 + a.x1) / 2.0, m - a.x0, w - m - a.x1), keep(p.y, m - a.y0, h - m - a.y1))
+            });
+            l.pos = vec2(p.x.round(), p.y.round()).into();
         }
         if matches!(e, Element::Shape(k) if k.is_detail()) {
             // C'est tout leur intérêt : ils se dessinent.
@@ -712,11 +751,42 @@ impl Doc {
         id
     }
 
+    /// Donne un autre style à un bandeau de nom. Celui qui montre un logo prend celui de l'université.
+    pub fn restyle(&mut self, id: u64, style: BannerStyle) {
+        let u = self.project.width.min(self.project.height) as f32;
+        let bare = self.scene().layer(id).is_some_and(|l| matches!(&l.kind, Kind::Banner(b) if b.logo.is_none()));
+        let logo = (style == BannerStyle::Emblem && bare).then(|| self.project.keep_asset(templates::logo()));
+        let Some(l) = self.scene_mut().layer_mut(id) else { return };
+        let Kind::Banner(b) = &mut l.kind else { return };
+        b.logo = logo.or(b.logo);
+        // L'ombre qu'on a changée ou ôtée soi-même ne bouge pas.
+        if l.shadow == b.style.is_bare().then(|| soft_shadow(u)) {
+            l.shadow = style.is_bare().then(|| soft_shadow(u));
+        }
+        b.restyle(style);
+    }
+
+    /// Aligne un bandeau de nom de l'autre côté : il se retourne sur place.
+    pub fn flip(&mut self, id: u64) {
+        let Some(l) = self.scene_mut().layer_mut(id) else { return };
+        let Kind::Banner(b) = &mut l.kind else { return };
+        let was = b.area();
+        b.right = !b.right;
+        let now = b.area();
+        let turn = l.rot.v.to_radians();
+        let d = (was.x0 - now.x0) * l.scale.v.x;
+        l.pos.map(|p| *p = vec2(p.x + d * turn.cos(), p.y + d * turn.sin()));
+    }
+
     /// Couleur la plus vive du projet.
     fn accent(&self) -> Color {
+        self.vivid().unwrap_or(Color::hex(0xFF7A1A))
+    }
+
+    fn vivid(&self) -> Option<Color> {
         let vivid = |c: &Color| c.r.max(c.g).max(c.b) as i32 - c.r.min(c.g).min(c.b) as i32;
         let all = self.project.palette();
-        all.into_iter().filter(|c| c.a == 255 && vivid(c) > 120).max_by_key(vivid).unwrap_or(Color::hex(0xFF7A1A))
+        all.into_iter().filter(|c| c.a == 255 && vivid(c) > 120).max_by_key(vivid)
     }
 
     fn photo(&mut self, a: Arc<Asset>, size: f32, look: PhotoLook) -> Kind {
@@ -731,6 +801,18 @@ impl Doc {
     /// `t` : départ du nouveau calque, ou instant affiché quand on en remplace un.
     pub fn import(&mut self, m: Media, on: Option<u64>, at: Option<Vec2>, t: f64) -> u64 {
         let (iw, ih) = m.size();
+        // Une image lâchée sur un bandeau de nom devient son logo.
+        if let (Some(id), Media::Image(a)) = (on, &m)
+            && let Some(Kind::Banner(_)) = self.scene().layer(id).map(|l| &l.kind)
+        {
+            let logo = self.project.keep_asset(a.clone());
+            if let Some(Kind::Banner(b)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
+                b.logo = Some(logo);
+            }
+            self.restyle(id, BannerStyle::Emblem);
+            self.sel = Some(id);
+            return id;
+        }
         if let Some(id) = on
             && let Some(Kind::Image(_)) = self.scene().layer(id).map(|l| &l.kind)
         {
@@ -1842,6 +1924,78 @@ mod tests {
     fn framed(d: &Doc) -> (Vec2, Option<Mount>) {
         let Kind::Image(i) = &d.layer().unwrap().kind else { panic!() };
         (i.size.v, i.mount.clone())
+    }
+
+    fn banner(d: &Doc, id: u64) -> BannerProps {
+        let Kind::Banner(b) = &d.scene().layer(id).unwrap().kind else { panic!() };
+        b.clone()
+    }
+
+    #[test]
+    fn a_name_lands_in_the_corner_for_five_seconds() {
+        for (w, h) in [(1920, 1080), (1080, 1920), (1080, 1080)] {
+            let mut d = Doc::new(Project::empty("p", w, h), None);
+            d.project.scenes.push(Scene::new(900, "s", 20.0, Fill::solid(Color::BLACK)));
+            for (style, name) in BannerStyle::ALL {
+                let id = d.insert(Element::Banner(style), None, 3.0);
+                let l = d.scene().layer(id).unwrap();
+                assert_eq!((l.start, l.end), (3.0, 8.0));
+                assert_eq!(d.scene().layers.last().unwrap().id, id, "{name} passe devant la vidéo");
+                let (a, p) = (motion_core::scene::content_area(l, 2.0), l.pos.v);
+                let (wf, hf) = (w as f32, h as f32);
+                assert!(p.x + a.x0 > wf * 0.03 && p.x + a.x1 < wf * 0.97, "{name} {w}x{h}");
+                assert!(p.y + a.y1 < hf * 0.95 && p.y + a.y0 > hf * 0.55, "{name} {w}x{h}");
+                assert_eq!(banner(&d, id).logo.is_some(), style == BannerStyle::Emblem, "{name}");
+                assert_eq!(l.fill.c1.v, templates::BLUE, "sans autre couleur vive, le bleu Zurcher");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_dropped_near_an_edge_stays_whole_and_a_late_one_starts_earlier() {
+        let mut d = Doc::new(Project::empty("p", 1920, 1080), None);
+        d.project.scenes.push(Scene::new(900, "s", 6.0, Fill::solid(Color::BLACK)));
+        for (x, y) in [(5.0, 1075.0), (1915.0, 1075.0), (1915.0, 4.0), (960.0, 540.0)] {
+            let id = d.insert(Element::Banner(BannerStyle::Boxes), Some(vec2(x, y)), 5.9);
+            let l = d.scene().layer(id).unwrap();
+            let (a, p) = (motion_core::scene::content_area(l, 2.0), l.pos.v);
+            assert!(p.x + a.x0 > 20.0 && p.x + a.x1 < 1900.0 && p.y + a.y0 > 20.0 && p.y + a.y1 < 1060.0, "{x} {y} {p:?} {a:?}");
+            assert_eq!(banner(&d, id).right, x > 1300.0);
+            assert!(l.len() >= 2.4 && l.end <= 6.0, "{} {}", l.start, l.end);
+        }
+        // Retourné, il reste à la même place.
+        let id = d.sel.unwrap();
+        let at = |d: &Doc| {
+            let l = d.scene().layer(id).unwrap();
+            (l.pos.v.x + motion_core::scene::content_area(l, 2.0).x0).round()
+        };
+        let was = at(&d);
+        d.flip(id);
+        assert!(banner(&d, id).right);
+        assert!((at(&d) - was).abs() < 2.0);
+    }
+
+    #[test]
+    fn an_image_dropped_on_a_name_becomes_its_logo() {
+        let mut d = Doc::new(Project::empty("p", 1920, 1080), None);
+        d.project.scenes.push(Scene::new(900, "s", 6.0, Fill::solid(Color::BLACK)));
+        let id = d.insert(Element::Banner(BannerStyle::Line), None, 0.0);
+        assert!(d.scene().layer(id).unwrap().shadow.is_some());
+        if let Kind::Banner(b) = &mut d.layer_mut().unwrap().kind {
+            (b.name, b.role) = ("Hanta".into(), "Biologie".into());
+        }
+        let n = d.scene().layers.len();
+        assert_eq!(d.import(Media::Image(templates::sample()), Some(id), None, 1.0), id);
+        assert_eq!(d.scene().layers.len(), n, "pas de calque en plus");
+        let b = banner(&d, id);
+        assert_eq!((b.style, b.name.as_str(), b.role.as_str()), (BannerStyle::Emblem, "Hanta", "Biologie"));
+        assert!(Arc::ptr_eq(&d.project.assets[&b.logo.unwrap()], &templates::sample()));
+        // Un autre style garde tout, et ne perd le logo que de vue.
+        d.restyle(id, BannerStyle::Boxes);
+        assert!(d.scene().layer(id).unwrap().shadow.is_none());
+        assert_eq!(banner(&d, id).logo, b.logo);
+        d.restyle(id, BannerStyle::Emblem);
+        assert_eq!(banner(&d, id).logo, b.logo);
     }
 
     #[test]

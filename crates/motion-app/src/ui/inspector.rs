@@ -11,10 +11,11 @@ use motion_core::follow;
 use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
-    Align as TextAlign, Anim, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, GlobeStyle, ImageProps, Kind, LabelProps, MountStyle,
+    Align as TextAlign, Anim, Asset, BannerProps, BannerStyle, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, GlobeStyle, ImageProps, Kind, LabelProps, MountStyle,
     Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, TransitionKind, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Instant et mode d'édition des réglages animables.
@@ -29,6 +30,12 @@ enum Act {
     Apply(Drag),
     Mount(Option<MountStyle>),
     Replace,
+    /// Donner un autre style au bandeau de nom.
+    Restyle(BannerStyle),
+    /// Choisir le logo du bandeau.
+    Logo,
+    /// L'aligner de l'autre côté.
+    Flip,
     Find,
     FitScene,
     Speed(f64),
@@ -375,6 +382,14 @@ fn layer(app: &mut App, ui: &mut Ui) {
                     act = Some(Act::Chase(Chase::Pin(k.pin.is_none())));
                 }
             }
+            Kind::Banner(b) => {
+                let own = before.enter.is_none() || before.exit.is_none();
+                let logo = b.logo.and_then(|id| app.doc.project.assets.get(&id)).cloned();
+                let ask = section(ui, "Bandeau de nom", |ui| banner(ui, b, &mut l.name, &mut app.focus_text, own, logo, &sw));
+                if let Some(a) = ask.flatten() {
+                    act = Some(a);
+                }
+            }
             Kind::Shape(s) => {
                 section(ui, "Forme", |ui| {
                     let detail = s.shape.is_detail();
@@ -499,7 +514,11 @@ fn layer(app: &mut App, ui: &mut Ui) {
             section(ui, "Suivre un objet", |ui| chase(app, ui, &mut l, at, &mut act));
         }
         if !matches!(l.kind, Kind::Image(_)) {
-            let name = if matches!(l.kind, Kind::Label(_)) { "Bandeau" } else { "Couleur" };
+            let name = match l.kind {
+                Kind::Label(_) => "Bandeau",
+                Kind::Banner(_) => "Couleur du bandeau",
+                _ => "Couleur",
+            };
             section(ui, name, |ui| fill(ui, &mut l.fill, at, &sw, "Vide"));
         }
 
@@ -522,6 +541,9 @@ fn layer(app: &mut App, ui: &mut Ui) {
         Some(Act::Delete) => app.doc.delete(app.scene_time()),
         Some(Act::Duplicate) => app.doc.duplicate(),
         Some(Act::Replace) => app.ask_media(app.doc.sel, Pick::Both),
+        Some(Act::Restyle(style)) => app.doc.restyle(before.id, style),
+        Some(Act::Flip) => app.doc.flip(before.id),
+        Some(Act::Logo) => app.ask_media(app.doc.sel, Pick::Photo),
         Some(Act::Find) => {
             if let Some(v) = app.doc.video().cloned() {
                 app.ask_lost(v);
@@ -810,6 +832,66 @@ fn tag(ui: &mut Ui, k: &mut LabelProps, name: &mut String, focus: &mut bool, own
     }
     let mut still = k.pin.is_some();
     switch(ui, "Titre immobile", &mut still)
+}
+
+/// Réglages d'un bandeau de nom : on écrit, il se met en place tout seul.
+fn banner(ui: &mut Ui, b: &mut BannerProps, name: &mut String, focus: &mut bool, own: bool, logo: Option<Arc<Asset>>, sw: &[Color]) -> Option<Act> {
+    let mut act = None;
+    let live = b.style == BannerStyle::Live;
+    let old = b.name.clone();
+    let e = TextEdit::singleline(&mut b.name).desired_width(f32::INFINITY).font(FontId::proportional(15.0));
+    let out = e.hint_text(if live { "Titre" } else { "Prénom Nom" }).show(ui);
+    if out.response.changed() && *name == old {
+        *name = b.name.clone();
+    }
+    if std::mem::take(focus) {
+        select_all(ui, out, &b.name);
+    }
+    let line = |ui: &mut Ui, s: &mut String, hint: &str| {
+        let e = TextEdit::singleline(s).desired_width(f32::INFINITY).font(FontId::proportional(13.5));
+        let out = e.hint_text(hint).show(ui);
+        // On passe d'une ligne à l'autre avec Tab, et on écrit aussitôt à la place de l'exemple.
+        if out.response.gained_focus() && ui.input(|i| i.key_pressed(Key::Tab)) {
+            select_all(ui, out, s);
+        }
+    };
+    line(ui, &mut b.role, if live { "Phrase" } else { "Fonction" });
+    if live {
+        line(ui, &mut b.tag, "Mention, par exemple : En direct");
+    }
+    let mut style = b.style;
+    choice(ui, "Style", &mut style, &BannerStyle::ALL);
+    if style != b.style {
+        act = Some(Act::Restyle(style));
+    }
+    if b.style == BannerStyle::Emblem {
+        ui.horizontal(|ui| {
+            label(ui, "Logo", LABEL);
+            let s = if logo.is_some() { "Changer le logo…" } else { "Choisir un logo…" };
+            if ui.add(Button::new(s).min_size(vec2(ui.available_width(), 28.0))).on_hover_text("Tu peux aussi lâcher une image sur le bandeau.").clicked() {
+                act = Some(Act::Logo);
+            }
+        });
+    }
+    face(ui, &mut b.font, &mut b.weight);
+    if num(ui, "Taille", &mut b.size, 10.0..=300.0, 1.0, "") {
+        b.size = b.size.max(4.0);
+    }
+    switch(ui, "Majuscules", &mut b.caps);
+    let mut right = b.right;
+    if switch(ui, "Aligné à droite", &mut right) {
+        act = Some(Act::Flip);
+    }
+    color_row(ui, "Clair", &mut b.paper, sw);
+    color_row(ui, "Foncé", &mut b.ink, sw);
+    if own {
+        for (name, v) in [("Entre en", &mut b.draw_in), ("Sort en", &mut b.draw_out)] {
+            if num(ui, name, v, 0.0..=3.0, 1.0, " s") {
+                *v = v.max(0.0);
+            }
+        }
+    }
+    act
 }
 
 /// Donne le clavier à un champ et choisit tout son texte.
@@ -1282,7 +1364,8 @@ fn scene(app: &mut App, ui: &mut Ui) {
         }
     }
     let texts: Vec<Vec<u64>> = groups.into_iter().map(|g| g.0).collect();
-    if !texts.is_empty() {
+    let people: Vec<u64> = app.doc.scene().layers.iter().filter(|l| matches!(l.kind, Kind::Banner(_)) && !l.locked).map(|l| l.id).collect();
+    if !texts.is_empty() || !people.is_empty() {
         section(ui, "Textes de la scène", |ui| {
             for ids in texts {
                 let id = ids[0];
@@ -1306,6 +1389,15 @@ fn scene(app: &mut App, ui: &mut Ui) {
                         t.text = new;
                     }
                 }
+            }
+            for id in people {
+                let l = app.doc.scene_mut().layer_mut(id).unwrap();
+                let Kind::Banner(b) = &mut l.kind else { continue };
+                let old = b.name.clone();
+                if ui.add(TextEdit::singleline(&mut b.name).id_salt(id).desired_width(f32::INFINITY)).changed() && l.name == old {
+                    l.name = b.name.clone();
+                }
+                ui.add(TextEdit::singleline(&mut b.role).id_salt((id, "fonction")).desired_width(f32::INFINITY));
             }
         });
     }

@@ -958,7 +958,10 @@ impl App {
     /// Pose un élément. Une étiquette lâchée sur une vidéo suit aussitôt ce qui est sous elle ;
     /// posée d'un clic, elle demande quoi suivre.
     pub fn insert(&mut self, e: Element, at: Option<motion_core::Vec2>) {
-        let id = self.doc.insert(e, at, 0.0);
+        // Un nom arrive à l'instant affiché ; le reste dure toute la scène.
+        let t = if matches!(e, Element::Banner(_)) { self.scene_time() } else { 0.0 };
+        let id = self.doc.insert(e, at, t);
+        self.write_name(id);
         if e == Element::Label {
             let now = self.scene_time();
             match at {
@@ -967,6 +970,16 @@ impl App {
                 None => self.ask_object(id),
             }
         }
+    }
+
+    /// Montre un bandeau de nom une fois entré, et attend qu'on écrive le nom.
+    pub fn write_name(&mut self, id: u64) {
+        let Some(l) = self.doc.scene().layer(id).filter(|l| matches!(l.kind, Kind::Banner(_))) else { return };
+        let (from, rest) = (l.start, l.rest_time());
+        if self.play.is_none() && (from - 0.05..rest).contains(&self.scene_time()) {
+            self.seek_in_scene(rest);
+        }
+        self.focus_text = true;
     }
 
     /// Demande de cliquer sur l'objet qu'un calque doit suivre.

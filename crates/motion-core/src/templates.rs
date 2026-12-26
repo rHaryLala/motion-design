@@ -24,6 +24,9 @@ pub struct Template {
     pub build: fn(Aspect) -> Project,
 }
 
+/// Bleu Zurcher, la couleur principale des modèles de l'université.
+pub const BLUE: Color = Color::hex(0x2246D2);
+
 pub const GROUPS: [&str; 6] = ["Université Zurcher", "Hooks", "Histoires", "Affiches", "Titres", "News"];
 
 pub const ALL: &[Template] = &[

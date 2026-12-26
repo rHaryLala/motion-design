@@ -1,5 +1,6 @@
 //! Traduit un calque à un instant donné en une liste d'éléments à dessiner.
 
+use crate::banner::{Act, BannerProps, Tone};
 use crate::cut::Cut;
 use crate::detail;
 use crate::follow;
@@ -105,6 +106,7 @@ pub fn content_area(l: &Layer, t: f64) -> Box2 {
         Kind::Globe(g) => Box2::centered(g.radius * 2.0, g.radius * 2.0),
         Kind::Decor(d) => Box2::centered(d.size.x, d.size.y),
         Kind::Label(p) => p.plan().area,
+        Kind::Banner(p) => p.plan().area,
     }
 }
 
@@ -305,6 +307,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         Kind::Globe(g) => globe_items(&c, g, &mut out),
         Kind::Decor(d) => decor_items(&c, d, &mut out),
         Kind::Label(p) => label_items(&c, p, &mut out),
+        Kind::Banner(b) => banner_items(&c, b, b.logo.and_then(|id| p.assets.get(&id)), &mut out),
     }
     out
 }
@@ -729,6 +732,82 @@ fn label_items(c: &Ctx, p: &LabelProps, out: &mut Vec<Item>) {
     if let Some(n) = plan.note.as_ref().filter(|_| last > 0.0) {
         // Un peu de marge : les jambages dépassent de la ligne.
         put(Some((*n.path).clone()), ink(p.line), Some((n.area.grow(p.size * 0.1), last)), 1.0);
+    }
+}
+
+/// Boîtes et textes d'un bandeau de nom, chacun à son moment.
+fn banner_items(c: &Ctx, b: &BannerProps, logo: Option<&Arc<Asset>>, out: &mut Vec<Item>) {
+    let (l, plan) = (c.l, b.plan());
+    let done = b.drawn(c.t, l.len(), l.enter.is_none(), l.exit.is_none());
+    let base = fx_at(c, &[0; 4], plan.area, plan.area);
+    let luma = |c: Color| 0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32;
+    let far = |x: Color| (luma(x) - luma(l.fill.c1.at(c.t))).abs();
+    let clear = if far(b.paper) >= far(b.ink) { b.paper } else { b.ink };
+    for p in &plan.parts {
+        let k = p.shown(done);
+        if k <= 0.0 {
+            continue;
+        }
+        let mut fx = base;
+        let mut room = p.room;
+        match p.act {
+            Act::Wipe(from) if k < 1.0 => fx.clip = Some(Clip::Part { from, amount: k }),
+            Act::Slide(from) if k < 1.0 => {
+                let away = 1.0 - k;
+                let (dx, dy) = match from {
+                    Dir::Left => (-room.w() * away, 0.0),
+                    Dir::Right => (room.w() * away, 0.0),
+                    Dir::Up => (0.0, -room.h() * away),
+                    Dir::Down => (0.0, room.h() * away),
+                };
+                (fx.dx, fx.dy, fx.clip) = (fx.dx + dx, fx.dy + dy, Some(Clip::Frame));
+            }
+            Act::Behind(x, y) => (fx.dx, fx.dy) = (fx.dx + x * (1.0 - k), fx.dy + y * (1.0 - k)),
+            Act::Pop => {
+                let z = crate::Ease::Back.apply(k);
+                (fx.sx, fx.sy) = (fx.sx * z, fx.sy * z);
+                room = p.area;
+            }
+            _ => {}
+        }
+        // Le bandeau bouge d'un bloc : ses morceaux tournent autour de leur propre centre, à leur place.
+        let mut put = |g: Geom, paint: Paint, area: Box2| push(c, g, paint, area, p.area, room, &fx, 0.0, out);
+        match p.tone {
+            Tone::Logo => {
+                let Some(a) = logo else {
+                    let mut round = PathBuilder::new();
+                    let (x, y) = p.area.center();
+                    round.push_circle(x, y, p.area.w() / 2.0);
+                    if let Some(path) = round.finish() {
+                        put(Geom::Path(Arc::new(path), false), Paint::Solid(b.paper), p.area);
+                    }
+                    continue;
+                };
+                let (w, h) = (a.image.width() as f32, a.image.height() as f32);
+                let look = PhotoLook::default();
+                let (area, radius, part) = if a.has_holes() {
+                    let k = (p.area.w() / w).min(p.area.h() / h);
+                    let (x, y) = p.area.center();
+                    (Box2::new(x - w * k / 2.0, y - h * k / 2.0, x + w * k / 2.0, y + h * k / 2.0), 0.0, [0.0, 0.0, 1.0, 1.0])
+                } else {
+                    // Une photo pleine devient un médaillon.
+                    let (u, v) = ((1.0 - (h / w).min(1.0)) / 2.0, (1.0 - (w / h).min(1.0)) / 2.0);
+                    (p.area, p.area.w() / 2.0, [u, v, 1.0 - u, 1.0 - v])
+                };
+                put(Geom::Image { asset: a.clone(), radius, look, part, edge: None, relief: None }, Paint::Solid(Color::WHITE), area);
+            }
+            tone => {
+                let paint = match tone {
+                    Tone::Accent => fill_paint(&l.fill, c.t, p.area, false),
+                    Tone::Paper => Some(Paint::Solid(b.paper)),
+                    Tone::Ink => Some(Paint::Solid(b.ink)),
+                    _ => Some(Paint::Solid(clear)),
+                };
+                if let Some(paint) = paint {
+                    put(Geom::Path(Arc::new(p.path.clone()), false), paint, Box2::of_path(&p.path));
+                }
+            }
+        }
     }
 }
 

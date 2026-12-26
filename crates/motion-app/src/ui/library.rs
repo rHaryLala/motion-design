@@ -9,6 +9,7 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::presets::{LoopPreset, Preset};
 use motion_core::{
+    BannerStyle,
     Aspect, Color, DecorStyle, Fill, Hook, Kind, Pace, PhotoLook, Project, Ramp, Scene, ShapeKind, templates,
 };
 use std::collections::HashMap;
@@ -129,6 +130,8 @@ fn elements(app: &mut App, ui: &mut Ui) {
     imports(app, ui);
     group(app, ui, templates::GROUPS[0], &[Drag::Element(Element::Logo)]);
     group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Label, Element::Ticker].map(Drag::Element));
+    let names: Vec<Drag> = BannerStyle::ALL.iter().map(|b| Drag::Element(Element::Banner(b.0))).collect();
+    group(app, ui, "Bandeaux de nom", &names);
     for (name, detail) in [("Formes", false), ("Détails d'affiche", true)] {
         let list = ShapeKind::ALL.iter().filter(|s| s.0.is_detail() == detail);
         let list: Vec<Drag> = list.map(|s| Drag::Element(Element::Shape(s.0))).collect();
@@ -562,6 +565,15 @@ fn demo(item: Drag) -> Project {
             l.pos.v = motion_core::vec2(w as f32 * 0.2, h as f32 * 0.76);
             (k.title, k.note) = ("Un titre".into(), "relié à un objet".into());
             (k.size, k.arm, k.left) = (h as f32 * 0.24, motion_core::vec2(w as f32 * 0.15, h as f32 * -0.29), false);
+        }
+        Kind::Banner(b) => {
+            // Le bandeau remplit sa case, quel que soit son style.
+            let a = b.area();
+            b.size *= (w as f32 * 0.88 / a.w()).min(h as f32 * 0.62 / a.h());
+            b.fit = 0.0;
+            let a = b.area();
+            l.pos.v = motion_core::vec2((w as f32 - a.w()) / 2.0, h as f32 / 2.0);
+            (l.start, l.end) = (0.0, DEMO);
         }
         Kind::Decor(c) => match c.style {
             // Une matière et des hachures se reconnaissent à leur grain, pas à leur couleur.

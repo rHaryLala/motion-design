@@ -190,7 +190,7 @@ pub fn photo_at(app: &App, at: Pos2) -> Option<u64> {
     let mut all = beneath(p, app.doc.scene(), lt, at).filter(|(l, ..)| !l.locked);
     let l = all.find(|(l, at, _)| {
         let t = lt - l.start;
-        matches!(l.kind, Kind::Image(_)) && l.opacity.at(t) >= 0.02 && !covers(p, l, t) && quad(p, l, t).contains(*at, 0.0)
+        matches!(l.kind, Kind::Image(_) | Kind::Banner(_)) && l.opacity.at(t) >= 0.02 && !covers(p, l, t) && quad(p, l, t).contains(*at, 0.0)
     })?;
     Some(l.0.id)
 }
@@ -768,7 +768,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     if let Some(s) = words.filter(|_| resp.double_clicked()) {
         app.edit_caption(&s, None);
     }
-    if resp.double_clicked() && app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Text(_) | Kind::Label(_))) {
+    if resp.double_clicked() && app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_))) {
         app.focus_text = true;
     }
     if app.doc.caption().is_some() {
