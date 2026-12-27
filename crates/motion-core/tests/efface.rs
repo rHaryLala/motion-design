@@ -193,6 +193,20 @@ fn a_fade_never_leaves_a_dark_hole() {
     }
 }
 
+/// Une barre noire qui passe n'est pas du sol, même quand elle cache le seul qu'on aurait pu montrer.
+#[test]
+fn a_wipe_is_never_taken_for_the_ground() {
+    let v = open("volet.mp4");
+    for size in [40.0, 90.0] {
+        let w = dab(2, size, WipeKind::Auto);
+        ready(&v, &w, None);
+        for n in 0..14 {
+            let (gap, _) = trace(&v, Some(&w), n);
+            assert!(gap < size / 5.0, "trait de {size}, image {n} : {gap}");
+        }
+    }
+}
+
 /// Rendre la lumière d'une petite ombre ne laisse ni tache noire, ni tache blanche, même près de celle d'un arbre.
 #[test]
 fn giving_light_back_never_burns() {

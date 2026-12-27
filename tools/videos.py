@@ -7,7 +7,8 @@ gauche. Le coin haut gauche est rouge, pour reconnaître le sens. Un claquement 
 `suivi.mp4` montre un carré qui traverse un décor immobile, puis à une seconde un tout autre plan.
 
 `drone.mp4` montre la petite ombre d'un drone, qui se perd un moment dans celle d'un arbre ; `chemin.mp4`, le même sol
-sans elle ; `fondu.mp4`, son début, qui sort du noir.
+sans elle ; `fondu.mp4`, son début, qui sort du
+noir ; `volet.mp4`, son début, où passe une barre noire.
 
 `sol.mp4` survole un sol tacheté ; `ombre.mp4` y ajoute une ombre douce, et `objet.mp4` un damier opaque, tous deux
 sur le chemin que donne `path`.
@@ -215,6 +216,10 @@ def main():
                  "-crf", 24, "-pix_fmt", "yuv420p", *exact)
         # Les deux premières secondes de `drone.mp4`, qui sortent du noir.
         make("fondu.mp4", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "480x270", "-r", 30, "-i", t / "drone", "-vf", "fade=in:0:16", "-frames:v", 58,
+             "-c:v", "libx264", "-preset", "slow", "-crf", 24, "-pix_fmt", "yuv420p", *exact)
+        # Sa première demi-seconde, où une barre noire recouvre peu à peu le sol que l'ombre vient de quitter.
+        make("volet.mp4", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "480x270", "-r", 30, "-i", t / "drone", "-f", "lavfi", "-i", "color=black:s=70x270:r=30",
+             "-lavfi", "[0][1]overlay=x='80+n*6'", "-frames:v", 14,
              "-c:v", "libx264", "-preset", "slow", "-crf", 24, "-pix_fmt", "yuv420p", *exact)
         # Refusées, en nommant leur format.
         make("vp9.webm", *flat, "-frames:v", 2, "-c:v", "libvpx-vp9", "-crf", 50, "-b:v", 0, *exact)
