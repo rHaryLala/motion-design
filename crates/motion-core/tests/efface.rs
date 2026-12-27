@@ -1,7 +1,7 @@
 //! Effacer au pinceau. Les vidéos d'essai survolent un sol tacheté : nu, traversé d'une ombre, traversé d'un damier
 //! (voir `tools/videos.py`). On sait donc ce qu'il y avait dessous.
 
-use motion_core::cut::{Touch, When};
+use motion_core::cut::{Mask, Touch, When};
 use motion_core::export::{self, Format, Progress, Settings};
 use motion_core::render::{Options, render};
 use motion_core::video::For;
@@ -96,6 +96,14 @@ fn project(v: Arc<Video>, w: Wipe) -> Project {
     p
 }
 
+/// Ce que couvrent les taches suivies : à effacer, à protéger.
+fn veil(v: &Video, w: &Wipe, t: f64) -> [Mask; 2] {
+    let (photo, bare, veil, done) = v.bench_wiped(t, 240, true, Some(w)).unwrap();
+    assert!(done && v.is_wiped(w, t));
+    assert_ne!(photo.data(), bare.data());
+    veil.unwrap()
+}
+
 #[test]
 fn the_light_comes_back_under_a_shadow() {
     let (v, w) = (open("ombre.mp4"), wipe(20));
@@ -137,7 +145,7 @@ fn what_is_protected_stays() {
     };
     assert!(off(-16.0) < 3.0 && off(-13.0) < 3.0, "{} {}", off(-16.0), off(-13.0));
     assert!((5..16).map(|d| off(d as f32)).fold(0.0, f32::max) > 40.0);
-    let [gone, _] = v.veil(&w, t).unwrap();
+    let [gone, _] = veil(&v, &w, t);
     let at = |m: &motion_core::cut::Mask, dx: f32| m.data[(y / 136.0 * m.h as f32) as usize * m.w + ((x + dx) / 240.0 * m.w as f32) as usize];
     assert!(at(&gone, 8.0) > 200 && at(&gone, -15.0) < 50);
 }
@@ -155,7 +163,7 @@ fn something_protected_on_another_frame_holds_the_stain_back() {
         // Le damier fait mille points : à peine quelques coins peuvent bouger.
         let far = a.image.pixels().iter().zip(b.image.pixels()).filter(|(a, b)| a.green().abs_diff(b.green()) > 30).count();
         assert!(far < 40, "{n} : {far}");
-        assert!(v.veil(&w, t).unwrap()[1].data.iter().filter(|c| **c > 200).count() > 200);
+        assert!(veil(&v, &w, t)[1].data.iter().filter(|c| **c > 200).count() > 200);
     }
 }
 
@@ -167,7 +175,7 @@ fn an_unmoving_mark_stays_where_it_was_painted() {
     let w = Wipe { still: true, ..wipe(20) };
     ready(&v, &w, None);
     for t in [0.0, 1.0, 1.9] {
-        let [gone, _] = v.veil(&w, t).unwrap();
+        let [gone, _] = veil(&v, &w, t);
         let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0f32);
         for (i, c) in gone.data.iter().enumerate().filter(|(_, c)| **c > 128) {
             let _ = c;

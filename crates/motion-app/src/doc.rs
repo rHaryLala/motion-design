@@ -23,6 +23,10 @@ pub enum Effect {
     MotionBlur,
     Marker,
     Cut,
+    /// Le sujet reste au milieu.
+    Center,
+    /// Efface ce qu'on peint.
+    Wipe,
     Depth,
     Behind,
     Polaroid,
@@ -37,7 +41,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 25] = [
+    pub const ALL: [(Effect, &'static str); 27] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -49,6 +53,8 @@ impl Effect {
         (Effect::Blur, "Flou"),
         (Effect::Marker, "Surligneur"),
         (Effect::Echo, "Mots découpés"),
+        (Effect::Center, "Garder au centre"),
+        (Effect::Wipe, "Effacer au pinceau"),
         (Effect::Cut, "Supprimer le fond"),
         (Effect::Depth, "Photo en profondeur"),
         (Effect::Behind, "Titre derrière le sujet"),
@@ -84,7 +90,7 @@ impl Effect {
         let photo = matches!(k, Kind::Image(_));
         match self {
             Effect::Outline if matches!(k, Kind::Label(_) | Kind::Banner(_)) => false,
-            Effect::Cut | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
+            Effect::Cut | Effect::Center | Effect::Wipe | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
             Effect::Marker | Effect::Echo => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)) || matches!(k, Kind::Image(i) if i.video.is_none()),
@@ -446,7 +452,7 @@ impl Doc {
             Drag::Loop(p) => l.repeat = Some(LoopMotion::new(p)),
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
-                    Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
+                    Effect::Cut | Effect::Center | Effect::Wipe | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
                     Effect::Marker | Effect::Echo => "Cet effet s'applique à un texte",
                     Effect::Print | Effect::Mono | Effect::Depth | Effect::Behind => "Cet effet s'applique à une photo",
                     e if e.paces() => "Cet effet s'applique à une vidéo",
@@ -455,6 +461,7 @@ impl Doc {
             }
             Drag::Effect(Effect::Ramp(kind)) => self.add_ramp(id, kind, now),
             Drag::Effect(Effect::Cut) => self.set_cut(id, CutMode::Auto, now),
+            Drag::Effect(Effect::Center) => return self.set_center(id, true).err(),
             Drag::Effect(e @ (Effect::Polaroid | Effect::Torn)) => {
                 let (style, turn) = if e == Effect::Polaroid { (MountStyle::Polaroid, -4.0) } else { (MountStyle::Torn, 2.5) };
                 self.set_mount(id, Some(style));
@@ -597,6 +604,21 @@ impl Doc {
     pub fn set_touches(&mut self, id: u64, touches: Vec<Touch>) {
         if let Some(Kind::Image(i)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
             i.cut.touches = touches;
+        }
+    }
+
+    /// Ce qu'on efface d'une photo ou d'une vidéo.
+    pub fn wipe_of(&self, id: u64) -> Option<&Wipe> {
+        match &self.scene().layer(id)?.kind {
+            Kind::Image(i) => i.wipe.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Change ce qu'on efface. Sans aucun trait, l'effet s'en va.
+    pub fn set_wipe(&mut self, id: u64, w: Wipe) {
+        if let Some(Kind::Image(i)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
+            i.wipe = Some(w).filter(|w| !w.touches.is_empty());
         }
     }
 
@@ -887,7 +909,9 @@ impl Doc {
         let Kind::Image(p) = &mut l.kind else { return };
         (p.asset, p.back_of) = (known, None);
         // Les coups de pinceau suivaient l'ancienne image, et son fond avait sa couleur à lui.
-        (p.cut.touches, p.cut.key) = (Vec::new(), Cut::default().key);
+        (p.cut.touches, p.cut.key, p.wipe) = (Vec::new(), Cut::default().key, None);
+        // Le nouveau sujet se cherche tout seul.
+        p.center.iter_mut().for_each(|c| c.marks.clear());
         // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son et de vitesse.
         let total = if let Media::Video(v) = m { Some(v.duration) } else { None };
         p.video = total.map(|total| {
@@ -1646,9 +1670,9 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
     let dark = Color::BLACK;
     match e {
         // Ceux-là demandent plus que le calque : voir `set_speed`, `set_cut` et `set_mount`.
-        // Le décor se rebouche en tâche de fond : l'application s'en occupe.
-        Effect::Depth | Effect::Behind => {}
-        Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => {}
+        // Le décor se rebouche en tâche de fond, et ce qu'on efface se peint : l'application s'en occupe.
+        Effect::Depth | Effect::Behind | Effect::Wipe => {}
+        Effect::Center | Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => {}
         Effect::Marker => {
             // Jaune sous un texte sombre ; sous un texte clair, une couleur où il se lit.
             let mut m = Marker::default();
@@ -1773,8 +1797,8 @@ mod tests {
 
     #[test]
     fn every_effect_visibly_changes_a_suitable_layer() {
-        // Les deux qui rebouchent un décor passent par l'application : voir `split`.
-        for (e, name) in Effect::ALL.into_iter().filter(|e| !matches!(e.0, Effect::Depth | Effect::Behind)) {
+        // Les deux qui rebouchent un décor passent par l'application, voir `split`, et celui qui efface attend un pinceau.
+        for (e, name) in Effect::ALL.into_iter().filter(|e| !matches!(e.0, Effect::Depth | Effect::Behind | Effect::Wipe)) {
             let mut d = doc();
             let id = d.insert(Element::Title, None, 0.0);
             let id = match e {

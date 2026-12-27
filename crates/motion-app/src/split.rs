@@ -61,9 +61,10 @@ impl Doc {
             // L'ombre et le contour vont au sujet.
             l.away = front;
             let Kind::Image(k) = &mut l.kind else { return id };
-            k.cut.mode = CutMode::Auto;
+            // C'est maintenant la caméra qui cadre.
+            (k.cut.mode, k.center) = (CutMode::Auto, None);
             let Kind::Image(k) = &mut b.kind else { return id };
-            (k.back_of, k.asset, k.cut) = (Some(BackOf { layer: id, asset: k.asset }), asset, Cut::default());
+            (k.back_of, k.asset, k.cut, k.center) = (Some(BackOf { layer: id, asset: k.asset }), asset, Cut::default(), None);
             (b.shadow, b.glow, b.cutout) = (None, None, None);
             self.scene_mut().layers.insert(i, b);
         }

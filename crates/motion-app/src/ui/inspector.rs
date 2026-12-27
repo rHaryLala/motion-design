@@ -47,6 +47,12 @@ enum Act {
     Cut(CutMode),
     Pick,
     Brush,
+    /// Garder le sujet au milieu, ou plus.
+    Center(bool),
+    /// Montrer ce sujet d'un clic. Vrai : le même, à un autre instant.
+    Subject(bool),
+    /// Peindre ce qu'on efface.
+    Wipe,
     Delete,
     Duplicate,
     See(f64, f64),
@@ -115,7 +121,18 @@ pub(super) fn section<R>(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui) -> R)
     ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
     ui.add_space(5.0);
     // Le réglage demandé au clavier est dans une de ces parties : on l'ouvre.
-    let asked = sought(ui).is_some() && ["Position", "Place", "Écriture"].contains(&title);
+    let whole = sought(ui).filter(|x| x.0.contains(&title));
+    let asked = whole.is_some() || sought(ui).is_some() && ["Position", "Place", "Écriture"].contains(&title);
+    if let Some((_, since)) = whole {
+        // Une partie entière est demandée : elle vient en haut, et son titre s'éclaire un instant.
+        let age = since.elapsed().as_secs_f32();
+        let row = Rect::from_min_size(ui.cursor().min, vec2(r.width(), 22.0));
+        if age < 0.4 {
+            ui.scroll_to_rect(row.expand(6.0), Some(Align::TOP));
+        }
+        ui.painter().rect_filled(row, 5, LIME.gamma_multiply(0.28 * (1.0 - age / 1.6).clamp(0.0, 1.0)));
+        ui.ctx().request_repaint();
+    }
     CollapsingHeader::new(strong(title, 13.5)).default_open(true).open(asked.then_some(true)).show_unindented(ui, f).body_returned
 }
 
@@ -507,6 +524,8 @@ fn layer(app: &mut App, ui: &mut Ui) {
                     }
                 });
                 section(ui, "Cadre", |ui| mount(ui, i, picture, at, &sw, &mut act));
+                section(ui, "Garder au centre", |ui| centered(app, ui, &before, i, &mut act));
+                section(ui, "Effacer au pinceau", |ui| erased(app, ui, i, &mut act));
                 section(ui, "Fond", |ui| background(app, ui, i, &sw, &mut act));
             }
             Kind::Globe(g) => {
@@ -599,6 +618,12 @@ fn layer(app: &mut App, ui: &mut Ui) {
         Some(Act::Mount(style)) => app.doc.set_mount(before.id, style),
         Some(Act::Pick) => app.stage.pick = if app.stage.pick.is_some() { None } else { Some(before.id) },
         Some(Act::Brush) => app.open_retouch(before.id),
+        Some(Act::Wipe) => app.open_wipe(before.id),
+        Some(Act::Subject(fix)) => app.ask_subject(before.id, fix),
+        Some(Act::Center(on)) => match on {
+            true => app.drop_on(before.id, Drag::Effect(Effect::Center)),
+            false => _ = app.doc.set_center(before.id, false),
+        },
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
         Some(Act::Joined) => app.show_join(Hook::Enter(before.id)),
@@ -731,6 +756,116 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
             progress(ui, "Suivi des coups de pinceau", f);
         }
     }
+}
+
+/// Le sujet qui reste au milieu de l'écran.
+fn centered(app: &App, ui: &mut Ui, l: &Layer, i: &mut ImageProps, act: &mut Option<Act>) {
+    let note = |ui: &mut Ui, s: &str| ui.add(Label::new(weak(s).size(12.0)).wrap());
+    let mut on = i.center.is_some();
+    if switch(ui, "Garder le sujet au milieu", &mut on) {
+        *act = Some(Act::Center(on));
+    }
+    let photo = app.doc.project.assets.get(&i.asset).filter(|_| i.video.is_none());
+    let film = app.doc.project.videos.get(&i.asset).filter(|_| i.video.is_some());
+    let Some(c) = &mut i.center else {
+        note(ui, "L'image glisse et grossit juste ce qu'il faut pour qu'une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran.");
+        return;
+    };
+    let auto = c.marks.is_empty();
+    let plan = motion_core::center::plan(&app.doc.project, l);
+    let fault = match film {
+        Some(v) if auto => v.people_error(),
+        Some(v) => v.paths_error(),
+        None => photo.filter(|_| auto).and_then(|a| a.mask_error()),
+    };
+    let late = photo.is_some_and(|a| auto && !a.has_holes() && !a.mask_done());
+    if let Some(e) = fault {
+        ui.add(Label::new(RichText::new(e).color(REC)).wrap());
+    } else if let Some(f) = app.doc.project.center_progress(l) {
+        progress(ui, if auto { "Recherche des personnes" } else { "Suivi du sujet" }, f);
+    } else if late {
+        ui.horizontal(|ui| {
+            ui.add(Spinner::new().size(16.0).color(LIME));
+            ui.label("Recherche du sujet…");
+        });
+    } else if plan.as_ref().is_some_and(|p| p.done && !p.found) {
+        let s = if film.is_some() { "Aucune personne trouvée dans cette vidéo. Montre ton sujet d'un clic :" } else { "Aucun sujet trouvé dans cette photo. Montre-le d'un clic :" };
+        ui.add(Label::new(RichText::new(s).color(TEXT).size(12.5)).wrap());
+    } else if auto {
+        note(ui, if film.is_some() { "Les personnes sont trouvées toutes seules." } else { "Le sujet est trouvé tout seul." });
+    } else {
+        note(ui, "Le sujet que tu as montré reste au milieu.");
+    }
+    if app.stage.star.is_some() {
+        note(ui, "Dans l'image, clique sur un détail net de ton sujet\u{a0}: un visage, un logo, un phare. Échap pour annuler.");
+    } else {
+        ui.horizontal(|ui| {
+            let w = if auto { ui.available_width() } else { (ui.available_width() - 6.0) / 2.0 };
+            let name = if auto { "Choisir le sujet…" } else { "Autre sujet…" };
+            if ui.add_sized([w, 28.0], Button::new(name)).on_hover_text("Un animal, une voiture, un ballon : clique dessus dans l'image").clicked() {
+                *act = Some(Act::Subject(false));
+            }
+            if !auto && ui.add_sized([w, 28.0], Button::new("Automatique")).on_hover_text("Trouver les personnes toutes seules").clicked() {
+                c.marks.clear();
+            }
+        });
+        if !auto && film.is_some() {
+            if ui.add_sized([ui.available_width(), 28.0], Button::new("Corriger ici…")).on_hover_text("S'il a glissé à cet instant, remontre-le").clicked() {
+                *act = Some(Act::Subject(true));
+            }
+        }
+    }
+    let mut own = c.zoom.is_none();
+    if switch(ui, "Zoom automatique", &mut own) {
+        let now = plan.as_ref().map_or(1.2, |p| (p.zoom * 20.0).round() / 20.0);
+        c.zoom = (!own).then_some(now);
+    }
+    if let Some(z) = &mut c.zoom {
+        num(ui, "Zoom", z, 100.0..=400.0, 100.0, " %");
+        *z = z.clamp(1.0, 4.0);
+    }
+    if film.is_some() {
+        num(ui, "Douceur", &mut c.calm, 0.0..=100.0, 100.0, " %");
+        c.calm = c.calm.clamp(0.0, 1.0);
+    }
+}
+
+/// Ce qu'on efface de l'image au pinceau.
+fn erased(app: &App, ui: &mut Ui, i: &mut ImageProps, act: &mut Option<Act>) {
+    let film = app.doc.project.videos.get(&i.asset).filter(|_| i.video.is_some());
+    let photo = app.doc.project.assets.get(&i.asset).filter(|_| i.video.is_none());
+    match i.wipe.as_ref().filter(|w| !w.is_idle()) {
+        None => {
+            let s = "L'ombre d'un drone, un micro, une date, une poussière\u{a0}: peins dessus une seule fois, ça disparaît, et le décor autour prend sa place.";
+            ui.add(Label::new(weak(s).size(12.0)).wrap());
+        }
+        Some(w) => {
+            let fault = film.and_then(|v| v.wipe_error()).or_else(|| photo.and_then(|a| a.wipe_error(w)));
+            if let Some(e) = fault {
+                ui.add(Label::new(RichText::new(e).color(REC)).wrap());
+            } else if let Some(f) = film.and_then(|v| v.wipe_progress(For::Preview)) {
+                progress(ui, "Effacement", f);
+            } else if photo.is_some_and(|a| !a.wipe_done(w)) {
+                ui.horizontal(|ui| {
+                    ui.add(Spinner::new().size(16.0).color(LIME));
+                    ui.label("Effacement en cours…");
+                });
+            }
+        }
+    }
+    let some = i.wipe.is_some();
+    if film.is_some_and(|v| v.is_lost()) {
+        return;
+    }
+    ui.horizontal(|ui| {
+        let w = if some { (ui.available_width() - 6.0) / 2.0 } else { ui.available_width() };
+        if ui.add_sized([w, 30.0], Button::new(if some { "Modifier…" } else { "Peindre ce qui doit disparaître…" })).clicked() {
+            *act = Some(Act::Wipe);
+        }
+        if some && ui.add_sized([w, 30.0], Button::new("Tout remettre")).on_hover_text("L'image revient telle qu'elle était").clicked() {
+            i.wipe = None;
+        }
+    });
 }
 
 fn progress(ui: &mut Ui, name: &str, part: f32) {
@@ -1313,6 +1448,8 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::Polaroid | Effect::Torn | Effect::Brush => matches!(&l.kind, Kind::Image(i) if i.mount.is_some()),
         Effect::Echo => l.text().is_some_and(|t| t.echo.is_some() || t.ticker != 0.0),
         Effect::Cut => matches!(&l.kind, Kind::Image(i) if !i.cut.is_none()),
+        Effect::Center => matches!(&l.kind, Kind::Image(i) if i.center.is_some()),
+        Effect::Wipe => matches!(&l.kind, Kind::Image(i) if i.wipe.is_some()),
         Effect::Depth | Effect::Behind => matches!(&l.kind, Kind::Image(i) if i.back_of.is_some()),
         // La vitesse a sa place dans la section « Vidéo ».
         Effect::Slow | Effect::Fast | Effect::Ramp(_) => true,

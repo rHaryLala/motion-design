@@ -206,12 +206,14 @@ fn motion(app: &mut App, ui: &mut Ui) {
 fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
     let group_of = |e: Effect| match e {
-        Effect::Marker | Effect::Echo => 1,
-        Effect::Cut | Effect::Depth | Effect::Behind | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 2,
-        e if e.paces() => 3,
-        _ => 0,
+        Effect::Center | Effect::Wipe | Effect::Cut => 0,
+        Effect::Marker | Effect::Echo => 2,
+        Effect::Depth | Effect::Behind | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 3,
+        e if e.paces() => 4,
+        _ => 1,
     };
-    for (i, title) in ["Pour tous les calques", "Pour les textes", "Pour les photos et les vidéos", "Pour les vidéos"].into_iter().enumerate() {
+    let titles = ["Corriger une photo ou une vidéo", "Pour tous les calques", "Pour les textes", "Pour les photos et les vidéos", "Pour les vidéos"];
+    for (i, title) in titles.into_iter().enumerate() {
         let list: Vec<Drag> = Effect::ALL.iter().filter(|e| group_of(e.0) == i).map(|e| Drag::Effect(e.0)).collect();
         group(app, ui, title, &list);
     }
@@ -412,7 +414,7 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         let p = p.clone();
         app.thumbs.get(&app.engine, &format!("{key}:{w}"), || (p, still(item), w))
     };
-    let moves = !matches!(item, Drag::Effect(e) if !matches!(e, Effect::Shine | Effect::Marker) && !e.paces())
+    let moves = !matches!(item, Drag::Effect(e) if !matches!(e, Effect::Shine | Effect::Marker | Effect::Center | Effect::Wipe) && !e.paces())
         && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Logo | Element::Title | Element::Text));
     if resp.hovered() && moves {
         let n = (p.duration() * FPS) as usize;
@@ -436,6 +438,8 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
     let tip = match item {
         Drag::Camera(m) => m.map_or(super::camera::FREE, |m| Move::ALL.iter().find(|x| x.0 == m).unwrap().2),
         Drag::Pass(k) => super::passage::tip(k),
+        Drag::Effect(Effect::Center) => "Une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran",
+        Drag::Effect(Effect::Wipe) => "L'ombre d'un drone, un micro, une date : peins dessus, ça disparaît",
         _ => "",
     };
     act(app, ui, &resp, item, tip);
@@ -466,6 +470,7 @@ fn still(item: Drag) -> f64 {
             LEAD + k.length() as f64 * q
         }
         Drag::Effect(Effect::Shine) => 0.45,
+        Drag::Effect(Effect::Center | Effect::Wipe) => 0.25,
         Drag::Effect(Effect::Fast) => 0.27,
         _ => 0.9,
     }
@@ -542,6 +547,71 @@ fn cut_out(p: Project) -> Project {
         i.size.map(|s| *s = motion_core::vec2(s.x * 1.5, s.y * 1.5));
         i.look = PhotoLook::default();
     }
+    d.project
+}
+
+/// Une photo haute de `tall` fois la vignette, posée à cette place.
+fn placed(d: &mut Doc, asset: Arc<motion_core::Asset>, (x, y): (f32, f32), tall: f32) -> u64 {
+    let id = d.import(Media::Image(asset), None, None, 0.0);
+    let (w, h) = (TILE.0 * 3.0, TILE.1 * 3.0);
+    let l = d.layer_mut().unwrap();
+    if let Kind::Image(i) = &mut l.kind {
+        let z = i.size.v;
+        i.size = motion_core::vec2(z.x / z.y * h * tall, h * tall).into();
+        i.look = PhotoLook::default();
+    }
+    l.pos = motion_core::vec2(x * w, y * h).into();
+    (l.enter, l.exit) = (None, None);
+    id
+}
+
+fn keyed<T: Clone>(list: &[(f64, T)]) -> Vec<motion_core::Key<T>> {
+    list.iter().map(|(t, v)| motion_core::Key { t: *t, v: v.clone(), ease: motion_core::Ease::Smooth }).collect()
+}
+
+/// Une personne qui reste au milieu pendant que son décor défile.
+fn kept(p: Project) -> Project {
+    let mut d = Doc::new(p, None);
+    let (w, h) = (TILE.0 * 3.0, TILE.1 * 3.0);
+    let [land, face] = templates::pair();
+    placed(&mut d, land, (0.5, 0.5), 1.5);
+    let at = |x: f32| motion_core::vec2(x * w, h * 0.5);
+    d.layer_mut().unwrap().pos.keys = keyed(&[(0.0, at(0.75)), (DEMO / 2.0, at(0.25)), (DEMO, at(0.75))]);
+    placed(&mut d, face, (0.5, 0.62), 0.86);
+    d.insert(Element::Shape(ShapeKind::Corners), None, 0.0);
+    let l = d.layer_mut().unwrap();
+    if let Kind::Shape(s) = &mut l.kind {
+        (s.size, s.inner) = (motion_core::vec2(w * 0.46, h * 0.86).into(), 0.3);
+    }
+    (l.pos, l.fill) = (motion_core::vec2(w / 2.0, h / 2.0).into(), Fill::solid(Color::hex(0xD8F20A)));
+    (l.enter, l.exit) = (None, None);
+    d.project
+}
+
+/// Une tache sombre sur un paysage, qui s'en va sous le pinceau.
+fn rubbed(p: Project) -> Project {
+    let mut d = Doc::new(p, None);
+    let (w, h) = (TILE.0 * 3.0, TILE.1 * 3.0);
+    let [land, _] = templates::pair();
+    placed(&mut d, land, (0.5, 0.5), 1.35);
+    let mut round = |z: f32, ring: bool| {
+        d.insert(Element::Shape(if ring { ShapeKind::Ring } else { ShapeKind::Ellipse }), None, 0.0);
+        let l = d.layer_mut().unwrap();
+        if let Kind::Shape(s) = &mut l.kind {
+            s.size = motion_core::vec2(h * z, h * z * if ring { 1.0 } else { 0.7 }).into();
+            s.inner = 0.93;
+        }
+        l.pos = motion_core::vec2(w * 0.5, h * 0.6).into();
+        (l.enter, l.exit) = (None, None);
+        if ring {
+            l.fill = Fill::solid(Color::hex(0xFF5A5A));
+        } else {
+            (l.fill, l.blur) = (Fill::solid(Color::hex(0x05070C)), 5.0.into());
+            l.opacity.keys = keyed(&[(0.0, 0.72f32), (0.45, 0.72), (0.95, 0.0), (DEMO, 0.0)]);
+        }
+    };
+    round(0.44, false);
+    round(0.62, true);
     d.project
 }
 
@@ -658,6 +728,12 @@ fn demo(item: Drag) -> Project {
     }
     if item == Drag::Effect(Effect::Cut) {
         return cut_out(p);
+    }
+    if item == Drag::Effect(Effect::Center) {
+        return kept(p);
+    }
+    if item == Drag::Effect(Effect::Wipe) {
+        return rubbed(p);
     }
     if let Drag::Effect(e @ (Effect::Depth | Effect::Behind)) = item {
         return in_depth(p, e == Effect::Behind);

@@ -451,10 +451,20 @@ impl Video {
         self.file.as_ref()?.wipers.error()
     }
 
-    /// Ce que couvrent, à cet instant, les taches une fois suivies : à effacer, puis à protéger.
-    pub fn veil(&self, wipe: &Wipe, t: f64) -> Option<[cut::Mask; 2]> {
+    /// Vrai quand l'image montrée à cet instant n'a plus rien à attendre de ce réglage.
+    pub fn is_wiped(&self, wipe: &Wipe, t: f64) -> bool {
+        self.file.as_ref().is_none_or(|f| f.wipers.of(wipe).settled(f.index.at(t)))
+    }
+
+    /// Image où peindre ce qu'on efface : telle quelle, puis sans ce que `wipe` en a déjà effacé, et ce que couvrent
+    /// alors les taches, à effacer puis à protéger. Faux tant que ce n'est pas fini. `side` et `fine` : voir `bench`.
+    pub fn bench_wiped(&self, t: f64, side: u32, fine: bool, wipe: Option<&Wipe>) -> Option<(Pixmap, Pixmap, Option<[cut::Mask; 2]>, bool)> {
+        let (photo, mut bare, _) = self.bench(t, side, fine, &Cut::default())?;
         let f = self.file.as_ref()?;
-        f.wipers.of(wipe).veil(f.index.at(t))
+        let n = f.index.at(t);
+        let Some(w) = wipe.map(|w| f.wipers.of(w)) else { return Some((photo, bare, None, false)) };
+        let done = w.lay(&mut bare, n);
+        Some((photo, bare, w.veil(n), done))
     }
 
     /// Image à retoucher : entière, puis découpée sans les coups de pinceau. Faux si la découpe manque encore.

@@ -31,13 +31,15 @@ pub struct State {
     pub pick: Option<u64>,
     /// Calque dont on choisit l'objet à suivre en cliquant dessus.
     pub aim: Option<u64>,
+    /// Calque dont on montre le sujet à garder au milieu. Vrai : le même sujet, à un autre instant.
+    pub star: Option<(u64, bool)>,
     /// Ce que fait la souris quand on tient la caméra.
     pub tool: Tool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None, tool: Tool::default() }
+        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None, star: None, tool: Tool::default() }
     }
 }
 
@@ -344,7 +346,7 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
     app.stage.view = Some(cam);
 
     waiting(app, cam, &p);
-    if picking(app, ui, &resp, cam, &p) || aiming(app, ui, &resp, cam, &p) {
+    if picking(app, ui, &resp, cam, &p) || aiming(app, ui, &resp, cam, &p) || starring(app, ui, &resp, cam, &p) {
         app.stage.grab = None;
         return;
     }
@@ -463,6 +465,34 @@ fn waiting(app: &App, cam: Cam, p: &Painter) {
             tag_in(p, at, cam, &s);
         }
     }
+    // Ce qu'on cherche à garder au milieu, et ce qui s'efface.
+    for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt)) {
+        let Kind::Image(i) = &l.kind else { continue };
+        let film = i.video.and_then(|_| d.videos.get(&i.asset));
+        let photo = d.assets.get(&i.asset).filter(|_| i.video.is_none());
+        let mut said = Vec::new();
+        if let Some(c) = &i.center {
+            let late = d.center_progress(l).or(photo.filter(|a| c.marks.is_empty() && !a.has_holes() && !a.mask_done()).map(|_| 0.0));
+            match late {
+                Some(f) if film.is_some() => said.push(format!("Recherche du sujet… {:.0} %", f * 100.0)),
+                Some(_) => said.push("Recherche du sujet…".into()),
+                None => {}
+            }
+        }
+        if let Some(w) = i.wipe.as_ref().filter(|w| !w.is_idle()) {
+            match film {
+                Some(v) => said.extend(v.wipe_progress(For::Preview).map(|f| format!("Effacement… {:.0} %", f * 100.0))),
+                None => said.extend(photo.filter(|a| !a.wipe_done(w)).map(|_| "Effacement…".into())),
+            }
+        }
+        if let (false, Some(own)) = (said.is_empty(), cam.on(app, l, lt)) {
+            let b = quad(d, l, lt - l.start).bounds();
+            // Sous l'image, mais jamais hors de l'écran.
+            let y = own.to_screen((0.0, b.y1)).y.min(cam.canvas.bottom()) - 44.0;
+            let x = own.to_screen(((b.x0 + b.x1) / 2.0, b.y1)).x;
+            tag_in(p, pos2(x, y), cam, &said.join("   •   "));
+        }
+    }
     // Les objets que des calques sont en train de suivre.
     for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt)) {
         let Some(on) = l.follow.as_ref().and_then(|f| follow::carrier(app.doc.scene(), f, lt)) else { continue };
@@ -521,6 +551,34 @@ fn aiming(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> boo
         app.stage.aim = None;
         let at = if resp.drag_started() { ui.input(|i| i.pointer.press_origin()).unwrap_or(m) } else { m };
         app.tie(id, cam.from_screen(at));
+    }
+    true
+}
+
+/// Choix du sujet à garder au milieu : l'image se montre en entier, un clic dessus suffit. Vrai tant qu'on choisit.
+fn starring(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bool {
+    let Some((id, fix)) = app.stage.star else { return false };
+    let lt = app.scene_time();
+    if app.doc.sel != Some(id) || app.play.is_some() || app.doc.layer().is_none_or(|l| !l.active_at(lt)) {
+        app.stage.star = None;
+        return false;
+    }
+    frame_hint(p, cam.canvas, if fix { "Clique sur ton sujet, là où il est maintenant" } else { "Clique sur ce qui doit rester au milieu" });
+    let Some(m) = ui.ctx().pointer_latest_pos().filter(|m| resp.rect.contains(*m)) else { return true };
+    // Rien ne penche ni ne s'éloigne pendant ce choix.
+    let own = Cam { drift: 1.0, plane: None, mag: 1.0, ..cam };
+    let hit = |m: Pos2| app.doc.subject_at(id, own.from_screen(m), lt);
+    if hit(m).is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        loupe(app, p, cam, m);
+    }
+    if resp.clicked() || resp.drag_started() {
+        let at = if resp.drag_started() { ui.input(|i| i.pointer.press_origin()).unwrap_or(m) } else { m };
+        // Un clic à côté de l'image ne choisit rien.
+        if let Some(mark) = hit(at) {
+            app.stage.star = None;
+            app.star(id, mark, fix);
+        }
     }
     true
 }

@@ -5,12 +5,12 @@ use super::retouch::{SIDE, State};
 use crate::app::App;
 use crate::theme::*;
 use eframe::egui::*;
-use motion_core::Touch;
-use motion_core::cut::{Cut, CutMode, Paint, When};
+use motion_core::{Touch, Wipe};
+use motion_core::cut::{Cut, CutMode, Mask, Paint, When};
 use motion_core::tiny_skia::Pixmap;
 use motion_core::video::{For, Reach, Video};
 use motion_core::want::wanted;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -46,6 +46,10 @@ pub struct Reel {
     chosen: Option<usize>,
     hover: Option<usize>,
     glow: Option<((usize, usize, u64), TextureHandle)>,
+    /// Le pinceau efface de l'image : ses traits agissent d'un bout à l'autre, et suivent autrement.
+    erasing: bool,
+    /// Dossier des résultats.
+    dir: PathBuf,
     /// Un appui sur Espace sans rien déplacer lance la lecture.
     space: Option<bool>,
 }
@@ -55,6 +59,8 @@ struct Ask {
     k: usize,
     t: f64,
     touches: Vec<Touch>,
+    /// Ce qu'il faut avoir effacé.
+    wipe: Option<Wipe>,
     rev: u64,
     play: bool,
 }
@@ -68,10 +74,12 @@ pub struct Ready {
     /// État des traits au moment de la demande.
     pub rev: u64,
     pub whole: bool,
+    /// Ce que couvrent les taches à effacer, une fois suivies.
+    pub veil: Option<[Mask; 2]>,
 }
 
 /// Prépare les images hors de l'interface. Seule la dernière demande compte.
-fn serve(video: Arc<Video>, cut: Cut, asks: Receiver<Ask>, ready: Sender<Ready>, ctx: Context) {
+fn serve(video: Arc<Video>, cut: Option<Cut>, asks: Receiver<Ask>, ready: Sender<Ready>, ctx: Context) {
     let mut next: Option<Ask> = None;
     while let Some(mut a) = next.take().or_else(|| asks.recv().ok()) {
         while let Ok(b) = asks.try_recv() {
@@ -86,11 +94,8 @@ fn serve(video: Arc<Video>, cut: Cut, asks: Receiver<Ask>, ready: Sender<Ready>,
                 }
             }
             let side = if a.play { QUICK } else { SIDE };
-            let Some((photo, bare, whole)) = video.bench(a.t, side, fine, &cut) else { continue };
-            _ = wanted();
-            let mut paint = Paint::new(photo.width() as usize, photo.height() as usize);
-            let whole = video.lay(&mut paint, &a.touches, a.t) && whole;
-            if ready.send(Ready { k: a.k, photo, bare, paint, rev: a.rev, whole }).is_err() {
+            let Some(r) = make(&video, cut.as_ref(), &a, side, fine) else { continue };
+            if ready.send(r).is_err() {
                 return;
             }
             ctx.request_repaint();
@@ -98,27 +103,42 @@ fn serve(video: Arc<Video>, cut: Cut, asks: Receiver<Ask>, ready: Sender<Ready>,
     }
 }
 
+/// Une image telle qu'il faut la montrer : découpée, ou sans ce qu'on en efface.
+fn make(video: &Video, cut: Option<&Cut>, a: &Ask, side: u32, fine: bool) -> Option<Ready> {
+    let Some(cut) = cut else {
+        let (photo, bare, veil, whole) = video.bench_wiped(a.t, side, fine, a.wipe.as_ref())?;
+        let whole = whole || a.wipe.is_none();
+        return Some(Ready { k: a.k, photo, bare, paint: Paint::new(1, 1), rev: a.rev, whole, veil });
+    };
+    let (photo, bare, whole) = video.bench(a.t, side, fine, cut)?;
+    _ = wanted();
+    let mut paint = Paint::new(photo.width() as usize, photo.height() as usize);
+    let whole = video.lay(&mut paint, &a.touches, a.t) && whole;
+    Some(Ready { k: a.k, photo, bare, paint, rev: a.rev, whole, veil: None })
+}
+
 impl Reel {
+    /// `cut` : la découpe à retoucher. Rien pour effacer de l'image.
     /// `passage` : partie de la vidéo montrée par le calque. `t` : instant qu'on regardait.
-    pub fn new(video: &Arc<Video>, cut: &Cut, passage: (f64, f64), t: f64, dir: &Path, ctx: &Context) -> Option<(Reel, Ready)> {
+    pub fn new(video: &Arc<Video>, cut: Option<&Cut>, passage: (f64, f64), t: f64, dir: &Path, ctx: &Context) -> Option<(Reel, Ready)> {
         let all = video.instants();
         let first = all.partition_point(|x| *x <= passage.0 + 1e-3).max(1) - 1;
         let times: Vec<f64> = all.into_iter().skip(first).take_while(|x| *x <= passage.1.max(passage.0) + 1e-3).collect();
         let now = times.partition_point(|x| *x <= t + 1e-3).max(1) - 1;
         let at = *times.get(now)?;
         // Tout le passage est préparé d'avance : un nouveau trait suit alors aussitôt.
-        video.find_trail(For::Preview, &[(times[0], *times.last()?)], Some(at), Some(dir));
-        if cut.mode == CutMode::Auto {
+        if cut.is_some() {
+            video.find_trail(For::Preview, &[(times[0], *times.last()?)], Some(at), Some(dir));
+        }
+        if cut.is_some_and(|c| c.mode == CutMode::Auto) {
             let ranks = times.iter().flat_map(|t| video.ranks((*t).into())).collect();
             video.find_people(For::Preview, ranks, video.ranks(at.into()).next(), Some(dir));
         }
-        let (photo, bare, whole) = video.bench(at, QUICK, false, cut)?;
-        _ = wanted();
-        let mut paint = Paint::new(photo.width() as usize, photo.height() as usize);
-        let whole = video.lay(&mut paint, &cut.touches, at) && whole;
+        let first = Ask { k: now, t: at, touches: cut.map_or_else(Vec::new, |c| c.touches.clone()), wipe: None, rev: 0, play: false };
+        let first = make(video, cut, &first, QUICK, false)?;
         let (ask, asks) = channel();
         let (give, ready) = channel();
-        let (v, c, x) = (video.clone(), Cut { touches: Vec::new(), ..cut.clone() }, ctx.clone());
+        let (v, c, x) = (video.clone(), cut.map(|c| Cut { touches: Vec::new(), ..c.clone() }), ctx.clone());
         std::thread::spawn(move || serve(v, c, asks, give, x));
         let reel = Reel {
             video: video.clone(),
@@ -130,14 +150,16 @@ impl Reel {
             ask,
             ready,
             late: None,
-            whole,
+            whole: first.whole,
             asked: f64::MIN,
             chosen: None,
             hover: None,
             glow: None,
+            erasing: cut.is_none(),
+            dir: dir.into(),
             space: None,
         };
-        Some((reel, Ready { k: now, photo, bare, paint, rev: 0, whole }))
+        Some((reel, first))
     }
 
     pub fn time(&self) -> f64 {
@@ -157,10 +179,30 @@ impl Reel {
         self.times.partition_point(|x| *x <= t + 1e-6).max(1) - 1
     }
 
-    fn request(&mut self, touches: &[Touch], rev: u64, clock: f64) {
-        let ask = Ask { k: self.now, t: self.times[self.now], touches: touches.into(), rev, play: self.play.is_some() };
-        self.asked = clock;
-        _ = self.ask.send(ask);
+    /// Vrai si ce trait a été peint sur l'image affichée.
+    pub fn painted_here(&self, t: &Touch) -> bool {
+        t.when.is_none_or(|w| self.spot(w.at + 1e-3) == self.shown)
+    }
+
+    /// Fait effacer tout le passage, en commençant par l'image qu'on regarde.
+    pub fn erase(&self, w: &Wipe) {
+        let rank = |t: f64| self.video.ranks(t.into()).next();
+        let (Some(a), Some(b)) = (rank(self.times[0]), rank(self.times[self.last()])) else { return };
+        self.video.find_wipes(For::Preview, vec![(w.clone(), (a, b))], rank(self.time()), Some(&self.dir));
+    }
+
+    /// Vrai si la dernière demande a eu le temps d'aboutir.
+    pub fn waited(&self, clock: f64) -> bool {
+        clock - self.asked > 0.3
+    }
+
+    /// Quand agit un trait.
+    fn reach(&self, t: &Touch) -> Option<Reach> {
+        if !self.erasing {
+            return self.video.reach(t);
+        }
+        let w = t.when?;
+        Some(Reach { from: w.from.unwrap_or(self.times[0]), to: w.to.unwrap_or(self.times[self.last()]), sure: true })
     }
 
     /// Prochaine image à afficher, s'il y en a une.
@@ -188,7 +230,11 @@ impl Reel {
         if self.glow.as_ref().is_none_or(|g| g.0 != key) {
             let (w, h) = ((size.0 / 3).max(1), (size.1 / 3).max(1));
             let mut paint = Paint::new(w as usize, h as usize);
-            self.video.lay(&mut paint, &touches[i..=i], self.time());
+            match self.erasing {
+                true if self.painted_here(&touches[i]) => paint.touch(&touches[i]),
+                true => return None,
+                false => _ = self.video.lay(&mut paint, &touches[i..=i], self.time()),
+            }
             let c = if touches[i].keep { LIME } else { REC };
             let c = motion_core::Color { r: c.r(), g: c.g(), b: c.b(), a: 255 };
             let img = ColorImage::from_rgba_premultiplied([w as usize, h as usize], paint.tint(c, 0.55).data());
@@ -200,13 +246,13 @@ impl Reel {
     /// Quand agit un trait : tel que réglé, et tel qu'on le reconnaît.
     fn spans(&self, t: &Touch) -> Option<(Reach, Reach)> {
         let free = Touch { when: t.when.map(|w| When::new(w.at)), ..t.clone() };
-        Some((self.video.reach(t)?, self.video.reach(&free)?))
+        Some((self.reach(t)?, self.reach(&free)?))
     }
 }
 
 /// Le bord `side` d'un trait est tiré jusqu'à l'image `k`.
 fn pull(t: &mut Touch, reel: &Reel, side: usize, k: usize) {
-    let Some(r) = reel.video.reach(t) else { return };
+    let Some(r) = reel.reach(t) else { return };
     let Some(w) = &mut t.when else { return };
     // Il reste au moins une image.
     if side == 0 {
@@ -214,6 +260,20 @@ fn pull(t: &mut Touch, reel: &Reel, side: usize, k: usize) {
     } else {
         w.to = Some(reel.times[k.max(reel.spot(r.from + 1e-3))]);
     }
+}
+
+/// Réclame l'image où l'on est, avec les traits et le résultat du moment.
+fn request(s: &mut State, clock: f64) {
+    let wipe = s.rub.as_ref().and_then(|r| r.best.clone());
+    let Some(f) = &mut s.reel else { return };
+    let ask = Ask { k: f.now, t: f.times[f.now], touches: s.touches.clone(), wipe, rev: s.rev, play: f.play.is_some() };
+    f.asked = clock;
+    _ = f.ask.send(ask);
+}
+
+/// La même image, redemandée.
+pub fn again(ctx: &Context, s: &mut State) {
+    request(s, ctx.input(|i| i.time));
 }
 
 /// Avance la lecture, et réclame ce qui manque à l'image affichée.
@@ -234,23 +294,23 @@ pub fn run(ctx: &Context, s: &mut State) {
         ctx.request_repaint();
     }
     let fault = f.video.people_error().or(f.video.trail_error()).is_some();
-    if !f.whole && !fault && s.stroke.is_none() {
+    if !f.whole && !f.erasing && !fault && s.stroke.is_none() {
         // Le détourage ou le suivi avance : l'image se complète d'elle-même.
         ask |= clock - f.asked > 0.3;
         ctx.request_repaint_after_secs(0.3);
     }
     if ask {
-        f.request(&s.touches, s.rev, clock);
+        request(s, clock);
     }
 }
 
 /// Va à une image.
-fn go(ctx: &Context, s: &mut State, k: usize) {
+pub fn go(ctx: &Context, s: &mut State, k: usize) {
     let clock = ctx.input(|i| i.time);
     let Some(f) = &mut s.reel else { return };
     f.play = None;
     f.now = k.min(f.last());
-    f.request(&s.touches, s.rev, clock);
+    request(s, clock);
 }
 
 fn toggle(ctx: &Context, s: &mut State) {
@@ -262,7 +322,7 @@ fn toggle(ctx: &Context, s: &mut State) {
     } else {
         let k = if f.now == f.last() { 0 } else { f.now };
         (f.now, f.play) = (k, Some((clock, f.times[k])));
-        f.request(&s.touches, s.rev, clock);
+        request(s, clock);
     }
 }
 
@@ -388,7 +448,11 @@ fn bars(ui: &mut Ui, s: &mut State, strip: Rect, first: f64, long: f64) {
         ui.spacing_mut().item_spacing.y = 0.0;
         if s.touches.is_empty() {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW * 2.4), Sense::hover());
-            let text = "Arrête-toi sur une image et peins : ton trait suit ce qu'il couvre, avant et après.\nSa barre apparaîtra ici ; tire ses bords pour choisir quand il agit.";
+            let text = if s.rub.is_some() {
+                "Arrête-toi sur une image où l'ombre ou l'objet se voit en entier, et peins dessus, un peu plus large que lui.\nIl disparaît de toute la vidéo. Sa barre apparaîtra ici ; tire ses bords pour choisir quand."
+            } else {
+                "Arrête-toi sur une image et peins : ton trait suit ce qu'il couvre, avant et après.\nSa barre apparaîtra ici ; tire ses bords pour choisir quand il agit."
+            };
             let g = ui.painter().layout(text.into(), FontId::proportional(12.5), WEAK, strip.width());
             ui.painter().galley(pos2(strip.left() + 4.0, r.top() + 4.0), g, WEAK);
         }
@@ -399,7 +463,11 @@ fn bars(ui: &mut Ui, s: &mut State, strip: Rect, first: f64, long: f64) {
             let t = &s.touches[i];
             let color = if t.keep { LIME } else { REC };
             let p = ui.painter().clone();
-            let name = if t.keep { "Garder" } else { "Effacer" };
+            let name = match t.keep {
+                true if s.rub.is_some() => "Protéger",
+                true => "Garder",
+                false => "Effacer",
+            };
             p.text(pos2(r.left() + 2.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(11.5), color);
             let lane = Rect::from_min_max(pos2(strip.left(), r.top() + 7.0), pos2(strip.right(), r.bottom() - 7.0));
             p.rect_filled(lane, 2, Color32::from_white_alpha(10));
@@ -514,7 +582,7 @@ mod tests {
         let cut = Cut { mode: CutMode::Key, key: Color::hex(0x00FF00), ..Cut::default() };
         let dir = std::env::temp_dir().join(format!("motion-bande-{name}-{}", std::process::id()));
         let ctx = Context::default();
-        let (reel, r) = Reel::new(&v, &cut, (0.0, 0.9), 0.35, &dir, &ctx).unwrap();
+        let (reel, r) = Reel::new(&v, Some(&cut), (0.0, 0.9), 0.35, &dir, &ctx).unwrap();
         let since = Instant::now();
         while v.trail_progress(For::Preview).is_some() {
             assert!(since.elapsed().as_secs() < 20);

@@ -257,6 +257,11 @@ impl Paint {
         out
     }
 
+    /// Montre ce qui est à effacer et ce qui est à protéger, chacun dans sa couleur.
+    pub fn stain(&self, off: Color, keep: Color, alpha: f32) -> Pixmap {
+        veiled(self.w, self.h, self.marks.iter().map(|m| [m.1, m.0]), off, keep, alpha)
+    }
+
     /// Retouche la découpe `out` de l'image `img`.
     pub fn over(&self, out: &mut Pixmap, img: &Pixmap) {
         let pixels = out.data_mut().chunks_exact_mut(4).zip(img.data().chunks_exact(4));
@@ -267,6 +272,22 @@ impl Paint {
             }
         }
     }
+}
+
+/// Deux masques, chacun dans sa couleur : ce qui est à effacer, et par-dessus ce qui est à protéger.
+pub fn veil([off, keep]: &[Mask; 2], a: Color, b: Color, alpha: f32) -> Pixmap {
+    let part = |v: &u8| *v as f32 / 255.0;
+    veiled(off.w, off.h, off.data.iter().zip(&keep.data).map(|(o, k)| [part(o), part(k)]), a, b, alpha)
+}
+
+fn veiled(w: usize, h: usize, marks: impl Iterator<Item = [f32; 2]>, off: Color, keep: Color, alpha: f32) -> Pixmap {
+    let mut out = Pixmap::new(w as u32, h as u32).unwrap();
+    for (d, [o, k]) in out.data_mut().chunks_exact_mut(4).zip(marks) {
+        let (k, o) = (k * alpha, o * (1.0 - k) * alpha);
+        let mix = |a: u8, b: u8| a as f32 * o + b as f32 * k;
+        d.copy_from_slice(&[mix(off.r, keep.r), mix(off.g, keep.g), mix(off.b, keep.b), 255.0 * (o + k)].map(|v| (v + 0.5) as u8));
+    }
+    out
 }
 
 /// À demi reconnu, ce qui est peint ne doit pas l'être à demi : il resterait un voile. Seul le bord reste doux.

@@ -187,7 +187,8 @@ impl App {
             Do::Delete => self.doc.delete(self.scene_time()),
             Do::Leave => {
                 let blade = std::mem::take(&mut self.timeline.blade);
-                if self.stage.pick.take().or(self.stage.aim.take()).is_none() && !blade {
+                let star = self.stage.star.take().map(|s| s.0);
+                if self.stage.pick.take().or(self.stage.aim.take()).or(star).is_none() && !blade {
                     self.doc.sel = None;
                 }
             }

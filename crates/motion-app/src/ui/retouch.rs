@@ -1,12 +1,13 @@
-//! Retoucher la découpe d'une photo ou d'une vidéo au pinceau, dans une grande fenêtre.
+//! Retoucher la découpe d'une photo ou d'une vidéo au pinceau, ou en effacer quelque chose, dans une grande fenêtre.
 
 use super::reel::{self, Ready, Reel};
+use super::rub::{self, Rub};
 use crate::app::{App, Dialog, light_dir};
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::cut::{self, Paint, When};
 use motion_core::tiny_skia::Pixmap;
-use motion_core::{Touch, vec2 as v2};
+use motion_core::{Asset, Touch, vec2 as v2};
 
 /// Plus grand côté de l'image de travail.
 pub const SIDE: u32 = 1800;
@@ -14,8 +15,8 @@ pub const SIDE: u32 = 1800;
 pub struct State {
     layer: u64,
     /// Photo à la taille de travail, et sa découpe avant le pinceau.
-    photo: Pixmap,
-    bare: Pixmap,
+    pub photo: Pixmap,
+    pub bare: Pixmap,
     paint: Paint,
     pub touches: Vec<Touch>,
     /// Change avec les traits.
@@ -32,9 +33,11 @@ pub struct State {
     shown: Option<TextureHandle>,
     /// La photo, ou seulement sa découpe, a changé depuis le dernier affichage.
     fresh: bool,
-    stale: bool,
+    pub stale: bool,
     /// Pour une vidéo : ses images et le temps.
     pub reel: Option<Reel>,
+    /// Quand le pinceau efface de l'image au lieu de retoucher sa découpe.
+    pub rub: Option<Rub>,
 }
 
 impl State {
@@ -42,7 +45,7 @@ impl State {
     pub fn new(app: &App, layer: u64) -> Option<State> {
         if let Some((v, c, passage)) = app.doc.footage(layer) {
             let t = app.doc.footage_at(layer, app.scene_time())?;
-            let (reel, r) = Reel::new(v, c, passage, t, &light_dir(), &app.ctx).filter(|_| !c.is_none())?;
+            let (reel, r) = Reel::new(v, Some(c), passage, t, &light_dir(), &app.ctx).filter(|_| !c.is_none())?;
             let mut s = State::of(layer, r.photo, r.bare);
             (s.paint, s.touches, s.reel) = (r.paint, c.touches.clone(), Some(reel));
             return Some(s);
@@ -53,14 +56,36 @@ impl State {
             motion_core::CutMode::Key => None,
             motion_core::CutMode::Auto => Some(a.mask_ready()?),
         };
-        let mut k = 1;
-        while a.image.width().max(a.image.height()) / k > SIDE {
-            k *= 2;
-        }
-        let photo = a.level(1.0 / k as f32).clone();
+        let photo = small(a);
         let mut s = State::of(layer, photo.clone(), cut::bare(&photo, mask, c));
         s.set(c.touches.clone());
         Some(s)
+    }
+
+    /// Pour effacer quelque chose d'une photo ou d'une vidéo.
+    pub fn erasing(app: &App, layer: u64) -> Result<State, &'static str> {
+        const NONE: &str = "Cet effet s'applique à une photo ou à une vidéo";
+        let doc = &app.doc;
+        if doc.scene().layer(layer).ok_or(NONE)?.locked {
+            return Err("Ce calque est verrouillé");
+        }
+        let was = doc.wipe_of(layer);
+        let mut s = match doc.footage(layer) {
+            Some((v, ..)) if v.is_lost() => return Err("Retrouve d'abord le fichier de cette vidéo, à droite"),
+            Some((v, _, passage)) => {
+                let t = doc.footage_at(layer, app.scene_time()).ok_or(NONE)?;
+                let (reel, r) = Reel::new(v, None, passage, t, &light_dir(), &app.ctx).ok_or("Cette vidéo ne se lit pas")?;
+                State { reel: Some(reel), rub: Some(Rub::new(None, was)), ..State::of(layer, r.photo, r.bare) }
+            }
+            None => {
+                let a = doc.picture(layer).ok_or(NONE)?.0;
+                let photo = small(a);
+                State { rub: Some(Rub::new(Some(a.clone()), was)), ..State::of(layer, photo.clone(), photo) }
+            }
+        };
+        (s.keep, s.size) = (false, 0.08);
+        s.touches = was.map_or_else(Vec::new, |w| w.touches.clone());
+        Ok(s)
     }
 
     pub fn of(layer: u64, photo: Pixmap, bare: Pixmap) -> State {
@@ -83,6 +108,7 @@ impl State {
             fresh: true,
             stale: true,
             reel: None,
+            rub: None,
         }
     }
 
@@ -94,6 +120,9 @@ impl State {
 
     /// Repose tous les traits sur l'image affichée.
     fn lay(&mut self) {
+        if let Some(r) = &mut self.rub {
+            return r.changed();
+        }
         self.paint = Paint::new(self.photo.width() as usize, self.photo.height() as usize);
         match &self.reel {
             None => self.touches.iter().for_each(|t| self.paint.touch(t)),
@@ -106,9 +135,14 @@ impl State {
     pub fn receive(&mut self) {
         let painting = self.stroke.is_some();
         let Some(r) = self.reel.as_mut().and_then(|f| f.receive(painting)) else { return };
-        let Ready { photo, bare, paint, rev, .. } = r;
+        let Ready { photo, bare, paint, rev, whole, veil, .. } = r;
         (self.photo, self.bare, self.paint) = (photo, bare, paint);
         (self.fresh, self.stale) = (true, true);
+        if let Some(r) = &mut self.rub {
+            // Un résultat plus ancien que ce qu'on montre peut encore arriver.
+            (r.whole, r.veil, r.fresh) = (whole, veil, true);
+            return;
+        }
         if rev != self.rev {
             // Demandée avant le dernier trait.
             self.lay();
@@ -150,7 +184,10 @@ impl State {
         if t.points.last().is_none_or(far) {
             let round = |v: f32| (v * 1e4).round() / 1e4;
             t.points.push(v2(round(p.x), round(p.y)));
-            self.stale = true;
+            match &mut self.rub {
+                Some(r) => r.fresh = true,
+                None => self.stale = true,
+            }
         }
     }
 
@@ -159,14 +196,21 @@ impl State {
         if let Some(t) = self.stroke.take() {
             self.past.push(self.touches.clone());
             self.future.clear();
-            self.paint.touch(&t);
-            self.touches.push(t);
             self.rev += 1;
-            self.stale = true;
+            if let Some(r) = &mut self.rub {
+                r.changed();
+            } else {
+                self.paint.touch(&t);
+                self.stale = true;
+            }
+            self.touches.push(t);
         }
     }
 
     pub fn picture(&self) -> Pixmap {
+        if let Some(r) = &self.rub {
+            return if r.zone { self.photo.clone() } else { self.bare.clone() };
+        }
         let mut out = self.bare.clone();
         match &self.stroke {
             None => self.paint.over(&mut out, &self.photo),
@@ -201,6 +245,15 @@ impl State {
     }
 }
 
+/// La photo à la taille de travail.
+fn small(a: &Asset) -> Pixmap {
+    let mut k = 1;
+    while a.image.width().max(a.image.height()) / k > SIDE {
+        k *= 2;
+    }
+    a.level(1.0 / k as f32).clone()
+}
+
 pub fn show(app: &mut App, ctx: &Context) {
     let Some(mut s) = app.retouch.take() else {
         app.dialog = Dialog::None;
@@ -215,8 +268,11 @@ pub fn show(app: &mut App, ctx: &Context) {
         let done = tools(ui, &mut s);
         reel::keys(ui.ctx(), &mut s);
         reel::run(ui.ctx(), &mut s);
+        rub::attend(ui.ctx(), &mut s);
+        let more = if s.rub.is_some() { 34.0 } else { 0.0 };
+        rub::settings(ui, &mut s);
         ui.add_space(4.0);
-        let size = vec2(ui.available_width(), (screen.y - 190.0 - film).max(200.0));
+        let size = vec2(ui.available_width(), (screen.y - 190.0 - film - more).max(200.0));
         canvas(ui, &mut s, size);
         if s.reel.is_some() {
             ui.add_space(8.0);
@@ -226,12 +282,15 @@ pub fn show(app: &mut App, ctx: &Context) {
         ui.horizontal(|ui| {
             let tip = "Clic droit : l'inverse  •  Molette : zoomer  •  Maj+molette : taille du pinceau  •  Espace tenu : déplacer la vue";
             ui.label(weak(tip).size(12.0));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| reel::status(ui, &s));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| if s.rub.is_some() { rub::status(ui, &s) } else { reel::status(ui, &s) });
         });
         done
     });
     if rev != s.rev {
-        app.doc.set_touches(s.layer, s.touches.clone());
+        match s.wipe() {
+            Some(w) => app.doc.set_wipe(s.layer, w),
+            None => app.doc.set_touches(s.layer, s.touches.clone()),
+        }
     }
     if done.inner {
         app.dialog = Dialog::None;
@@ -249,11 +308,12 @@ fn tools(ui: &mut Ui, s: &mut State) -> bool {
     let mut done = hit(ui, Modifiers::NONE, Key::Escape);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        ui.label(strong("Retoucher la découpe", 17.0));
+        let rub = s.rub.is_some();
+        ui.label(strong(if rub { "Effacer au pinceau" } else { "Retoucher la découpe" }, 17.0));
         ui.add_space(8.0);
         ui.scope(|ui| {
             ui.set_max_width(190.0);
-            segmented(ui, &mut s.keep, &[(true, "Garder"), (false, "Effacer")]);
+            segmented(ui, &mut s.keep, if rub { &[(false, "Effacer"), (true, "Protéger")] } else { &[(true, "Garder"), (false, "Effacer")] });
         });
         ui.label("Pinceau");
         ui.spacing_mut().slider_width = 130.0;
@@ -326,8 +386,11 @@ fn canvas(ui: &mut Ui, s: &mut State, size: Vec2) {
     let (ghost, shown) = s.textures(ui.ctx());
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     // Ce qui est retiré reste visible, très atténué : on voit où peindre.
-    p.image(ghost, img, uv, Color32::from_white_alpha(58));
+    if s.rub.is_none() {
+        p.image(ghost, img, uv, Color32::from_white_alpha(58));
+    }
     p.image(shown, img, uv, Color32::WHITE);
+    s.tints(ui.ctx()).into_iter().for_each(|t| _ = p.image(t, img, uv, Color32::WHITE));
     let size = (s.photo.width(), s.photo.height());
     if let Some(glow) = s.reel.as_mut().and_then(|f| f.glow(ui.ctx(), &s.touches, s.rev, size)) {
         p.image(glow, img, uv, Color32::WHITE);

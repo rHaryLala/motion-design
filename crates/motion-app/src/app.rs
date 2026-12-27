@@ -322,7 +322,7 @@ impl App {
         // Pendant un geste, les images à faire changent à chaque instant.
         let down = self.ctx.input(|i| i.pointer.any_down());
         let smudged = p.smudged();
-        if !down {
+        if !down && self.retouch.is_none() {
             smudged.iter().for_each(|(a, w)| a.seek_wipe(w));
         }
         // Une couleur unie ne demande rien d'avance, sauf si des coups de pinceau doivent suivre.
@@ -374,6 +374,16 @@ impl App {
         self.cut_for = None;
         if self.retouch.is_some() {
             self.dialog = Dialog::Retouch;
+        }
+    }
+
+    /// Ouvre le pinceau qui efface une ombre ou un objet d'une photo ou d'une vidéo.
+    pub fn open_wipe(&mut self, id: u64) {
+        self.play = None;
+        self.doc.commit();
+        match retouch::State::erasing(self, id) {
+            Err(why) => self.fail(why),
+            Ok(s) => (self.retouch, self.cut_for, self.dialog) = (Some(s), None, Dialog::Retouch),
         }
     }
 
@@ -845,6 +855,10 @@ impl App {
                 }
             }
             Drag::Effect(e) if e.speed().is_some() => self.preview(rest, rest + 2.5),
+            Drag::Effect(Effect::Center) => {
+                self.show = Some(&["Garder au centre"]);
+                self.say("Les personnes restent au milieu. Pour un autre sujet\u{a0}: « Choisir le sujet… » à droite.");
+            }
             _ => {}
         }
     }
@@ -882,6 +896,9 @@ impl App {
         self.doc.sel = Some(id);
         if let Drag::Effect(e @ (Effect::Depth | Effect::Behind)) = item {
             return self.deepen(id, e == Effect::Behind);
+        }
+        if item == Drag::Effect(Effect::Wipe) {
+            return self.open_wipe(id);
         }
         match self.doc.apply(id, item, self.scene_time()) {
             None => self.preview_drag(item),
@@ -1119,6 +1136,25 @@ impl App {
             self.seek(self.time);
         }
         self.stage.aim = Some(id);
+    }
+
+    /// Demande de cliquer sur ce qu'un calque doit garder au milieu.
+    pub fn ask_subject(&mut self, id: u64, fix: bool) {
+        if self.play.is_some() {
+            self.seek(self.time);
+        }
+        let Some((from, to)) = self.doc.scene().layer(id).map(|l| (l.start, l.end)) else { return };
+        if !(from..to).contains(&self.scene_time()) {
+            self.seek_in_scene(from);
+        }
+        self.stage.star = Some((id, fix));
+    }
+
+    /// Garde au milieu ce qui vient d'être montré.
+    pub fn star(&mut self, id: u64, m: video::Mark, fix: bool) {
+        if let Err(why) = self.doc.center_on(id, m, fix) {
+            self.fail(why);
+        }
     }
 
     /// Accroche un calque à l'objet qui est sous ce point, et commence à le suivre.
@@ -1787,6 +1823,8 @@ impl eframe::App for App {
             let whole = self.stage.pick.map(|id| self.doc.with_background(id));
             // Pendant qu'on vise un objet, rien ne doit le couvrir.
             let whole = whole.or(self.stage.aside().map(|id| self.doc.without(id)));
+            // Pour montrer un sujet, il faut voir toute son image, et elle seule.
+            let whole = whole.or(self.stage.star.and_then(|s| self.doc.laid_out(s.0)));
             let shown = whole.as_ref().unwrap_or(&self.doc.project);
             self.engine.update(shown, self.time, playing, calm, self.stage.pixels.max(16), range);
             if playing {

@@ -9,6 +9,7 @@ pub mod library;
 pub mod passage;
 pub mod reel;
 pub mod retouch;
+pub mod rub;
 pub mod sounds;
 pub mod stage;
 pub mod timeline;

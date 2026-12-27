@@ -12,6 +12,7 @@ mod keys;
 mod mine;
 mod sound;
 mod split;
+mod subject;
 mod swap;
 mod theme;
 mod tie;
