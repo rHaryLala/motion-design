@@ -33,6 +33,9 @@ jobs:
           sleep 25
           screencapture -x ecran.png
           pgrep -x MotionDesign
+          # La capture, en petit, dans le journal : on la relit sans télécharger de fichier.
+          sips -s format jpeg -s formatOptions 60 --resampleWidth 900 ecran.png --out petit.jpg >/dev/null
+          echo "=== capture"; base64 -b 120 -i petit.jpg; echo "=== fin"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
