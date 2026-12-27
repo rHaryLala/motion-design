@@ -119,7 +119,7 @@ fn travel(b: &mut Build, slip: f32) {
     let path = [
         (0.0, REST, Ease::Smooth),
         (1.5, aside(b, slip, 0.0), Ease::Linear),
-        (end - 1.1, aside(b, -slip, 0.05), Ease::Smooth),
+        (end - 1.1, aside(b, -slip, 0.04), Ease::Smooth),
         (end, REST, Ease::Linear),
     ];
     b.fly(&path, 0.0, &[]);
@@ -140,7 +140,7 @@ fn leave(b: &mut Build) {
 pub fn opening(b: &mut Build, _: u32) {
     film(b, "Ouverture", 5.6, Picture::Road);
     shade(b, b.by(Side::Below(600.0), Side::Left, Side::Below(260.0)));
-    let (x, y, size, k) = b.by((90.0, 1230.0, 116.0, 1.25), (130.0, 505.0, 96.0, 1.15), (75.0, 650.0, 96.0, 1.0));
+    let (x, y, size, k) = b.by((110.0, 1200.0, 110.0, 1.2), (170.0, 505.0, 90.0, 1.12), (95.0, 650.0, 92.0, 1.0));
     small(b, "MESSAGE DU NOUVEL AN", 28.0 * k, GOLD, x, y - size * 1.75, Align::Left, 0.1);
     b.hit(Sfx::LongWhoosh, 0.22, 0.0);
     b.plane(0.12);
@@ -155,7 +155,7 @@ pub fn opening(b: &mut Build, _: u32) {
     tune(l, Align::Left, 0.0, fit);
     l.enter = enter(Preset::Fade, 0.8, 1.65);
     b.plane(0.12);
-    travel(b, b.by(26.0, 44.0, 20.0));
+    travel(b, b.by(18.0, 28.0, 14.0));
 }
 
 /// L'année qui finit est devant ; la caméra passe au travers, et la nouvelle l'attend derrière.
@@ -209,9 +209,8 @@ pub fn change(b: &mut Build, _: u32) {
 pub fn words(b: &mut Build, _: u32) {
     film(b, "Mots clés", 9.0, Picture::Baobabs);
     let size = b.by(68.0, 84.0, 60.0);
-    let tall = b.h > b.w * 1.2;
     let flat = b.h > b.w * 0.9;
-    let (l, r) = b.by((90.0, 590.0), (130.0, 1790.0), (75.0, 580.0));
+    let (l, r) = b.by((110.0, 575.0), (170.0, 1750.0), (95.0, 565.0));
     let (y0, y1) = b.by((1120.0, 1370.0), (330.0, 610.0), (590.0, 800.0));
     if flat {
         shade(b, Side::Below(y0 - size * 1.1 - b.h * 0.25));
@@ -237,14 +236,14 @@ pub fn words(b: &mut Build, _: u32) {
         b.hit(if i == 0 { Sfx::LongWhoosh } else { Sfx::Paper }, 0.16, 0.0);
         b.plane(away);
     }
-    travel(b, if tall { 20.0 } else { b.by(20.0, 46.0, 16.0) });
+    travel(b, b.by(18.0, 28.0, 14.0));
 }
 
 /// Une courte liste numérotée, à côté de la personne.
 pub fn points(b: &mut Build, _: u32) {
     film(b, "Points clés", 8.4, Picture::Library);
     shade(b, b.by(Side::Below(520.0), Side::Right, Side::Below(200.0)));
-    let (x, y, w, k) = b.by((90.0, 985.0, 900.0, 1.2), (1130.0, 290.0, 680.0, 1.12), (75.0, 455.0, 930.0, 1.0));
+    let (x, y, w, k) = b.by((110.0, 985.0, 860.0, 1.2), (1110.0, 290.0, 640.0, 1.1), (95.0, 455.0, 870.0, 1.0));
     small(b, "POUR L'ANNÉE 2027", 26.0 * k, GOLD, x, y, Align::Left, 0.15);
     b.hit(Sfx::LongWhoosh, 0.2, 0.0);
     b.plane(0.12);
@@ -263,14 +262,14 @@ pub fn points(b: &mut Build, _: u32) {
         l.enter = Some(Motion::new(Preset::Reveal, 0.8).delay(at + 0.15));
     }
     b.plane(0.02);
-    travel(b, b.by(-20.0, -40.0, -16.0));
+    travel(b, b.by(-18.0, -28.0, -14.0));
 }
 
 /// Le thème de l'année, tenu par un filet bleu.
 pub fn theme(b: &mut Build, _: u32) {
     film(b, "Thème de l'année", 6.6, Picture::Graduate);
     shade(b, b.by(Side::Below(600.0), Side::Left, Side::Below(330.0)));
-    let (x, y, size, k) = b.by((90.0, 1290.0, 138.0, 1.25), (130.0, 500.0, 108.0, 1.15), (75.0, 770.0, 104.0, 1.0));
+    let (x, y, size, k) = b.by((110.0, 1290.0, 130.0, 1.2), (170.0, 500.0, 102.0, 1.12), (95.0, 770.0, 100.0, 1.0));
     let (top, low) = (y - size * 1.9, y + size * 1.25);
     let l = b.shape("Filet bleu", ShapeKind::Rect, 8.0, low - top, BLUE, x + 4.0, (top + low) / 2.0);
     l.enter = Some(Motion::new(Preset::Wipe, 0.9).dir(Dir::Down).delay(0.1));
@@ -282,7 +281,7 @@ pub fn theme(b: &mut Build, _: u32) {
     title(b, "Un cœur,\nune mission", size, Color::WHITE, x, y, Align::Left, 0.7);
     b.hit(Sfx::Ding, 0.16, 0.5);
     b.plane(-0.08);
-    travel(b, b.by(24.0, 44.0, 18.0));
+    travel(b, b.by(18.0, 28.0, 14.0));
 }
 
 /// Un verset, mot après mot, pendant que l'image s'assombrit.
@@ -347,4 +346,38 @@ pub fn wishes(b: &mut Build, _: u32) {
         (end - 0.1, Pose { z: 0.12, ..Pose::default() }, Ease::Linear),
     ];
     b.fly(&path, 0.0, &[]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::templates::filmed::tests::shown;
+
+    /// Pendant que la caméra glisse, chaque texte garde une marge au bord, et laisse le bas aux sous-titres.
+    #[test]
+    fn the_texts_keep_a_margin_and_leave_room_for_captions() {
+        let mut out = Vec::new();
+        for (t, a) in ALL.iter().filter(|t| t.group == ON_FILM).flat_map(|t| Aspect::ALL.map(|a| (t, a.0))) {
+            let p = (t.build)(a);
+            let (w, h) = (p.width as f32, p.height as f32);
+            let low = if a == Aspect::Tall { h * 0.785 } else { h * 0.9 };
+            let s = &p.scenes[0];
+            for l in s.layers.iter().filter(|l| matches!(l.kind, Kind::Text(_))) {
+                // La première année est traversée : elle sort de l'image exprès.
+                let past = l.end < s.duration - 1e-6;
+                let last = if past { 1.9 } else { s.duration };
+                let from = if t.name == "D'une année à l'autre" && !past { 4.0 } else { 0.5f64.max(l.enter.as_ref().map_or(0.0, |m| m.delay as f64)) };
+                for i in 0..=12 {
+                    let at = from + (last - from) * i as f64 / 12.0;
+                    let b = shown(&p, s, l, at);
+                    let worst = (w * 0.045 - b.x0).max(b.x1 - w * 0.955).max(b.y1 - low);
+                    if worst > 0.0 {
+                        out.push(format!("{} {a:?} « {} » dépasse de {worst:.0} à {at:.1} s", t.name, l.name));
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(out.is_empty(), "\n{}", out.join("\n"));
+    }
 }

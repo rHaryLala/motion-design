@@ -221,7 +221,7 @@ pub fn flight(b: &mut Build, _: u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::geom::Box2;
     use crate::scene::{content_area, layer_proj};
@@ -236,7 +236,7 @@ mod tests {
     }
 
     /// Boîte d'un calque telle que la caméra la montre.
-    fn shown(p: &Project, s: &Scene, l: &Layer, t: f64) -> Box2 {
+    pub fn shown(p: &Project, s: &Scene, l: &Layer, t: f64) -> Box2 {
         let lens = p.lens(s, l, t).unwrap();
         let (q, a) = (layer_proj(p, l, t - l.start), content_area(l, t - l.start));
         let mut b = Box2::EMPTY;
