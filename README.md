@@ -1,6 +1,6 @@
 # Motion Design
 
-Logiciel de motion design écrit en Rust, entièrement hors ligne, avec export 4K. On part d'un modèle, on glisse des effets et des animations sur les calques, on exporte.
+Logiciel de motion design écrit en Rust, pour Windows et Mac, entièrement hors ligne, avec export 4K. On part d'un modèle, on glisse des effets et des animations sur les calques, on exporte.
 
 ## Utiliser
 
@@ -50,7 +50,7 @@ cargo build --release -p motion-app
 
 Le programme se trouve ensuite dans `target\release\MotionDesign.exe`. Il n'a besoin d'aucun autre fichier.
 
-Depuis Linux, `tools/windows.sh` fabrique le même programme et son archive dans `dist/`. Pour compiler sous Linux, il faut `libasound2-dev` ; pour l'exécuter, `libxkbcommon-x11`.
+Depuis Linux, `tools/windows.sh` fabrique le même programme et son archive dans `dist/`. Sur un Mac, `tools/mac.sh` fabrique l'application pour les puces Apple et Intel ; GitHub le fait et l'essaie tout seul à chaque changement (`.github/workflows/mac.yml`). Pour compiler sous Linux, il faut `libasound2-dev` ; pour l'exécuter, `libxkbcommon-x11`.
 
 Les tests se lancent avec `cargo test`.
 

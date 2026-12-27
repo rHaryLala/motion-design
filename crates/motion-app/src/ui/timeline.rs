@@ -5,6 +5,7 @@ use crate::app::{App, NO_CUT, Then, joint_name};
 use crate::doc::{Drag, Element};
 use crate::engine::preview_fps;
 use crate::join::{Joint, spread};
+use crate::keys::say;
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::{follow, Hook, Kind, Layer, MIN_SCENE, Prop, TransitionKind};
@@ -355,13 +356,13 @@ fn turned(from: f64, visible: f64, a: f64, b: f64) -> Option<f64> {
 /// Grossir la timeline autour de la tête de lecture, sans connaître Ctrl + molette.
 fn zoom_buttons(app: &mut App, ui: &mut Ui, right: Pos2, dur: f64, most: f32) {
     let zoom = app.timeline.zoom;
-    for (x, i, k, tip) in [(-18.0, Icon::ZoomIn, 1.6, "Agrandir la timeline (Ctrl + molette)"), (-41.0, Icon::ZoomOut, 1.0 / 1.6, "Réduire la timeline")] {
+    for (x, i, k, tip) in [(-18.0, Icon::ZoomIn, 1.6, say("Agrandir la timeline (Ctrl + molette)")), (-41.0, Icon::ZoomOut, 1.0 / 1.6, say("Réduire la timeline"))] {
         let on = if k > 1.0 { zoom < most * 0.99 } else { zoom > 1.01 };
         let r = Rect::from_center_size(right + vec2(x, 0.0), Vec2::splat(22.0));
-        let b = ui.interact(r, ui.scope_id().with(tip), if on { Sense::click() } else { Sense::hover() });
+        let b = ui.interact(r, ui.scope_id().with(&tip), if on { Sense::click() } else { Sense::hover() });
         let c = if !on { Color32::from_gray(60) } else if b.hovered() { Color32::WHITE } else { WEAK };
         icon(ui.painter(), r.shrink(2.5), i, c);
-        b.widget_info(|| WidgetInfo::labeled(Role::Button, on, tip));
+        b.widget_info(|| WidgetInfo::labeled(Role::Button, on, &*tip));
         if b.on_hover_text(tip).clicked() {
             app.timeline.zoom_by = Some(Some(k));
         }

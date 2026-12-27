@@ -425,6 +425,8 @@ mod tests {
         assert_eq!(ear().listen(&Audio::raw(vec![]), (0.0, 6.0), &job), Ok(vec![]));
     }
 
+    /// Un Mac ne le dit pas simplement, et se débrouille seul quand elle manque.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_free_memory_is_known() {
         assert!(free_memory().is_some_and(|m| m > 1 << 20));

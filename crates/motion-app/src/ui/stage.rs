@@ -4,6 +4,7 @@ use super::{captions, dropped, hovering};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::camera::Tool;
 use crate::doc::{Drag, Element, covers};
+use crate::keys::say;
 use crate::theme::*;
 use crate::tie;
 use eframe::egui::*;
@@ -1179,10 +1180,10 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
             ui.close();
         }
     };
-    item("Dupliquer (Ctrl+D)", &mut |a| a.doc.duplicate());
+    item(&say("Dupliquer (Ctrl+D)"), &mut |a| a.doc.duplicate());
     item("Copier", &mut |a| a.copy(&ctx));
     item("Coller", &mut |a| a.doc.paste(t));
-    item("Couper à la tête de lecture (Ctrl+K)", &mut |a| a.split());
+    item(&say("Couper à la tête de lecture (Ctrl+K)"), &mut |a| a.split());
     if let Some(k) = take {
         if let Some(of) = asset {
             item("Sous-titres automatiques", &mut |a| a.caption_voice(Source::Video(of)));

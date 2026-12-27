@@ -7,6 +7,7 @@ use super::timeline::{Axis, nearest, stick, thinned};
 use crate::app::{App, Then};
 use crate::doc::Drag;
 use crate::mine;
+use crate::keys::say;
 use crate::theme::*;
 use eframe::egui::{self, *};
 use motion_core::cue::{self, arrives};
@@ -45,7 +46,7 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, area: Rect, track: Rect, ax: Axis
             ui.painter().rect_filled(r, 6, CARD);
         }
         icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(12.0, 0.0), Vec2::splat(17.0)), Icon::Note, SOUND);
-        let s = "Ajouter une musique ou un son : clique, ou glisse un fichier de l'Explorateur ou de l'onglet Sons";
+        let s = say("Ajouter une musique ou un son : clique, ou glisse un fichier de l'Explorateur ou de l'onglet Sons");
         ui.painter().text(r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, s, FontId::proportional(12.5), c);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Ajouter une musique ou un son"));
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -454,7 +455,7 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
         app.doc.hook(id, None);
         ui.close();
     }
-    if ui.button("Couper à la tête de lecture (Ctrl+K)").clicked() {
+    if ui.button(say("Couper à la tête de lecture (Ctrl+K)")).clicked() {
         app.split();
         ui.close();
     }
@@ -692,7 +693,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         icon(ui.painter(), r.shrink2(vec2(1.0, 4.0)), Icon::Note, SOUND);
         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
             delete = icon_button(ui, Icon::Trash, "Supprimer (Suppr)").clicked();
-            copy = icon_button(ui, Icon::Copy, "Dupliquer (Ctrl+D)").clicked();
+            copy = icon_button(ui, Icon::Copy, &say("Dupliquer (Ctrl+D)")).clicked();
             let e = TextEdit::singleline(&mut s.name)
                 .desired_width(ui.available_width() - 8.0)
                 .font(FontId::new(14.0, bold()))
@@ -759,7 +760,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                     });
                 });
                 sync = primary(ui, "Caler sur le rythme", 34.0).clicked();
-                ui.label(weak("Les scènes et l'arrivée des calques vont sur le temps le plus proche. Ctrl+Z annule tout."));
+                ui.label(weak(say("Les scènes et l'arrivée des calques vont sur le temps le plus proche. Ctrl+Z annule tout.")));
             } else {
                 ui.label(weak("Pas de rythme net dans ce son. S'il y en a un, tape-le toi-même en écoutant."));
             }

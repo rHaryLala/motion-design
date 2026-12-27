@@ -47,7 +47,8 @@ pub struct Token {
 impl Ear {
     /// `cores` : nombre de cœurs à employer.
     pub fn load(cores: usize) -> Result<Ear, String> {
-        let p = unpack(&motion_voice::PIECES)?;
+        let all = motion_voice::pieces().map_err(|_| damaged())?;
+        let p = unpack(&all.iter().map(|p| &**p).collect::<Vec<_>>())?;
         let read = |graph: Vec<u8>, data: Vec<u8>| {
             let mut o = ModelOptions::with_all_ops();
             o.external_data("poids.data", data).load(graph).map_err(|e| format!("Moteur d'écoute illisible : {e}"))
@@ -189,8 +190,9 @@ mod tests {
     fn a_damaged_engine_is_refused() {
         assert!(unpack(&[]).is_err());
         assert!(unpack(&[b"autre chose"]).is_err());
-        assert!(unpack(&motion_voice::PIECES[..5]).is_err());
-        let mut p = motion_voice::PIECES;
+        let all = motion_voice::pieces().unwrap();
+        let mut p: Vec<&[u8]> = all.iter().map(|p| &**p).collect();
+        assert!(unpack(&p[..5]).is_err());
         p[3] = &p[3][..p[3].len() / 2];
         assert!(unpack(&p).is_err());
     }

@@ -3,6 +3,7 @@
 use super::reel::{self, Ready, Reel};
 use super::rub::{self, Rub};
 use crate::app::{App, Dialog, light_dir};
+use crate::keys::say;
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::cut::{self, Paint, When};
@@ -321,11 +322,11 @@ fn tools(ui: &mut Ui, s: &mut State) -> bool {
         ui.add(slider).widget_info(|| WidgetInfo::slider(true, 0.0, "Pinceau"));
         ui.spacing_mut().item_spacing.x = 4.0;
         let can = !s.past.is_empty();
-        if ui.add_enabled_ui(can, |ui| icon_button(ui, Icon::Undo, "Annuler (Ctrl+Z)")).inner.clicked() || undo {
+        if ui.add_enabled_ui(can, |ui| icon_button(ui, Icon::Undo, &say("Annuler (Ctrl+Z)"))).inner.clicked() || undo {
             s.undo();
         }
         let can = !s.future.is_empty();
-        if ui.add_enabled_ui(can, |ui| icon_button(ui, Icon::Redo, "Rétablir (Ctrl+Y)")).inner.clicked() || redo {
+        if ui.add_enabled_ui(can, |ui| icon_button(ui, Icon::Redo, &say("Rétablir (Ctrl+Y)"))).inner.clicked() || redo {
             s.redo();
         }
         let all = Button::new("Tout recommencer");

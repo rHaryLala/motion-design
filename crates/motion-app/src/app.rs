@@ -4,6 +4,7 @@ use crate::doc::{Doc, Drag, Effect, Element, Media};
 use crate::engine::{Engine, preview_fps};
 use crate::hear::Listening;
 use crate::join::Joint;
+use crate::keys::say;
 use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
@@ -451,20 +452,25 @@ impl App {
             return;
         }
         let picker = self.picker.clone();
-        self.in_background(move |tx| {
+        let run = move |tx: &Sender<FileMsg>| {
             f(picker, tx);
             _ = tx.send(FileMsg::Closed);
-        });
+        };
+        // macOS n'accepte ses fenêtres que sur le fil principal.
+        if cfg!(target_os = "macos") {
+            run(&self.files.0);
+            self.ctx.request_repaint();
+        } else {
+            self.in_background(run);
+        }
     }
 
     fn in_background(&self, f: impl FnOnce(&Sender<FileMsg>) + Send + 'static) {
         let (tx, ctx) = (self.files.0.clone(), self.ctx.clone());
-        let run = move || {
+        std::thread::spawn(move || {
             f(&tx);
             ctx.request_repaint();
-        };
-        // macOS n'accepte ses fenêtres que sur le fil principal.
-        if cfg!(target_os = "macos") { run() } else { _ = std::thread::spawn(run) }
+        });
     }
 
     pub fn ask_open(&mut self) {
@@ -1082,7 +1088,7 @@ impl App {
         let Some(i) = self.mine.list.iter().position(|m| m.id == id) else { return };
         let gone = std::fs::remove_file(&self.mine.list[i].path);
         if gone.is_err() && self.mine.list[i].path.exists() {
-            return self.fail("Windows ne laisse pas retirer ce son pour le moment");
+            return self.fail("L'ordinateur ne laisse pas retirer ce son pour le moment");
         }
         let m = self.mine.list.remove(i);
         self.mine.shapes.remove(&Drag::Mine(id));
@@ -1442,11 +1448,11 @@ impl App {
                 self.doc.project.name = name;
             }
             ui.add_space(4.0);
-            if ui.add_enabled_ui(self.doc.can_undo(), |ui| icon_button(ui, Icon::Undo, "Annuler (Ctrl+Z)")).inner.clicked() {
+            if ui.add_enabled_ui(self.doc.can_undo(), |ui| icon_button(ui, Icon::Undo, &say("Annuler (Ctrl+Z)"))).inner.clicked() {
                 self.doc.undo();
                 self.seek(self.time);
             }
-            if ui.add_enabled_ui(self.doc.can_redo(), |ui| icon_button(ui, Icon::Redo, "Rétablir (Ctrl+Y)")).inner.clicked() {
+            if ui.add_enabled_ui(self.doc.can_redo(), |ui| icon_button(ui, Icon::Redo, &say("Rétablir (Ctrl+Y)"))).inner.clicked() {
                 self.doc.redo();
                 self.seek(self.time);
             }
@@ -1464,11 +1470,11 @@ impl App {
                 }
             });
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary(ui, "Exporter", 32.0).on_hover_text("Vidéo MP4 jusqu'en 4K (Ctrl+E)").clicked() {
+                if primary(ui, "Exporter", 32.0).on_hover_text(say("Vidéo MP4 jusqu'en 4K (Ctrl+E)")).clicked() {
                     self.open_export();
                 }
                 let dirty = self.doc.dirty();
-                let b = ui.button("Enregistrer").on_hover_text("Ctrl+S");
+                let b = ui.button("Enregistrer").on_hover_text(say("Ctrl+S"));
                 if dirty {
                     ui.painter().circle_filled(b.rect.right_top() + egui::vec2(-3.0, 3.0), 4.0, LIME);
                 }
@@ -1683,7 +1689,38 @@ pub fn file_pos(ctx: &Context) -> Option<Pos2> {
     Some(pos2(p.x as f32 / k, p.y as f32 / k) - window.min.to_vec2())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn file_pos(ctx: &Context) -> Option<Pos2> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> Point;
+        fn CFRelease(object: *const c_void);
+    }
+    // Le Finder garde la souris : la nôtre n'en reçoit aucune nouvelle.
+    // SAFETY: un événement vide se crée sans source ; on le lit s'il existe, puis on le rend, une seule fois.
+    let p = unsafe {
+        let e = CGEventCreate(std::ptr::null());
+        if e.is_null() {
+            return ctx.pointer_latest_pos();
+        }
+        let p = CGEventGetLocation(e);
+        CFRelease(e);
+        p
+    };
+    // Ces points-là ne suivent pas le grossissement choisi dans le logiciel.
+    let k = ctx.zoom_factor();
+    let window = ctx.input(|i| i.viewport().inner_rect)?;
+    Some(pos2(p.x as f32 / k, p.y as f32 / k) - window.min.to_vec2())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn file_pos(ctx: &Context) -> Option<Pos2> {
     ctx.pointer_latest_pos()
 }

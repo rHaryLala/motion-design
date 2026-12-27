@@ -4,6 +4,7 @@ use super::inspector::{choice, color_row, face, num, section};
 use super::timeline::{Axis, nearest, stick};
 use crate::app::App;
 use crate::hear::Speaker;
+use crate::keys::say;
 use crate::theme::*;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::*;
@@ -456,7 +457,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     };
     item("Corriger le texte", &mut |a| a.edit_caption(&s, None));
     item("Réécouter", &mut |a| a.hear_caption(&s));
-    item("Couper à la tête de lecture (Ctrl+K)", &mut |a| a.split());
+    item(&say("Couper à la tête de lecture (Ctrl+K)"), &mut |a| a.split());
     item("Fusionner avec le suivant", &mut |a| a.join_captions());
     item("Copier", &mut |a| a.copy(&ctx));
     if own {
@@ -524,7 +525,7 @@ fn ask(app: &mut App, ui: &mut Ui, empty: bool) {
         for s in voices {
             let more = if s.done { " — refaire" } else if s.music { " — musique ?" } else { "" };
             let b = ui.add(Button::new(format!("{}{more}", s.name)).truncate());
-            let b = if s.done { b.on_hover_text("Tes corrections de cette voix seront remplacées. Ctrl+Z revient en arrière.") } else { b };
+            let b = if s.done { b.on_hover_text(say("Tes corrections de cette voix seront remplacées. Ctrl+Z revient en arrière.")) } else { b };
             if b.clicked() {
                 go = Some(vec![s]);
             }

@@ -4,6 +4,7 @@ use super::captions;
 use super::home::{round_corners, template_image};
 use crate::app::{App, Pick, Then};
 use crate::doc::{Doc, Drag, Effect, Element, Media};
+use crate::keys::say;
 use crate::mine::{self, Shape};
 use crate::theme::*;
 use eframe::egui::*;
@@ -98,7 +99,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 fn hint(ui: &mut Ui, s: &str) {
-    ui.add(Label::new(weak(s).size(12.0)).wrap());
+    ui.add(Label::new(weak(say(s)).size(12.0)).wrap());
 }
 
 fn scenes(app: &mut App, ui: &mut Ui) {
@@ -175,7 +176,7 @@ fn imports(app: &mut App, ui: &mut Ui) {
             ui.painter().text(r.center_bottom() - vec2(0.0, 13.0), Align2::CENTER_CENTER, name, f, c);
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Importer : {name}")));
             let tip = format!("{files}. Tu peux aussi glisser le fichier depuis l'Explorateur.");
-            if resp.on_hover_text(tip).clicked() {
+            if resp.on_hover_text(say(&tip)).clicked() {
                 match i {
                     0 => app.ask_media(None, Pick::Photo),
                     1 => app.ask_media(None, Pick::Video),

@@ -5,6 +5,7 @@ use crate::app::{App, Pick};
 use crate::camera::CAMERA;
 use crate::doc::{Drag, Effect, Element};
 use crate::join::spread;
+use crate::keys::say;
 use crate::theme::*;
 use crate::tie;
 use eframe::egui::{self, *};
@@ -356,7 +357,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             if icon_button(ui, Icon::Trash, "Supprimer (Suppr)").clicked() {
                 act = Some(Act::Delete);
             }
-            if icon_button(ui, Icon::Copy, "Dupliquer (Ctrl+D)").clicked() {
+            if icon_button(ui, Icon::Copy, &say("Dupliquer (Ctrl+D)")).clicked() {
                 act = Some(Act::Duplicate);
             }
             let e = TextEdit::singleline(&mut l.name)

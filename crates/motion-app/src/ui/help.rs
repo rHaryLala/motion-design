@@ -1,6 +1,7 @@
 //! La fenêtre « ? » : les gestes du logiciel, et où retrouver ce qu'on connaît de Premiere Pro ou d'After Effects.
 
 use crate::app::{App, Dialog};
+use crate::keys::say;
 use crate::theme::*;
 use eframe::egui::*;
 
@@ -135,9 +136,9 @@ pub fn show(app: &mut App, ctx: &Context) {
     }
 }
 
-/// Un guillemet ou un point-virgule ne commence jamais une ligne.
+/// Avec les touches de cet ordinateur. Un guillemet ou un point-virgule ne commence jamais une ligne.
 fn tight(s: &str) -> String {
-    s.replace("« ", "«\u{a0}").replace(" »", "\u{a0}»").replace(" :", "\u{a0}:").replace(" ;", "\u{a0};")
+    say(s).replace("« ", "«\u{a0}").replace(" »", "\u{a0}»").replace(" :", "\u{a0}:").replace(" ;", "\u{a0};")
 }
 
 fn table(ui: &mut Ui, rows: &[Row]) {

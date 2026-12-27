@@ -1,0 +1,51 @@
+# Fabrique la version Mac et l'essaie sur de vrais Mac : une application Mac ne se fabrique pas ailleurs.
+name: Version Mac
+on:
+  workflow_dispatch:
+  push:
+    paths: ["crates/**", "Cargo.*", "tools/mac.sh", "LISEZMOI.txt", ".github/workflows/mac.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  application:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install nasm
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: sh tools/mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotionDesign-Mac
+          path: dist/MotionDesign-Mac.dmg
+          compression-level: 0
+          if-no-files-found: error
+      # Installée comme on le fait chez soi : depuis l'image disque, puis ouverte.
+      - name: Ouvrir l'application
+        run: |
+          hdiutil attach -quiet -nobrowse dist/MotionDesign-Mac.dmg
+          cp -R "/Volumes/Motion Design/Motion Design.app" /Applications/
+          open -a "Motion Design"
+          sleep 25
+          screencapture -x ecran.png
+          pgrep -x MotionDesign
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ecran
+          path: ecran.png
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install nasm
+      - run: cargo test --release --no-fail-fast

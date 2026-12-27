@@ -4,6 +4,7 @@
 use crate::app::{App, Dialog, Pick};
 use eframe::egui::{Context, Event, Key, Modifiers, Popup};
 use motion_core::captions::Edge;
+use std::borrow::Cow;
 
 /// Ce qu'une touche demande.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,6 +110,19 @@ pub fn act(key: Key, m: Modifiers) -> Option<Do> {
         },
         _ => return Option::None,
     })
+}
+
+/// Un texte de l'interface, avec le nom que les touches ont sur cet ordinateur.
+pub fn say(text: &str) -> Cow<'_, str> {
+    if cfg!(target_os = "macos") { Cow::Owned(on_mac(text)) } else { Cow::Borrowed(text) }
+}
+
+fn on_mac(text: &str) -> String {
+    if text == "Suppr" {
+        return "Retour arrière".into();
+    }
+    let names = [("Ctrl", "Cmd"), ("Alt+", "Option+"), ("de l'Explorateur", "du Finder"), ("l'Explorateur", "le Finder")];
+    names.iter().fold(text.into(), |t, (a, b)| t.replace(a, b))
 }
 
 impl Do {
@@ -274,6 +288,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mac_gets_its_own_words() {
+        assert_eq!(on_mac("Ctrl+K coupe. Alt+molette zoome."), "Cmd+K coupe. Option+molette zoome.");
+        assert_eq!(on_mac("Suppr"), "Retour arrière");
+        assert_eq!(on_mac("Supprimer le fond"), "Supprimer le fond");
+        assert_eq!(on_mac("Glisse-le de l'Explorateur, ou depuis l'Explorateur."), "Glisse-le du Finder, ou depuis le Finder.");
+    }
 
     #[test]
     fn the_keys_learned_elsewhere_do_the_same_here() {
