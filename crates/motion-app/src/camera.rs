@@ -49,7 +49,7 @@ impl Doc {
             return Err("La traversée est déjà le mouvement de caméra de cette scène. Arrête-la d'abord, à droite.");
         }
         let long = self.scene().duration;
-        if self.scene().camera.is_none() && self.scene().layers.iter().all(|l| l.away == 0.0 && !l.still) {
+        if self.scene().camera.is_none() && self.scene().layers.iter().all(|l| l.away == 0.0 && !l.still || matches!(l.kind, Kind::Pass(_))) {
             self.stage_layers();
         }
         let c = self.scene_mut().camera.get_or_insert_default();
@@ -207,7 +207,7 @@ fn places(p: &Project, s: &Scene) -> Vec<(f32, bool)> {
         still: bool,
     }
     let mut groups: Vec<Group> = Vec::new();
-    for (i, l) in s.layers.iter().enumerate().filter(|(_, l)| l.follow.is_none()) {
+    for (i, l) in s.layers.iter().enumerate().filter(|(_, l)| l.follow.is_none() && !matches!(l.kind, Kind::Pass(_))) {
         let b = bounds(l);
         let full = covers(p, l, l.rest_time() - l.start);
         // Une ombre ou un voile qui couvre tout laisse voir ce qui est derrière : il reste à son rang.
@@ -244,7 +244,8 @@ fn places(p: &Project, s: &Scene) -> Vec<(f32, bool)> {
             None => groups.push(Group { ids: vec![i], base, back: false, text, still }),
         }
     }
-    let mut out = vec![(0.0, false); s.layers.len()];
+    // Une transition reste devant la caméra.
+    let mut out: Vec<(f32, bool)> = s.layers.iter().map(|l| (0.0, matches!(l.kind, Kind::Pass(_)))).collect();
     let n = groups.iter().filter(|g| !g.back && !g.still).count();
     let mut k = 0;
     for g in groups {

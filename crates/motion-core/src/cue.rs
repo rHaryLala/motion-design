@@ -172,6 +172,9 @@ fn parts(l: &Layer, m: &Motion) -> usize {
 
 /// Instant de la scène où l'œil voit arriver un calque.
 pub fn arrives(l: &Layer) -> f64 {
+    if let Kind::Pass(t) = &l.kind {
+        return l.start + l.len() * t.kind.strike();
+    }
     if let Some((t, _)) = l.speech() {
         return l.start + t.said(0).max(0.0) as f64;
     }
@@ -204,8 +207,8 @@ impl Project {
             Hook::Scene(id) => {
                 let i = self.scenes.iter().position(|s| s.id == id)?;
                 let t = &self.scenes[i].transition;
-                let half = if t.kind == TransitionKind::Cut { 0.0 } else { t.dur as f64 / 2.0 };
-                Some(self.scene_start(i) + (self.scenes[i].duration - half).max(0.0))
+                let left = if t.kind == TransitionKind::Cut { 0.0 } else { t.dur as f64 * (1.0 - t.kind.strike()) };
+                Some(self.scene_start(i) + (self.scenes[i].duration - left).max(0.0))
             }
         }
     }
@@ -338,6 +341,26 @@ mod tests {
         p.scenes.swap(0, 1);
         p.place_cues();
         assert!(p.unheard(&p.sounds[0]) && Mix::new(&p).is_silent());
+    }
+
+    #[test]
+    fn a_sound_falls_on_the_strong_moment_of_a_new_transition() {
+        use crate::model::Transition;
+        let (mut p, ..) = project();
+        let on = Hook::Scene(p.scenes[0].id);
+        let id = put(&mut p, Sfx::Pop, Some(on), 0.0);
+        let mut at = |k: TransitionKind| {
+            p.scenes[0].transition = Transition { dur: 1.0, ..Transition::of(k) };
+            p.place_cues();
+            struck(&p, id)
+        };
+        assert!((at(TransitionKind::Fire) - 3.5).abs() < 1e-6);
+        // Un pop-up s'entend quand le sujet surgit, bien avant la coupe.
+        assert!((at(TransitionKind::Popup) - 3.13).abs() < 1e-6);
+        // En calque, sur une coupe à deux secondes.
+        p.scenes[0].layers.push(Layer::new(90, "Feu", Kind::Pass(Transition::of(TransitionKind::Fire)), 1.4, 2.6));
+        let id = put(&mut p, Sfx::Fire, Some(Hook::Enter(90)), 0.0);
+        assert!((struck(&p, id) - 2.0).abs() < 1e-6, "{}", struck(&p, id));
     }
 
     #[test]

@@ -1,9 +1,10 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
 
-use super::{camera, captions, film, sounds, timeline};
+use super::{camera, captions, film, passage, sounds, timeline};
 use crate::app::{App, Pick};
 use crate::camera::CAMERA;
 use crate::doc::{Drag, Effect, Element};
+use crate::join::spread;
 use crate::theme::*;
 use crate::tie;
 use eframe::egui::{self, *};
@@ -12,8 +13,8 @@ use motion_core::follow;
 use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
-    Align as TextAlign, Anim, Asset, BannerProps, BannerStyle, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, GlobeStyle, ImageProps, Kind, LabelProps, MountStyle,
-    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, TransitionKind, cloud, vec2 as v2,
+    Align as TextAlign, Anim, Asset, BannerProps, BannerStyle, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, GlobeStyle, Hook, ImageProps, Kind, LabelProps, MountStyle,
+    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, Transition, TransitionKind, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -28,6 +29,8 @@ struct At {
 
 /// Action à lancer une fois le calque relâché.
 enum Act {
+    /// Rejouer la transition.
+    Joined,
     Apply(Drag),
     Mount(Option<MountStyle>),
     Replace,
@@ -356,6 +359,28 @@ fn layer(app: &mut App, ui: &mut Ui) {
     }
     let free = !before.locked;
     ui.add_enabled_ui(free, |ui| {
+        if let Kind::Pass(t) = &l.kind {
+            // Sa durée est celle de sa barre.
+            let was = Transition { dur: l.len() as f32, ..t.clone() };
+            let (mut t, on) = (was.clone(), Hook::Enter(l.id));
+            section(ui, "Transition", |ui| {
+                ui.label(weak("Elle passe de ce qu'on voit avant son milieu à ce qu'on voit après.").size(12.0));
+                let r = passage::controls(app, ui, &mut t, on);
+                if r || ui.button("Voir la transition").clicked() {
+                    act = Some(Act::Joined);
+                }
+            });
+            if t != was {
+                if t.dur != was.dur {
+                    spread(&mut l, t.dur as f64, app.doc.scene().duration);
+                }
+                if l.name == was.kind.label() {
+                    l.name = t.kind.label().into();
+                }
+                l.kind = Kind::Pass(t);
+            }
+            return;
+        }
         key_section(ui, &mut l, at, app.frame_len());
         match film::panel(app, ui, &mut l) {
             None => {}
@@ -367,6 +392,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             Some(film::Ask::Apply(d)) => act = Some(Act::Apply(d)),
         }
         match &mut l.kind {
+            Kind::Pass(_) => {}
             Kind::Text(t) => {
                 section(ui, "Texte", |ui| text(ui, t, &mut app.focus_text, &mut l.name));
                 if t.ticker == 0.0 {
@@ -575,6 +601,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
         Some(Act::Brush) => app.open_retouch(before.id),
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
+        Some(Act::Joined) => app.show_join(Hook::Enter(before.id)),
         Some(Act::Voice) => app.open_voice(None),
         Some(Act::Chase(c)) => {
             let (id, now) = (before.id, app.scene_time());
@@ -1500,7 +1527,7 @@ fn scene(app: &mut App, ui: &mut Ui) {
             let r = timeline::transition_controls(app, ui, i);
             let cut = app.doc.scene().transition.kind == TransitionKind::Cut;
             if r || (!cut && ui.button("Voir la transition").clicked()) {
-                timeline::show_transition(app, i);
+                app.show_join(Hook::Scene(app.doc.scene().id));
             }
         });
     }

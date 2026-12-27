@@ -3,6 +3,7 @@
 use crate::doc::{Doc, Drag, Effect, Element, Media};
 use crate::engine::{Engine, preview_fps};
 use crate::hear::Listening;
+use crate::join::Joint;
 use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
@@ -10,7 +11,7 @@ use crate::ui::{captions, export, help, home, inspector, library, retouch, sound
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
-use motion_core::{Aspect, Asset, Audio, CutMode, Hook, Kind, Layer, Move, Pose, Project, Scene, Video, cue};
+use motion_core::{Aspect, Asset, Audio, CutMode, Hook, Kind, Layer, Move, Pose, Project, Scene, TransitionKind, Video, cue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -26,6 +27,17 @@ pub struct Play {
     back: Option<f64>,
     /// L'aperçu d'un bruitage s'entend, celui d'une animation non.
     loud: bool,
+}
+
+/// Pourquoi une transition n'a nulle part où aller.
+pub const NO_CUT: &str = "Il faut deux plans à relier : ajoute une scène, ou coupe ta vidéo en deux";
+
+/// Où va une transition, en toutes lettres.
+pub fn joint_name(at: Joint) -> String {
+    match at {
+        Joint::Scenes(i) => format!("entre la scène {} et la scène {}", i + 1, i + 2),
+        Joint::Cut(t) => format!("à {t:.1} s, dans cette scène"),
+    }
 }
 
 /// Ce qu'on fait d'un bruitage une fois lu.
@@ -752,6 +764,30 @@ impl App {
         self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(self.time), loud: true });
     }
 
+    /// Joue une transition avec le son, et un peu de ce qu'elle relie, puis revient à l'image de départ.
+    pub fn show_join(&mut self, on: Hook) {
+        let p = &self.doc.project;
+        let span = p.scenes.iter().enumerate().find_map(|(i, s)| {
+            let from = p.scene_start(i);
+            match on {
+                Hook::Scene(id) if id == s.id => Some((from + (s.duration - s.transition.dur as f64 - 0.4).max(0.0), from + s.duration - 0.01)),
+                Hook::Enter(id) => s.layer(id).map(|l| (from + (l.start - 0.4).max(0.0), from + (l.end + 0.4).min(s.duration - 0.01))),
+                _ => None,
+            }
+        });
+        let Some((a, b)) = span else { return };
+        let back = self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time);
+        self.preview_span(a, b);
+        self.play.iter_mut().for_each(|p| p.back = Some(back));
+    }
+
+    /// Pose une transition et la montre.
+    pub fn join(&mut self, kind: TransitionKind, at: Joint) {
+        let on = self.doc.join(kind, at, self.library.noisy);
+        self.say(format!("« {} » : {}", kind.label(), joint_name(at)));
+        self.show_join(on);
+    }
+
     /// Joue le moment où tombe un bruitage, avec le son.
     pub fn preview_sound(&mut self, id: u64) {
         // Pendant la lecture, il s'entendra à son tour.
@@ -949,6 +985,9 @@ impl App {
             if short.len() < name.len() { format!("{short}…") } else { short }
         };
         match h {
+            Hook::Enter(id) if self.doc.project.scenes.iter().any(|s| s.layer(id).is_some_and(|l| matches!(l.kind, Kind::Pass(_)))) => {
+                format!("avec la transition « {} »", layer(id))
+            }
             Hook::Enter(id) => format!("à l'arrivée de « {} »", layer(id)),
             Hook::Exit(id) => format!("au départ de « {} »", layer(id)),
             Hook::Scene(id) => {
@@ -1104,6 +1143,10 @@ impl App {
     pub fn use_item(&mut self, item: Drag) {
         match item {
             Drag::Camera(m) => self.film(m),
+            Drag::Pass(k) => match self.doc.near_joint(k, self.scene_time()) {
+                Some(at) => self.join(k, at),
+                None => self.fail(NO_CUT),
+            },
             // Un second clic arrête un son long ; un bruitage repart du début.
             Drag::Sfx(_) | Drag::Mine(_) => match self.mine.ear.take() {
                 Some((d, since, secs)) if d == item && secs > 4.0 && since.elapsed().as_secs_f64() < secs => self.player.hush(),

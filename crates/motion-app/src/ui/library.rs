@@ -9,7 +9,7 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::presets::{LoopPreset, Preset};
 use motion_core::{
-    Aspect, BannerStyle, Camera, Color, DecorStyle, Fill, Hook, Kind, Move, Pace, PhotoLook, Pose, Project, Ramp, Scene, ShapeKind, templates,
+    Aspect, BannerStyle, Camera, Color, DecorStyle, Fill, Hook, Kind, Move, Pace, PhotoLook, Pose, Project, Ramp, Scene, ShapeKind, Transition, TransitionKind, templates,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,21 +19,29 @@ pub enum Tab {
     Scenes,
     #[default]
     Elements,
+    Passes,
     Motion,
     Effects,
     Sounds,
     Captions,
 }
 
-#[derive(Default)]
 pub struct State {
     pub tab: Tab,
     moment: Moment,
     /// Dans l'onglet des sons : ceux du logiciel, ou les siens.
     pub own: bool,
+    /// Une transition arrive avec son bruitage.
+    pub noisy: bool,
     /// Place du panneau à l'écran.
     pub area: Option<Rect>,
     demos: HashMap<String, Arc<Project>>,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State { tab: Tab::default(), moment: Moment::default(), own: false, noisy: true, area: None, demos: HashMap::new() }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -53,9 +61,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     app.library.area = Some(area);
     Frame::new().inner_margin(Margin { left: 12, right: 6, top: 10, bottom: 0 }).show(ui, |ui| {
         // Deux rangées : ce qu'on pose dans la vidéo, puis ce qui l'anime et l'habille.
-        let tabs = [
-            [(Tab::Scenes, "Scènes"), (Tab::Elements, "Éléments"), (Tab::Sounds, "Sons")],
-            [(Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Captions, "Sous-titres")],
+        let tabs: [&[(Tab, &str)]; 2] = [
+            &[(Tab::Scenes, "Scènes"), (Tab::Elements, "Éléments"), (Tab::Passes, "Transitions")],
+            &[(Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Sounds, "Sons"), (Tab::Captions, "Sous-titres")],
         ];
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width() - 6.0);
@@ -71,6 +79,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             match app.library.tab {
                 Tab::Scenes => scenes(app, ui),
                 Tab::Elements => elements(app, ui),
+                Tab::Passes => passes(app, ui),
                 Tab::Motion => motion(app, ui),
                 Tab::Effects => effects(app, ui),
                 Tab::Sounds => sounds(app, ui),
@@ -205,6 +214,16 @@ fn effects(app: &mut App, ui: &mut Ui) {
     for (i, title) in ["Pour tous les calques", "Pour les textes", "Pour les photos et les vidéos", "Pour les vidéos"].into_iter().enumerate() {
         let list: Vec<Drag> = Effect::ALL.iter().filter(|e| group_of(e.0) == i).map(|e| Drag::Effect(e.0)).collect();
         group(app, ui, title, &list);
+    }
+}
+
+fn passes(app: &mut App, ui: &mut Ui) {
+    hint(ui, "Clique, ou glisse une transition : entre deux scènes, ou sur une coupe dans la timeline. Elle va toute seule à l'endroit le plus proche.");
+    ui.add_space(2.0);
+    switch(ui, "Avec son bruitage", &mut app.library.noisy);
+    for (name, list) in TransitionKind::GROUPS {
+        let list: Vec<Drag> = list.iter().map(|k| Drag::Pass(*k)).collect();
+        group(app, ui, name, &list);
     }
 }
 
@@ -416,6 +435,7 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
     caption(ui, r, img, short, resp.hovered());
     let tip = match item {
         Drag::Camera(m) => m.map_or(super::camera::FREE, |m| Move::ALL.iter().find(|x| x.0 == m).unwrap().2),
+        Drag::Pass(k) => super::passage::tip(k),
         _ => "",
     };
     act(app, ui, &resp, item, tip);
@@ -431,6 +451,20 @@ fn still(item: Drag) -> f64 {
         Drag::Exit(_) => 1.35,
         Drag::Loop(_) => 0.35,
         Drag::Camera(_) => 0.25,
+        Drag::Pass(k) => {
+            use TransitionKind::*;
+            let q = match k {
+                Popup | Flash => 0.4,
+                Photo | Burn => 0.36,
+                Sheets | Bands => 0.28,
+                Sketch | Tear | Unfold => 0.6,
+                Rush => 0.34,
+                Shake => 0.53,
+                Disc | Zoom | Whip => 0.62,
+                _ => 0.5,
+            };
+            LEAD + k.length() as f64 * q
+        }
         Drag::Effect(Effect::Shine) => 0.45,
         Drag::Effect(Effect::Fast) => 0.27,
         _ => 0.9,
@@ -584,6 +618,32 @@ fn filmed(p: Project, m: Option<Move>) -> Project {
     d.project
 }
 
+/// Dans la vignette d'une transition : ce qu'on voit avant, et après.
+const LEAD: f64 = 0.45;
+
+/// D'un paysage à une personne, pour voir ce que fait une transition.
+fn joined(mut p: Project, kind: TransitionKind) -> Project {
+    let [land, face] = templates::pair().map(|a| p.keep_asset(a));
+    let long = kind.length() as f64;
+    let (w, h) = (p.width as f32, p.height as f32);
+    let photo = |id: u64, asset: u64, tall: f32, wide: f32| {
+        let size = p.assets[&asset].image.width() as f32 / p.assets[&asset].image.height() as f32;
+        let hh = (h * tall).max(w * wide / size);
+        let mut l = motion_core::Layer::new(id, "photo", Kind::Image(motion_core::ImageProps::new(asset, motion_core::vec2(hh * size, hh))), 0.0, 9.0);
+        l.pos = motion_core::vec2(w / 2.0, (h / 2.0).max(h * 1.02 - hh / 2.0) + if tall > 1.0 { hh - h } else { 0.0 }).into();
+        l
+    };
+    let (a, b) = (photo(2, land, 1.0, 1.0), photo(3, face, 1.12, 0.0));
+    p.scenes[0].duration = LEAD + long;
+    p.scenes[0].layers.push(a);
+    p.scenes[0].transition = Transition::of(kind);
+    let mut s = Scene::new(4, "demo", 0.8, Fill::linear(Color::hex(0xF7C52E), Color::hex(0xF08A24), 90.0));
+    s.layers.push(b);
+    p.scenes.push(s);
+    p.next_id = 5;
+    p
+}
+
 /// Petit projet qui montre un élément, une animation ou un effet.
 fn demo(item: Drag) -> Project {
     let (w, h) = (TILE.0 as u32 * 3, TILE.1 as u32 * 3);
@@ -604,6 +664,9 @@ fn demo(item: Drag) -> Project {
     }
     if let Drag::Camera(m) = item {
         return filmed(p, m);
+    }
+    if let Drag::Pass(k) = item {
+        return joined(p, k);
     }
     let mut d = Doc::new(p, None);
     let photo = matches!(item, Drag::Effect(Effect::Print | Effect::Mono | Effect::Cutout));
@@ -675,6 +738,7 @@ fn demo(item: Drag) -> Project {
                 l.fill = Fill::linear(Color::hex(0xFF5A2A), Color::hex(0xD8F20A), 0.0);
             }
         },
+        Kind::Pass(_) => {}
     }
     if !fixed {
         d.apply(id, item, 0.0);

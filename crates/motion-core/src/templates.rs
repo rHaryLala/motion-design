@@ -380,6 +380,11 @@ pub fn sample() -> Arc<Asset> {
     picture(Picture::Fields)
 }
 
+/// Un paysage et une personne détourée : les deux plans des vignettes de transition.
+pub fn pair() -> [Arc<Asset>; 2] {
+    [picture(Picture::Campus), picture(Picture::Student)]
+}
+
 /// Traitement « photo imprimée » : deux tons et trame.
 pub fn print_look() -> PhotoLook {
     PhotoLook {

@@ -141,6 +141,8 @@ pub enum Drag {
     Template(usize),
     /// Un mouvement de caméra pour la scène. Rien : la caméra libre.
     Camera(Option<Move>),
+    /// Une transition, entre deux scènes ou sur une coupe.
+    Pass(TransitionKind),
     Layer(u64),
     Scene(u64),
     /// Un bruitage du logiciel, ou un de « Mes sons ».
@@ -158,6 +160,7 @@ impl Drag {
             Drag::Element(e) => e.label().into(),
             Drag::Template(i) => templates::ALL[*i].name.into(),
             Drag::Camera(m) => format!("Caméra : {}", m.map_or("Libre", Move::label)),
+            Drag::Pass(k) => k.label().into(),
             Drag::Layer(_) => "Calque".into(),
             Drag::Scene(_) => "Scène".into(),
             Drag::Sfx(s) => s.label().into(),
@@ -307,10 +310,16 @@ impl Doc {
             self.project.scenes.push(Scene::new(id, "Scène 1", 3.0, Fill::solid(Color::hex(0xF1E3C6))));
         }
         self.scene = self.scene.min(self.project.scenes.len() - 1);
+        self.keep_joined();
         self.project.place_cues();
         if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() && self.camera().is_none() {
             self.sel = None;
         }
+    }
+
+    /// Le projet, tel qu'il était avant le geste en cours, et ce qui est choisi.
+    pub(crate) fn gesture(&mut self) -> (&mut Project, &Project, Option<u64>) {
+        (&mut self.project, &self.committed, self.sel)
     }
 
     // ------------------------------------------------------------ historique
@@ -399,6 +408,9 @@ impl Doc {
         let Some(l) = self.scene_mut().layer_mut(id) else { return Some("Ce calque n'existe plus") };
         if l.locked {
             return Some("Ce calque est verrouillé");
+        }
+        if matches!(l.kind, Kind::Pass(_)) {
+            return Some("Une transition n'a ni effet ni animation : vise la photo ou le titre");
         }
         // Le texte s'anime mot par mot ou lettre par lettre ; le reste d'un bloc.
         let text = matches!(l.kind, Kind::Text(_));
@@ -789,7 +801,7 @@ impl Doc {
     }
 
     /// Couleur la plus vive du projet.
-    fn accent(&self) -> Color {
+    pub fn accent(&self) -> Color {
         self.vivid().unwrap_or(Color::hex(0xFF7A1A))
     }
 
@@ -1054,6 +1066,7 @@ impl Doc {
                 k.arm.y += 60.0;
                 k.pin = k.pin.map(|q| vec2(q.x, q.y + 60.0));
             }
+            Kind::Pass(_) => {}
             _ => l.pos.map(|p| *p = vec2(p.x + 40.0, p.y + 40.0)),
         }
         self.sel = Some(l.id);
@@ -1115,6 +1128,12 @@ impl Doc {
         if let Some(l) = self.layer_mut() {
             match edge {
                 _ if l.locked => {}
+                // Les deux côtés d'une transition vont ensemble.
+                e if matches!(l.kind, Kind::Pass(_)) => {
+                    let mid = (l.start + l.end) / 2.0;
+                    let half = if e == Edge::Start { mid - at } else { at - mid };
+                    crate::join::spread(l, half.max(0.0) * 2.0, dur);
+                }
                 Edge::Start => l.trim_start(at.clamp(0.0, l.end - 0.1)),
                 Edge::End => l.end = at.clamp(l.start + 0.1, dur),
             }

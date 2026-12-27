@@ -1,12 +1,13 @@
 //! En bas : la bande des scènes, les calques de la scène affichée sur leur règle de temps, et les sons.
 
-use super::{camera, captions, dropped, film, hovering, sounds, stage};
-use crate::app::{App, Then};
+use super::{camera, captions, dropped, film, hovering, passage, sounds, stage};
+use crate::app::{App, NO_CUT, Then, joint_name};
 use crate::doc::{Drag, Element};
 use crate::engine::preview_fps;
+use crate::join::{Joint, spread};
 use crate::theme::*;
 use eframe::egui::*;
-use motion_core::{Dir, follow, Hook, Kind, Layer, MIN_SCENE, Prop, TransitionKind};
+use motion_core::{follow, Hook, Kind, Layer, MIN_SCENE, Prop, TransitionKind};
 use std::sync::Arc;
 
 pub struct State {
@@ -100,8 +101,8 @@ fn scenes(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    // Un bruitage accompagne le passage le plus proche.
-    if let Some((item, at)) = hovering(ui, strip).filter(|(d, _)| d.is_sound()) {
+    // Une transition ou un bruitage va au passage le plus proche.
+    if let Some((item, at)) = hovering(ui, strip).filter(|(d, _)| d.is_sound() || matches!(d, Drag::Pass(_))) {
         let mids = cards.windows(2).map(|c| (c[0].right() + c[1].left()) / 2.0).enumerate();
         let near = mids.min_by(|a, b| (a.1 - at.x).abs().total_cmp(&(b.1 - at.x).abs()));
         let on = near.map(|(i, _)| Hook::Scene(app.doc.project.scenes[i].id));
@@ -109,9 +110,20 @@ fn scenes(app: &mut App, ui: &mut Ui) {
             let r = Rect::from_center_size(pos2(x, strip.center().y), vec2(30.0, 74.0));
             ui.painter().rect(r, 8, LIME.gamma_multiply(0.15), Stroke::new(2.0, LIME), StrokeKind::Inside);
             let x = x.clamp(strip.left() + 140.0, (strip.right() - 140.0).max(strip.left() + 140.0));
-            stage::tag(ui.painter(), pos2(x, strip.top() + 9.0), &stage::capital(&app.hook_name(h)));
+            let what = match (item, near) {
+                (Drag::Pass(_), Some((i, _))) => joint_name(Joint::Scenes(i)),
+                _ => app.hook_name(h),
+            };
+            stage::tag(ui.painter(), pos2(x, strip.top() + 9.0), &stage::capital(&what));
         }
         if dropped(ui, strip, |_| true).is_some() {
+            if let Drag::Pass(k) = item {
+                match near {
+                    Some((i, _)) => app.join(k, Joint::Scenes(i)),
+                    None => app.fail(NO_CUT),
+                }
+                return;
+            }
             match on {
                 Some(_) => app.sound_item(item, Then::Put(on, 0.0)),
                 None => app.fail("Il faut deux scènes : le bruitage accompagne le passage de l'une à l'autre"),
@@ -218,7 +230,7 @@ fn transition(app: &mut App, ui: &mut Ui, i: usize) {
     if with.is_some() {
         icon(ui.painter(), Rect::from_center_size(c + vec2(0.0, 19.0), Vec2::splat(13.0)), Icon::Note, SOUND);
     }
-    let name = TransitionKind::ALL.iter().find(|k| k.0 == t.kind).unwrap().1;
+    let name = t.kind.label();
     let name = with.map_or(name.to_string(), |s| format!("{name}, avec « {s} »"));
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Transition : {name}")));
     let resp = resp.on_hover_text(format!("Transition : {name}"));
@@ -226,41 +238,21 @@ fn transition(app: &mut App, ui: &mut Ui, i: usize) {
         ui.set_width(310.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         ui.label(strong("Transition", 14.0));
-        if transition_controls(app, ui, i) {
-            show_transition(app, i);
+        let most = ui.ctx().content_rect().height() - 90.0;
+        let changed = ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| transition_controls(app, ui, i)).inner;
+        if changed {
+            app.show_join(Hook::Scene(id));
         }
     });
 }
 
 /// Réglages de la transition qui suit la scène `i`. Renvoie vrai après un changement net.
 pub fn transition_controls(app: &mut App, ui: &mut Ui, i: usize) -> bool {
-    let t = &mut app.doc.project.scenes[i].transition;
-    let mut changed = false;
-    for row in TransitionKind::ALL.chunks(4) {
-        changed |= segmented(ui, &mut t.kind, row);
-    }
-    if matches!(t.kind, TransitionKind::Whip | TransitionKind::Glide | TransitionKind::Panel | TransitionKind::Mosaic) {
-        changed |= segmented(ui, &mut t.dir, &Dir::ALL);
-    }
-    if t.kind != TransitionKind::Cut {
-        ui.horizontal(|ui| {
-            ui.label("Durée");
-            let r = ui.add(Slider::new(&mut t.dur, 0.1..=1.5).suffix(" s").max_decimals(2));
-            changed |= r.drag_stopped();
-        });
-    }
-    changed
-}
-
-/// Joue la fin de la scène `i` et le début de la suivante.
-pub fn show_transition(app: &mut App, i: usize) {
-    if i + 1 >= app.doc.project.scenes.len() {
-        return;
-    }
-    app.doc.scene = i;
     let s = &app.doc.project.scenes[i];
-    let (a, b) = (s.duration - s.transition.dur as f64 - 0.4, s.duration - 0.01);
-    app.preview(a, b);
+    let (mut t, on) = (s.transition.clone(), Hook::Scene(s.id));
+    let changed = passage::controls(app, ui, &mut t, on);
+    app.doc.project.scenes[i].transition = t;
+    changed
 }
 
 // ---------------------------------------------------------------- calques
@@ -598,6 +590,39 @@ fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
         }
         return;
     }
+    if let Drag::Pass(k) = item {
+        let dur = app.doc.scene().duration;
+        let held = at.x > track.left();
+        let t = if held { ax.t(at.x).clamp(0.0, dur) } else { app.scene_time() };
+        let when = |j: Joint| match j {
+            Joint::Cut(t) => t,
+            Joint::Scenes(i) if i == app.doc.scene => dur,
+            Joint::Scenes(_) => 0.0,
+        };
+        // Près d'une coupe, elle s'y met ; loin de toutes, elle va où on la lâche. Posée à côté d'une coupe
+        // qu'elle recouvre, elle ne relierait rien.
+        let reach = (40.0 / ax.px as f64).max(k.length() as f64 / 2.0);
+        let near = app.doc.near_joint(k, t).filter(|j| !held || !k.is_pass() || (when(*j) - t).abs() < reach);
+        let to = near.or((held && k.is_pass() && dur > 0.4).then(|| Joint::Cut(((t * 20.0).round() / 20.0).clamp(0.2, dur - 0.2))));
+        if let Some(j) = to {
+            let (t, half) = (when(j), k.length() as f64 / 2.0);
+            let (a, b) = if matches!(j, Joint::Cut(_)) { (t - half, t + half) } else if t > 0.0 { (t - half * 2.0, t) } else { (t, t) };
+            let r = Rect::from_x_y_ranges(ax.x(a.max(0.0)).max(track.left())..=ax.x(b.min(dur)).max(track.left()), full.y_range());
+            ui.painter().rect_filled(r, 4, LIME.gamma_multiply(0.18));
+            ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
+            let x = ax.x(t).clamp(track.left() + 120.0, (track.right() - 120.0).max(track.left() + 120.0));
+            let y = if at.y - 26.0 > full.top() { at.y - 26.0 } else { at.y + 30.0 };
+            let what = if near.is_some() && matches!(j, Joint::Cut(_)) { format!("Sur la coupe, {}", joint_name(j)) } else { joint_name(j) };
+            stage::tag(ui.painter(), pos2(x, y), &stage::capital(&what));
+        }
+        if dropped(ui, full, ok).is_some() {
+            match to {
+                Some(j) => app.join(k, j),
+                None => app.fail(NO_CUT),
+            }
+        }
+        return;
+    }
     match item {
         Drag::Layer(_) => line(top + slot as f32 * ROW),
         Drag::Element(_) => {
@@ -772,6 +797,14 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
         }
     }
 
+    let pass = matches!(l.kind, Kind::Pass(_));
+    if pass {
+        // La coupe est en son milieu.
+        let b = bar.shrink(4.0);
+        p.line_segment([b.left_bottom(), b.right_top()], Stroke::new(1.0, Color32::from_white_alpha(90)));
+        p.vline(bar.center().x, bar.y_range(), Stroke::new(1.5, Color32::from_white_alpha(210)));
+    }
+
     // Suivi d'un objet : passages où il se cache, et points posés.
     let trace = if l.follow.is_some() { follow::trace(&app.doc.project, l) } else { Default::default() };
     // Dans une traversée : une fois la carte passée derrière la caméra, on ne la voit plus.
@@ -903,7 +936,10 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     if body.dragged() {
         let v = origin(ui, &body, l.start) + moved(&body);
         let len = l.len();
-        let s = stick(v, len, pull).unwrap_or(grid(v)).clamp(0.0, (dur - len).max(0.0));
+        // Une transition se met au milieu de la coupe qu'elle recouvre.
+        let cut = || nearest(app.doc.inner_cuts().into_iter(), v + len / 2.0, len / 2.0).filter(|_| !free);
+        let to = if pass { cut().or_else(|| pull(v + len / 2.0)).map(|m| m - len / 2.0) } else { stick(v, len, pull) };
+        let s = to.unwrap_or(grid(v)).clamp(0.0, (dur - len).max(0.0));
         change = Some(Box::new(move |l| {
             l.start = s;
             l.end = s + len;
@@ -912,12 +948,14 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     let left = ui.interact(edge(bar.left()), ui.scope_id().with(("debut", id)), sense);
     if left.dragged() {
         let v = snap(origin(ui, &left, l.start) + moved(&left)).clamp(0.0, l.end - 0.1);
-        change = Some(Box::new(move |l| l.trim_start(v)));
+        let mid = (l.start + l.end) / 2.0;
+        change = Some(Box::new(move |l| if pass { spread(l, (mid - v).max(0.0) * 2.0, dur) } else { l.trim_start(v) }));
     }
     let right = ui.interact(edge(bar.right()), ui.scope_id().with(("bout", id)), sense);
     if right.dragged() {
         let v = snap(origin(ui, &right, l.end) + moved(&right)).clamp(l.start + 0.1, dur);
-        change = Some(Box::new(move |l| l.end = v));
+        let mid = (l.start + l.end) / 2.0;
+        change = Some(Box::new(move |l| if pass { spread(l, (v - mid).max(0.0) * 2.0, dur) } else { l.end = v }));
     }
     let knob = |x: f32, key: &str, tip: &str| {
         let q = Rect::from_center_size(pos2(x, bar.top() + 4.0), vec2(12.0, 12.0)).intersect(zone);

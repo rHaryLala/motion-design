@@ -7,6 +7,7 @@ mod doc;
 mod engine;
 mod hear;
 mod journey;
+mod join;
 mod keys;
 mod mine;
 mod sound;

@@ -6,6 +6,7 @@ pub mod help;
 pub mod home;
 pub mod inspector;
 pub mod library;
+pub mod passage;
 pub mod reel;
 pub mod retouch;
 pub mod sounds;

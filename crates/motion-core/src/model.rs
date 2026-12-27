@@ -13,6 +13,7 @@ use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, Motion, Preset};
 use crate::ramp::{Pace, Ramp};
 use crate::relief::{Relief, Slopes};
+use crate::sfx::Sfx;
 use crate::video::{Shot, Video};
 use crate::want::{Want, wish};
 use base64::Engine;
@@ -1049,6 +1050,8 @@ impl Layer {
         let own = match &self.kind {
             Kind::Label(k) => k.draw_in as f64,
             Kind::Banner(b) => b.draw_in as f64,
+            // Une transition se voit surtout un peu avant sa coupe.
+            Kind::Pass(_) => return self.start + self.len() * 0.45,
             _ => 0.0,
         };
         let e = self.entrance().map_or(own, |(_, b)| b as f64);
@@ -1215,7 +1218,8 @@ impl Layer {
 
     /// Coupe le calque en deux à l'instant `t` de la vidéo ; renvoie la seconde moitié.
     pub fn split(&mut self, t: f64, new_id: u64) -> Option<Layer> {
-        if t <= self.start + 0.05 || t >= self.end - 0.05 {
+        // Une transition reste entière : la coupe est toujours en son milieu.
+        if matches!(self.kind, Kind::Pass(_)) || t <= self.start + 0.05 || t >= self.end - 0.05 {
             return None;
         }
         let mut b = self.clone();
@@ -1717,7 +1721,7 @@ impl Dir {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TransitionKind {
     Cut,
     Fade,
@@ -1814,6 +1818,33 @@ impl TransitionKind {
     pub fn has_color(self) -> bool {
         use TransitionKind::*;
         matches!(self, Sheets | Brush | Pinwheel | Bands)
+    }
+
+    /// Où tombe son moment fort, entre son début et sa fin.
+    pub fn strike(self) -> f64 {
+        match self {
+            TransitionKind::Popup => 0.13,
+            TransitionKind::Photo => 0.03,
+            TransitionKind::Tear => 0.3,
+            _ => 0.5,
+        }
+    }
+
+    /// Le bruitage qui l'accompagne.
+    pub fn sound(self) -> Option<Sfx> {
+        use TransitionKind::*;
+        Some(match self {
+            Cut | Fade => return None,
+            Popup => Sfx::Pop,
+            Photo => Sfx::Shutter,
+            Fire => Sfx::Fire,
+            Tear | Unfold | Sheets => Sfx::Paper,
+            Flash | Shake => Sfx::Impact,
+            Glitch => Sfx::Glitch,
+            Whip | Roll | Slices => Sfx::Whip,
+            Burn | Mosaic => Sfx::LongWhoosh,
+            Glide | Panel | Zoom | Disc | Brush | Sketch | Rush | Spin | Pinwheel | Bands => Sfx::Whoosh,
+        })
     }
 
     /// Durée qui lui va, en secondes.
@@ -1916,7 +1947,7 @@ impl Scene {
         let old = self.duration;
         self.duration = d.max(MIN_SCENE);
         for l in &mut self.layers {
-            if (l.end - old).abs() < 1e-3 {
+            if (l.end - old).abs() < 1e-3 && !matches!(l.kind, Kind::Pass(_)) {
                 l.end = self.duration.max(l.start + 0.1);
             }
         }
@@ -2006,6 +2037,7 @@ impl Scene {
         for l in &mut self.layers {
             l.for_each_color(f);
         }
+        self.transition.color.iter_mut().for_each(f);
     }
 }
 

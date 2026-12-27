@@ -122,6 +122,7 @@ pub fn kind_color(k: &Kind) -> Color32 {
         Kind::Decor(_) => Color32::from_rgb(0xE3, 0xB3, 0x35),
         Kind::Label(_) => Color32::from_rgb(0xF0, 0x5A, 0x5A),
         Kind::Banner(_) => Color32::from_rgb(0x7F, 0xC2, 0x5A),
+        Kind::Pass(_) => Color32::from_rgb(0xC0, 0x62, 0xD8),
     }
 }
 
@@ -135,6 +136,7 @@ pub fn kind_icon(k: &Kind) -> Icon {
         Kind::Decor(_) => Icon::Spark,
         Kind::Label(_) => Icon::Tag,
         Kind::Banner(_) => Icon::Badge,
+        Kind::Pass(_) => Icon::Swap,
     }
 }
 

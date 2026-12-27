@@ -25,6 +25,9 @@ pub enum Sfx {
     Key,
     Ding,
     Alert,
+    Fire,
+    Paper,
+    Shutter,
 }
 
 /// Un bruitage prêt à jouer, en 48 kHz stéréo.
@@ -35,11 +38,13 @@ pub struct Take {
 }
 
 impl Sfx {
-    pub const ALL: [Sfx; 16] = [
+    pub const ALL: [Sfx; 19] = [
         Sfx::Whoosh,
         Sfx::LongWhoosh,
         Sfx::Whip,
         Sfx::Glitch,
+        Sfx::Fire,
+        Sfx::Paper,
         Sfx::Impact,
         Sfx::Punch,
         Sfx::Drop,
@@ -48,6 +53,7 @@ impl Sfx {
         Sfx::LongRiser,
         Sfx::Suck,
         Sfx::Click,
+        Sfx::Shutter,
         Sfx::Pop,
         Sfx::Key,
         Sfx::Ding,
@@ -72,12 +78,15 @@ impl Sfx {
             Sfx::Key => "Touche",
             Sfx::Ding => "Ding",
             Sfx::Alert => "Alerte info",
+            Sfx::Fire => "Feu",
+            Sfx::Paper => "Papier déchiré",
+            Sfx::Shutter => "Déclic photo",
         }
     }
 
     pub fn group(self) -> &'static str {
         match self {
-            Sfx::Whoosh | Sfx::LongWhoosh | Sfx::Whip | Sfx::Glitch => "Passages",
+            Sfx::Whoosh | Sfx::LongWhoosh | Sfx::Whip | Sfx::Glitch | Sfx::Fire | Sfx::Paper => "Passages",
             Sfx::Impact | Sfx::Punch | Sfx::Drop | Sfx::Metal => "Impacts",
             Sfx::Riser | Sfx::LongRiser | Sfx::Suck => "Montées",
             _ => "Petits sons",
@@ -102,6 +111,9 @@ impl Sfx {
             Sfx::Key => key(),
             Sfx::Ding => ding(),
             Sfx::Alert => alert(),
+            Sfx::Fire => fire(),
+            Sfx::Paper => paper(),
+            Sfx::Shutter => shutter(),
         }
     }
 }
@@ -443,6 +455,67 @@ fn whoosh(w: &Wind) -> Take {
     finish(v, w.hit, if w.secs > 2.0 { -14.0 } else { -13.0 })
 }
 
+/// Des flammes qui montent d'un coup : un souffle grave qui ronfle, et du bois qui craque.
+fn fire() -> Take {
+    const HIT: f32 = 0.55;
+    let mut side = [71u32, 171].map(|s| (Rng(s * 7919), [Svf::default(); 3], Drift::new(s * 31, 23.0), Drift::new(s * 57, 6.0)));
+    let (mut both, mut sparks) = (Rng(71 * 104_729), Rng(8117));
+    let mut room = Room::new(0.6, 0.9, 4200.0);
+    // Chaque craquement : son départ, sa hauteur, sa force, son côté.
+    let mut crack = (-1.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut bark = Svf::default();
+    let v = make(2.4, |t| {
+        let amp = if t < HIT { (t / HIT).powf(2.4) } else { (-(t - HIT) * 2.1).exp() };
+        let hz = if t < HIT { glide(120.0, 900.0, (t / HIT).powf(1.4)) } else { glide(170.0, 900.0, (-(t - HIT) * 2.6).exp()) };
+        let common = both.white();
+        let mut out = [0.0; 2];
+        for (o, (rng, f, flap, slow)) in out.iter_mut().zip(&mut side) {
+            let n = common * 0.8 + rng.white() * 0.6;
+            let roar = f[0].run(n, hz, 0.8).band * 2.0 + f[1].run(n, hz * 0.32 + 45.0, 1.0).band * 2.2;
+            let air = f[2].run(n, 2600.0, 0.6).band * 0.4;
+            // Une flamme bat : son souffle n'est jamais régulier.
+            *o = (roar + air) * amp * (1.0 + 0.5 * flap.next()) * (1.0 + 0.25 * slow.next());
+        }
+        if sparks.unit() < 34.0 * (0.25 + amp) / RATE {
+            crack = (t, 1500.0 + 3800.0 * sparks.unit(), 0.35 + 0.65 * sparks.unit().powi(2), sparks.white() * 0.7);
+        }
+        let u = t - crack.0;
+        let snap = if crack.0 < 0.0 { 0.0 } else { bark.run(sparks.white(), crack.1, 1.6).band * fade(u, 0.0035) * crack.2 * 2.6 * (0.3 + 0.7 * amp) };
+        let snap = pan(snap, crack.3);
+        let wet = room.run((out[0] + out[1]) * 0.5 + (snap[0] + snap[1]) * 0.25);
+        [0, 1].map(|c| out[c] + snap[c] + wet[c] * 0.9)
+    });
+    finish(v, HIT, -13.0)
+}
+
+/// Une feuille qu'on déchire d'un geste : des fibres qui cèdent l'une après l'autre, de plus en plus vite.
+fn paper() -> Take {
+    const HIT: f32 = 0.27;
+    let mut rng = Rng(60_013);
+    let mut f = [Svf::default(); 4];
+    let mut hand = Drift::new(4409, 38.0);
+    let mut room = Room::new(0.25, 0.22, 6500.0);
+    let mut fiber = 0.0f32;
+    let v = make(0.75, |t| {
+        let pull = if t < HIT { 0.22 + 0.78 * (t / HIT).powf(1.7) } else { (-(t - HIT) * 11.0).exp() };
+        let start = ease(t / 0.02);
+        if rng.unit() < (420.0 + 1500.0 * pull) / RATE {
+            fiber = 0.35 + 0.65 * rng.unit();
+        }
+        fiber *= 1.0 - 1.0 / (0.0011 * RATE);
+        let n = rng.white();
+        let hz = glide(1500.0, 3300.0, pull);
+        let rip = f[0].run(n * fiber, hz, 0.9).band * 2.6 + f[1].run(n * fiber, hz * 2.3, 0.8).band * 1.3;
+        // La feuille elle-même, qui plie.
+        let sheet = f[2].run(n, 700.0, 0.8).band * 0.35 + f[3].run(n, 5200.0, 0.7).band * 0.16;
+        let dry = (rip + sheet) * pull * start * (1.0 + 0.35 * hand.next());
+        let wet = room.run(dry);
+        let out = pan(dry, 0.5 * ((t - HIT) * 5.0).tanh());
+        [0, 1].map(|c| out[c] + wet[c] * 0.4)
+    });
+    finish(v, HIT, -13.0)
+}
+
 /// Un signal numérique qui accroche : grains de bruit, bips et répétitions, tous sur la même grille.
 fn glitch() -> Take {
     let step = 0.031;
@@ -692,6 +765,25 @@ fn click() -> Take {
         [0, 1].map(|c| dry + wet[c] * 0.35)
     });
     finish(v, 0.002, -21.0)
+}
+
+/// Un appareil photo : le miroir se lève, le rideau passe, puis tout retombe.
+fn shutter() -> Take {
+    let mut rng = Rng(83);
+    let mut f = [Svf::default(); 3];
+    let mut room = Room::new(0.3, 0.2, 5600.0);
+    let v = make(0.5, |t| {
+        let n = rng.white();
+        let mirror = knock(t, &[(310.0, 0.7, 0.012), (1240.0, 0.5, 0.006), (2900.0, 0.36, 0.0035)]) + f[0].run(n, 2700.0, 0.7).band * fade(t, 0.005) * 2.2;
+        let u = t - 0.034;
+        let blade = f[1].run(n, 5400.0, 0.9).band * fade(u, 0.011) * 0.9;
+        let u = t - 0.098;
+        let back = knock(u, &[(255.0, 0.62, 0.014), (980.0, 0.42, 0.007), (2300.0, 0.26, 0.004)]) + f[2].run(n, 2100.0, 0.7).band * fade(u, 0.007) * 1.7;
+        let dry = mirror + blade + back * 0.8;
+        let wet = room.run(dry);
+        [0, 1].map(|c| dry + wet[c] * 0.4)
+    });
+    finish(v, 0.003, -15.0)
 }
 
 /// Une bulle : la hauteur bondit pendant que le son s'éteint.

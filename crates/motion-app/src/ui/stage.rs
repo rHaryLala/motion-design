@@ -1,7 +1,7 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
 use super::{captions, dropped, hovering};
-use crate::app::{App, Then, file_pos, is_project, is_sound, is_video};
+use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::camera::Tool;
 use crate::doc::{Drag, Element, covers};
 use crate::theme::*;
@@ -128,7 +128,8 @@ impl Cam {
 /// Calques visibles à cet instant, du plus proche au plus lointain, avec l'endroit de leur plan sous le point `at`
 /// de l'image et leur grossissement.
 fn beneath<'a>(p: &'a Project, s: &'a Scene, lt: f64, at: P) -> impl Iterator<Item = (&'a Layer, P, f32)> {
-    let all = s.order().into_iter().rev().map(|i| &s.layers[i]).filter(move |l| l.active_at(lt));
+    let solid = move |l: &&Layer| l.active_at(lt) && !matches!(l.kind, Kind::Pass(_));
+    let all = s.order().into_iter().rev().map(|i| &s.layers[i]).filter(solid);
     all.filter_map(move |l| {
         let z = p.lens(s, l, lt)?;
         Some((l, z.under(at, p.center()), z.zoom))
@@ -587,6 +588,9 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
         }
     } else if matches!(item, Drag::Camera(_)) {
         frame_hint(p, cam.canvas, &item.label());
+    } else if let Drag::Pass(k) = item {
+        let to = app.doc.near_joint(k, lt).map_or(NO_CUT.into(), |j| capital(&joint_name(j)));
+        frame_hint(p, cam.canvas, &to);
     } else {
         p.rect_stroke(cam.canvas, 0, Stroke::new(2.5, LIME), StrokeKind::Outside);
     }
@@ -600,7 +604,7 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
                 let pos = cam.canvas.contains(at).then_some(v2(at_p.0.round(), at_p.1.round()));
                 app.insert(e, pos);
             }
-            Drag::Template(_) | Drag::Camera(_) => app.use_item(item),
+            Drag::Template(_) | Drag::Camera(_) | Drag::Pass(_) => app.use_item(item),
             _ => match target {
                 Some(id) => app.drop_on(id, item),
                 None => app.fail("Dépose l'effet sur un calque : un texte, une forme, une photo…"),
@@ -709,7 +713,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
 
     // Contour et poignées du calque choisi.
     let whole = cam;
-    let sel = app.doc.layer().filter(|l| l.active_at(lt)).and_then(|l| Some((l.clone(), cam.on(app, l, lt)?)));
+    let sel = app.doc.layer().filter(|l| l.active_at(lt) && !matches!(l.kind, Kind::Pass(_))).and_then(|l| Some((l.clone(), cam.on(app, l, lt)?)));
     // La souris tient un calque dans son plan à lui, même quand la caméra le grossit.
     let cam = sel.as_ref().map_or(whole, |s| s.1);
     let sel = sel.map(|s| s.0);
@@ -948,7 +952,7 @@ fn snap(app: &App, lt: f64, area: Box2, d: P, cam: Cam) -> (P, Vec<(bool, f32)>)
         (xs, ys) = (vec![w / 2.0], vec![h / 2.0]);
     }
     let deep = xs.len() == 1;
-    let flat = |l: &&Layer| !deep && !(app.doc.travels() && app.doc.scene().depth_of(l).is_some());
+    let flat = |l: &&Layer| !deep && !matches!(l.kind, Kind::Pass(_)) && !(app.doc.travels() && app.doc.scene().depth_of(l).is_some());
     for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt) && Some(l.id) != app.doc.sel).filter(flat) {
         let q = quad(&app.doc.project, l, lt - l.start);
         if !covers(&app.doc.project, l, lt - l.start) {

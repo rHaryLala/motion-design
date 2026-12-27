@@ -140,7 +140,7 @@ impl Grid {
         let mark = |l: &Layer| arrival(l) + late(l);
         let old: Vec<f64> = s.layers.iter().map(settled).collect();
         let tail = if followed && s.transition.kind != TransitionKind::Cut { s.transition.dur as f64 } else { 0.0 };
-        let mut order: Vec<usize> = (0..s.layers.len()).filter(|i| !s.layers[*i].locked).collect();
+        let mut order: Vec<usize> = (0..s.layers.len()).filter(|i| !s.layers[*i].locked && !matches!(s.layers[*i].kind, Kind::Pass(_))).collect();
         order.sort_by(|a, b| mark(&s.layers[*a]).total_cmp(&mark(&s.layers[*b])));
         let halves: Vec<f64> = self.at.windows(2).map(|w| (w[0] + w[1]) / 2.0).chain(self.at.iter().copied()).collect();
         // `was`, `now` : dernière arrivée, avant et après calage.
