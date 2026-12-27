@@ -179,6 +179,28 @@ puis « Caler les mots sur ce son ».
 Entre deux scènes, essaie les transitions « Glissé flou » et « Rond » (un rond grandit et remplit l'image).
 Code-barres, cercle pointillé, coins et cadre à poignées : onglet « Éléments », « Détails d'affiche ».
 
+GARDER UN SUJET AU CENTRE
+Onglet « Effets » : glisse « Garder au centre » sur une vidéo ou une photo. Une vidéo large posée en vertical
+remplit alors l'écran, et la personne filmée reste au milieu, même quand elle marche.
+Les personnes sont trouvées toutes seules. Pour un animal, une voiture ou un ballon : à droite, « Choisir le sujet… »,
+puis clique sur un détail net (une tête, un logo, un phare). Une surface unie ou répétée fait glisser le suivi.
+S'il se décale, arrête-toi sur cette image, « Corriger ici… », et clique de nouveau dessus.
+« Zoom automatique » grossit juste ce qu'il faut. « Douceur » : plus il y en a, plus l'image bouge calmement.
+
+EFFACER UNE OMBRE, UN MICRO, UNE DATE
+Onglet « Effets » : glisse « Effacer au pinceau » sur une vidéo ou une photo.
+1. Arrête-toi sur une image où l'ombre du drone, ou l'objet, se voit en entier.
+2. Peins dessus, un peu plus large que lui. Un seul coup de pinceau suffit pour toute la vidéo.
+3. Attends un peu, environ 30 secondes pour une vidéo de 6 secondes : l'ombre s'éclaircit et le décor revient.
+   L'objet est remplacé par ce qu'il cachait, vu sur les autres images, ou par le décor autour.
+« Une ombre » ou « Un objet » : à choisir si le logiciel n'a pas bien deviné.
+« Fixe à l'écran » : pour un logo, une date ou une poussière qui ne bouge pas quand la caméra bouge.
+« Protéger » : peins ce qui ne doit pas changer, juste à côté. « Voir la zone » montre ce qui est couvert, en rouge.
+S'il reste une trace, repeins-la : les traits s'ajoutent. Sous la vidéo, la barre d'un trait dit quand il agit.
+Ta vidéo d'origine n'est jamais modifiée : « Tout remettre », à droite, la ramène. L'export attend que ce soit fini.
+Pour un bon résultat : une zone petite, et une caméra qui bouge un peu. Un grand objet devant un décor compliqué
+laisse des traces. Sur une photo, le logiciel invente ce qui manque d'après le décor autour : vérifie de près.
+
 SUPPRIMER LE FOND
 Glisse l'effet « Supprimer le fond » sur une photo ou une vidéo, ou choisis « Supprimer » à droite, dans « Fond ».
 Sur une photo : personnes, animaux et objets, en quelques secondes.
