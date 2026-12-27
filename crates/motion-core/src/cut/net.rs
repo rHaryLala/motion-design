@@ -6,12 +6,11 @@ use image::imageops::{FilterType, resize};
 use image::{ImageBuffer, Rgba};
 use rten::{Model, ModelOptions, RunOptions, ThreadPool};
 use rten_tensor::{NdTensor, prelude::*};
+use std::borrow::Cow;
 use std::io::Read;
 use std::sync::Arc;
 use tiny_skia::Pixmap;
 
-static PHOTO: &[u8] = include_bytes!("../../models/photo.bin");
-static PERSON: &[u8] = include_bytes!("../../models/personne.bin");
 const MAGIC: &[u8] = b"MDRESEAU";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,12 +34,25 @@ pub struct Brain {
     model: Model,
 }
 
+#[cfg(not(target_os = "macos"))]
+fn file(net: Net) -> Result<Cow<'static, [u8]>, String> {
+    Ok(Cow::Borrowed(match net {
+        Net::Photo => include_bytes!("../../models/photo.bin"),
+        Net::Person => include_bytes!("../../models/personne.bin"),
+    }))
+}
+
+/// Sur un Mac, ces fichiers sont à côté du programme, voir `motion_voice::resource`.
+#[cfg(target_os = "macos")]
+fn file(net: Net) -> Result<Cow<'static, [u8]>, String> {
+    let name = if net == Net::Photo { "photo.bin" } else { "personne.bin" };
+    let read = motion_voice::resource(name, concat!(env!("CARGO_MANIFEST_DIR"), "/models"));
+    read.map(Cow::Owned).map_err(|_| "Outil de détourage introuvable : réinstalle l'application".to_string())
+}
+
 impl Brain {
     pub fn load(net: Net) -> Result<Brain, String> {
-        let (graph, weights) = unpack(match net {
-            Net::Photo => PHOTO,
-            Net::Person => PERSON,
-        })?;
+        let (graph, weights) = unpack(&file(net)?)?;
         let mut o = ModelOptions::with_all_ops();
         let model = o.external_data("poids.data", weights).load(graph);
         Ok(Brain { net, model: model.map_err(|e| format!("Outil de détourage illisible : {e}"))? })
@@ -166,6 +178,7 @@ mod tests {
     #[test]
     fn a_damaged_file_is_refused() {
         assert!(unpack(b"autre chose").is_err());
-        assert!(unpack(&PERSON[..PERSON.len() / 2]).is_err());
+        let whole = file(Net::Person).unwrap();
+        assert!(unpack(&whole[..whole.len() / 2]).is_err());
     }
 }

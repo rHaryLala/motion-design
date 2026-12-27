@@ -17,7 +17,7 @@ app="$box/Motion Design.app"
 rm -rf "$box" dist/MotionDesign-Mac.dmg
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create $bins -output "$app/Contents/MacOS/MotionDesign"
-cp crates/motion-voice/pieces/voix-*.bin "$app/Contents/Resources/"
+cp crates/motion-voice/pieces/voix-*.bin crates/motion-core/models/*.bin "$app/Contents/Resources/"
 # L'icône, dans toutes les tailles que demande le Finder.
 icons=$(mktemp -d)/icone.iconset
 mkdir "$icons"
