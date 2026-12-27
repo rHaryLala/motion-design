@@ -621,15 +621,20 @@ impl App {
         let length = if let Media::Video(v) = &m { Some(v.duration) } else { None };
         if on.is_none() && at.is_none() && length.is_some() && self.doc.backed_by_video() {
             // Une vidéo après l'autre : la nouvelle se met à la suite de celle qu'on regarde.
-            let next = self.shown() + 1;
-            self.doc.add_plan(m, next);
+            let start = if self.doc.chain(&m).is_some() {
+                self.doc.extent().map_or(self.time, |e| e.0)
+            } else {
+                let next = self.shown() + 1;
+                self.doc.add_plan(m, next);
+                self.doc.project.scene_start(next)
+            };
             self.prepare_videos();
-            self.seek(self.doc.project.scene_start(next));
+            self.seek(start);
             self.say("Ajoutée à la suite. Pour la voir par-dessus une autre, glisse-la sur une piste plus haute.");
             return;
         }
         let id = self.doc.import(m, on, at, if on.is_some() { self.scene_time() } else { 0.0 });
-        if on.is_none() && !empty {
+        if on.is_none() && (!empty || length.is_none()) {
             self.doc.settle_new(id, self.time);
         }
         if on.is_none() && at.is_some() {
@@ -648,7 +653,9 @@ impl App {
             self.seek(self.time);
             let scene = self.doc.scene().duration;
             let len = self.doc.layer().map_or(d, |l| l.len());
-            if empty {
+            if empty && scene > len + 0.05 {
+                self.say("Le projet garde la longueur de ton son. La prochaine vidéo se mettra à la suite.");
+            } else if empty {
                 self.say(format!("La scène dure maintenant {scene:.1} s, comme la vidéo"));
             } else if d > len + 0.5 {
                 self.say(format!("Vidéo de {d:.1} s dans une scène de {scene:.1} s : « Adapter la scène » la montre en entier"));
@@ -670,7 +677,11 @@ impl App {
             };
             if self.doc.bare() {
                 self.add(m, None, None);
-                spot = Spot::Between(1);
+                // Sous un son plus long, le reste se range à la suite, sur la même piste.
+                let end = self.doc.extent().map_or(0.0, |e| e.1);
+                let row = self.doc.sel.and_then(|id| crate::track::places(&self.doc.project).iter().find(|p| p.id == id).map(|p| p.row));
+                let room = end + 0.05 < self.doc.project.duration();
+                spot = if room { Spot::Track(end, row) } else { Spot::Between(1) };
                 continue;
             }
             match spot {
@@ -1189,7 +1200,8 @@ impl App {
                 let on = on.filter(|h| self.doc.project.moment(*h).is_some());
                 if on.is_none() && a.duration() > motion_core::audio::MUSIC {
                     // Un long fichier posé librement est une musique, avec sa ligne et son rythme.
-                    self.doc.add_sound(a, None, at);
+                    let id = self.doc.add_sound(a, None, at);
+                    self.doc.make_room_for(id);
                     return;
                 }
                 let name = a.name.clone();
@@ -1536,12 +1548,16 @@ impl App {
                         self.preview_sound(id);
                         continue;
                     }
-                    if let Some(b) = a.rhythm.beat {
-                        self.say(format!("Rythme trouvé : {} temps par minute", sounds::tempo(b)));
-                    }
+                    let beat = a.rhythm.beat.map(|b| format!("Rythme trouvé : {} temps par minute. ", sounds::tempo(b)));
                     let id = self.doc.add_sound(a, on, at.unwrap_or(self.time));
                     if let Some(t) = at {
                         self.doc.lay_sound(id, t);
+                    }
+                    let grown = on.is_none() && self.doc.make_room_for(id);
+                    let long = if grown { "Le projet dure maintenant autant que ce son." } else { "" };
+                    let text = beat.unwrap_or_default() + long;
+                    if !text.is_empty() {
+                        self.say(text.trim_end().trim_end_matches('.').to_string());
                     }
                 }
                 FileMsg::Apart(job, r) => {

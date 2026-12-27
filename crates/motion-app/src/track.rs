@@ -274,6 +274,27 @@ impl Doc {
         id
     }
 
+    /// Pose une vidéo juste après la dernière de la scène ouverte, sur la même piste, s'il y reste de la place.
+    pub fn chain(&mut self, m: &Media) -> Option<u64> {
+        let Media::Video(v) = m else { return None };
+        let (p, s) = (&self.project, self.scene());
+        let backs = |l: &&Layer| self.video_of(l).is_some() && scene::covers(p, l, l.rest_time() - l.start);
+        let last = s.layers.iter().filter(backs).max_by(|a, b| a.end.total_cmp(&b.end))?;
+        // Au milieu du montage, elle ne déborde pas sur la scène d'après.
+        let long = if self.scene + 1 == p.scenes.len() { 0.0 } else { v.duration };
+        if self.scene == WHOLE || last.end + long.max(TOUCH) > s.duration {
+            return None;
+        }
+        let (all, t) = (places(p), p.scene_start(self.scene) + last.end);
+        let row = all.iter().find(|o| o.id == last.id)?.row;
+        if all.iter().any(|o| o.row == row && o.id != last.id && o.meets(t, t + v.duration)) {
+            return None;
+        }
+        let id = self.import(m.clone(), None, None, 0.0);
+        self.lay_clip(id, t, Some(row));
+        Some(id)
+    }
+
     /// Vrai si la vidéo n'a encore rien dedans.
     pub fn bare(&self) -> bool {
         self.project.scenes.len() == 1 && self.project.layers().next().is_none()

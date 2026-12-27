@@ -966,10 +966,17 @@ impl Doc {
         let look = PhotoLook::default();
         let kind = Kind::Image(ImageProps { look, video: Some(Take::default()), ..ImageProps::new(asset, size) });
         let id = self.project.new_id();
+        let mut end = None;
         if self.scene().layers.is_empty() {
-            self.scene_mut().set_duration(length);
+            // Une voix ou une musique posée avant garde sa longueur : la vidéo se range dessous.
+            let heard = |s: &Sound| s.cue.is_none() && !s.looped && self.sound_end(s) > length;
+            if self.bare() && self.project.sounds.iter().any(heard) {
+                end = Some(length);
+            } else {
+                self.scene_mut().set_duration(length);
+            }
         }
-        let mut l = Layer::new(id, name, kind, 0.0, self.scene().duration);
+        let mut l = Layer::new(id, name, kind, 0.0, end.unwrap_or(self.scene().duration));
         l.pos = vec2(w / 2.0, h / 2.0).into();
         let layers = &self.scene().layers;
         let backs = layers.iter().take_while(|l| scene::covers(&self.project, l, l.rest_time() - l.start)).count();
@@ -1538,6 +1545,14 @@ impl Doc {
         self.project.sounds.push(Sound::new(id, audio, &a, at));
         self.sel = Some(id);
         id
+    }
+
+    /// Posé dans une vidéo encore vide, un son lui donne sa longueur. Faux si elle est déjà assez longue, ou commencée.
+    pub fn make_room_for(&mut self, id: u64) -> bool {
+        let end = self.project.sounds.iter().find(|s| s.id == id && s.cue.is_none() && !s.looped).map(Sound::end);
+        let Some(end) = end.filter(|e| self.bare() && *e > self.project.duration() + 0.05) else { return false };
+        self.project.scenes[0].set_duration(end);
+        true
     }
 
     /// Pose un son à l'instant où on l'a lâché, même une musique.
@@ -2563,6 +2578,38 @@ mod tests {
         assert_eq!(d.sound().unwrap().start, 5.5);
         // Le fichier n'est rangé qu'une fois dans le projet.
         assert_eq!(d.project.audios.len(), 1);
+    }
+
+    #[test]
+    fn a_voice_laid_first_keeps_its_length_and_films_follow_each_other_under_it() {
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let id = d.add_sound(noise(21.0), None, 0.0);
+        assert!(d.make_room_for(id) && (d.project.duration() - 21.0).abs() < 1e-6);
+        // Une vidéo plus courte se range dessous, sans rien retirer à la voix.
+        let v = video("ecran.mkv");
+        let (long, m) = (v.duration, Media::Video(v));
+        let first = d.import(m.clone(), None, None, 0.0);
+        let l = d.scene().layer(first).unwrap();
+        assert!((l.end - long).abs() < 1e-6 && (d.project.duration() - 21.0).abs() < 1e-6, "{} {}", l.end, d.project.duration());
+        // La suivante commence où elle finit, sur la même piste.
+        let row = |d: &Doc, id: u64| crate::track::places(&d.project).iter().find(|p| p.id == id).unwrap().row;
+        let second = d.chain(&m).unwrap();
+        let l = d.scene().layer(second).unwrap();
+        assert!((l.start - long).abs() < 1e-6 && (l.end - 2.0 * long).abs() < 1e-6 && row(&d, first) == row(&d, second));
+        // Une fois la voix couverte, la vidéo s'allonge.
+        while d.project.duration() < 21.0 + 1e-6 {
+            d.chain(&m).unwrap();
+        }
+        let end = d.scene().layers.iter().map(|l| l.end).fold(0.0, f64::max);
+        assert!((d.project.duration() - end).abs() < 1e-6 && d.project.scenes.len() == 1);
+        assert_eq!(d.chain(&m), None);
+        // Sans son, la première vidéo donne toujours sa durée au projet, et la suite est une autre scène.
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        d.import(m.clone(), None, None, 0.0);
+        assert!((d.project.duration() - long).abs() < 1e-6 && d.chain(&m).is_none());
+        // Un son ajouté à une vidéo déjà montée ne l'allonge pas.
+        let id = d.add_sound(noise(21.0), None, 0.0);
+        assert!(!d.make_room_for(id) && (d.project.duration() - long).abs() < 1e-6);
     }
 
     #[test]

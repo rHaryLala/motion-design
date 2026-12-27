@@ -303,6 +303,8 @@ Une vidéo déjà posée : glisse-la sur la ligne des sons, ou clic droit, « Ga
 LE SON
 Formats lus : MP3, WAV, M4A, OGG, FLAC, AIFF, jusqu'à 20 minutes par fichier.
 La musique joue sur toute la vidéo et s'éteint en douceur à la fin.
+Posé en premier, dans un projet vide, un son lui donne sa longueur : tes vidéos se rangent dessous, l'une après l'autre.
+Pour raccourcir ensuite le projet, tire le bout de la ligne « Fond ».
 Un son court se place à la tête de lecture ; glisse-le pour le caler sur l'image.
 Les poignées rondes règlent les fondus. Volume et boucle sont dans le panneau de droite.
 La musique est rangée dans le projet : tu peux déplacer le fichier d'origine.
