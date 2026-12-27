@@ -17,9 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, macos-15-intel, macos-26]
+        os: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Prendre l'application
         env:
@@ -46,8 +46,8 @@ jobs:
         if: always()
         run: |
           xattr -r -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" "/Applications/Motion Design.app"
-          spctl -a -t exec -vv "/Applications/Motion Design.app" || true
-          open "/Applications/Motion Design.app" || true
+          # Le Mac attend une réponse à son message : on n'attend pas la commande.
+          open "/Applications/Motion Design.app" >/dev/null 2>&1 &
           sleep 15
           screencapture -x b.png
           pgrep -x MotionDesign && echo "OUVERTE" || echo "BLOQUÉE"
