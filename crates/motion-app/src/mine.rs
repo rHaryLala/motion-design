@@ -1,7 +1,7 @@
 //! « Mes sons » : les fichiers son que la personne garde sous la main d'un projet à l'autre. Le logiciel en
 //! range une copie dans son dossier ; un projet qui en utilise un garde le sien.
 
-use crate::app::{data_dir, is_sound};
+use crate::app::{data_dir, is_sound, is_video};
 use crate::doc::Drag;
 use motion_core::{Audio, Sfx};
 use std::collections::HashMap;
@@ -87,7 +87,7 @@ pub fn files(dir: &Path) -> Vec<PathBuf> {
 /// Au-delà, on a sans doute lâché le mauvais dossier.
 const MANY: usize = 300;
 
-/// Tous les sons de ces fichiers et de ces dossiers, sous-dossiers compris.
+/// Tous les sons de ces fichiers et de ces dossiers, sous-dossiers compris. Une vidéo ne compte que choisie elle-même.
 pub fn gather(from: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut left: Vec<(PathBuf, u8)> = from.iter().rev().map(|p| (p.clone(), 0)).collect();
@@ -101,7 +101,7 @@ pub fn gather(from: &[PathBuf]) -> Vec<PathBuf> {
                 let dirs = std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path());
                 left.extend(dirs.filter(|d| d.is_dir() && !d.is_symlink()).map(|d| (d, deep + 1)));
             }
-        } else if is_sound(&p) {
+        } else if is_sound(&p) || deep == 0 && is_video(&p) {
             out.push(p);
         }
     }
@@ -116,8 +116,12 @@ fn pretty(p: &Path) -> String {
     if s.is_empty() { "Son".into() } else { s }
 }
 
+/// Lit un son. D'une vidéo, on ne prend que le son.
 pub fn read(p: &Path) -> Result<Arc<Audio>, String> {
     let name = pretty(p);
+    if is_video(p) {
+        return Audio::of_film(p, &name).map(Arc::new);
+    }
     let bytes = std::fs::read(p).map_err(|e| format!("Impossible de lire {} : {e}", p.display()))?;
     Audio::decode(&name, bytes).map(Arc::new)
 }
@@ -129,7 +133,10 @@ pub fn keep(dir: &Path, from: &Path) -> Result<(PathBuf, Shape), String> {
     let bad = |e: std::io::Error| format!("Impossible de garder {} : {e}", a.name);
     std::fs::create_dir_all(dir).map_err(bad)?;
     let (stem, ext) = (from.file_stem().unwrap_or_default(), from.extension().unwrap_or_default());
-    let (stem, ext) = (stem.to_string_lossy(), ext.to_string_lossy());
+    let (stem, mut ext) = (stem.to_string_lossy(), ext.to_string_lossy());
+    if is_video(from) {
+        ext = "aac".into();
+    }
     for n in 1.. {
         let name = if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") };
         let to = dir.join(name);
@@ -185,6 +192,19 @@ mod tests {
         assert_eq!(names, ["Boum (2).wav", "Boum.wav"]);
         // Les fichiers de la personne ne bougent pas.
         assert!(found.iter().all(|f| f.exists()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_video_is_kept_as_a_sound() {
+        let d = folder("film");
+        let film = Path::new(env!("CARGO_MANIFEST_DIR")).join("../motion-core/tests/videos/iphone.mov");
+        // Celles d'un dossier restent où elles sont ; celle qu'on choisit donne son son.
+        assert_eq!(gather(&[film.parent().unwrap().into()]), Vec::<PathBuf>::new());
+        assert_eq!(gather(&[film.clone()]), [film.clone()]);
+        let (kept, shape) = keep(&d.join("sons"), &film).unwrap();
+        assert_eq!(kept.file_name().unwrap(), "iphone.aac");
+        assert!((read(&kept).unwrap().duration() - shape.secs).abs() < 1e-6);
         std::fs::remove_dir_all(d).unwrap();
     }
 

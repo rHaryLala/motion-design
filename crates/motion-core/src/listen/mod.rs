@@ -304,7 +304,7 @@ mod tests {
         // Un clic à 0,5 s reste à 0,5 s, où que commence l'écoute.
         let mut pcm = vec![[0i16; 2]; 48_000];
         pcm[24_000] = [30_000; 2];
-        let a = Audio::raw(pcm);
+        let a = Audio::made(pcm);
         for start in [0.0, 0.3] {
             let (from, x) = slow(&a, (start, 9.0));
             assert_eq!(x.len(), 16_000 - (from * 16_000.0).round() as usize);
@@ -314,7 +314,7 @@ mod tests {
         // Un son grave garde son niveau, un son trop aigu disparaît.
         let wave = |f: f64| {
             let s = |i: usize| ((i as f64 * f * std::f64::consts::TAU / 48_000.0).sin() * 16_000.0) as i16;
-            let (_, x) = slow(&Audio::raw((0..48_000).map(|i| [s(i); 2]).collect()), (0.0, 1.0));
+            let (_, x) = slow(&Audio::made((0..48_000).map(|i| [s(i); 2]).collect()), (0.0, 1.0));
             x[2000..14_000].iter().fold(0.0f32, |m, v| m.max(v.abs()))
         };
         assert!((wave(440.0) - 16_000.0 / 32_768.0).abs() < 0.01);
@@ -419,10 +419,10 @@ mod tests {
         let pcm = |f: &dyn Fn(f64) -> f64| (0..48_000 * secs).map(|i| [(f(i as f64 / 48_000.0) * 9000.0) as i16; 2]).collect();
         let chord = |t: f64| [220.0, 277.2, 329.6].iter().map(|f| (t * f * std::f64::consts::TAU).sin()).sum::<f64>() / 3.0;
         let job = Job::default();
-        assert_eq!(ear().listen(&Audio::raw(pcm(&chord)), (0.0, 6.0), &job), Ok(vec![]));
+        assert_eq!(ear().listen(&Audio::made(pcm(&chord)), (0.0, 6.0), &job), Ok(vec![]));
         assert_eq!(job.progress(), 1.0);
-        assert_eq!(ear().listen(&Audio::raw(pcm(&|_| 0.0)), (0.0, 6.0), &job), Ok(vec![]));
-        assert_eq!(ear().listen(&Audio::raw(vec![]), (0.0, 6.0), &job), Ok(vec![]));
+        assert_eq!(ear().listen(&Audio::made(pcm(&|_| 0.0)), (0.0, 6.0), &job), Ok(vec![]));
+        assert_eq!(ear().listen(&Audio::made(vec![]), (0.0, 6.0), &job), Ok(vec![]));
     }
 
     /// Un Mac ne le dit pas simplement, et se débrouille seul quand elle manque.
@@ -436,7 +436,7 @@ mod tests {
     fn listening_can_be_stopped() {
         let job = Arc::new(Job::default());
         job.cancel();
-        let a = Audio::raw((0..48_000).map(|i| [((i as f32 * 0.05).sin() * 9000.0) as i16; 2]).collect());
+        let a = Audio::made((0..48_000).map(|i| [((i as f32 * 0.05).sin() * 9000.0) as i16; 2]).collect());
         assert!(ear().listen(&a, (0.0, 1.0), &job).is_err());
     }
 }

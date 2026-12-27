@@ -918,7 +918,7 @@ mod tests {
     fn a_sound_is_followed_too_and_its_last_caption_may_stay_longer() {
         let mut p = Project::blank(Aspect::Wide);
         p.scenes[0].duration = 12.0;
-        let audio = Arc::new(Audio::raw(vec![[0; 2]; 48_000 * 3]));
+        let audio = Arc::new(Audio::made(vec![[0; 2]; 48_000 * 3]));
         let a = p.keep_audio(audio.clone());
         let id = p.new_id();
         p.sounds.push(Sound { start: 2.0, ..Sound::new(id, a, &audio, 0.0) });

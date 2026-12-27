@@ -94,6 +94,8 @@ impl State {
     pub fn spot(&self, p: &motion_core::Project, at: Pos2) -> Option<Spot> {
         let z = self.zones?;
         let t = if at.x > z.track.left() { z.ax.t(at.x).max(0.0) } else { 0.0 };
+        // Bout à bout avec ce qui est tout près.
+        let t = nearest(self.marks.iter().map(|m| m.0), t, (8.0 / z.ax.px) as f64).unwrap_or(t);
         match () {
             _ if z.sounds.contains(at) => Some(Spot::Sound(t)),
             _ if z.ground.contains(at) => Some(Spot::Between(ground::slot(p, t))),
@@ -915,13 +917,30 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         {
             let v = whole.t(mouse.x) - held;
             let to = stick(v, l.len(), near).unwrap_or(grid(v)).max(0.0);
-            let at = g.at(foot, mouse.y);
-            let row = if at == pressed { Some(row) } else { at };
-            app.doc.move_clip(id, to, row);
-            note = Some(if whole.t(zone.right()) > 60.0 { stage::clock(to) } else { format!("{to:.2} s") });
+            let low = app.timeline.zones.map(|z| z.sounds).filter(|r| film.is_some() && r.contains(mouse));
+            ui.data_mut(|d| d.insert_temp(body.id, low.map(|_| to)));
+            if let Some(low) = low {
+                // Tenue au-dessus des sons, une vidéo reste à sa place : elle n'y laisserait que son son.
+                app.doc.rewind();
+                (app.doc.scene, app.doc.sel) = (app.doc.project.part_of(id).unwrap_or(0), Some(id));
+                let mute = film.as_ref().is_some_and(|(_, v)| !v.has_sound());
+                let p = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("son à prendre"))).with_clip_rect(low);
+                let x = Rangef::new(whole.x(to), whole.x(to + l.len()));
+                let ghost = Rect::from_x_y_ranges(x, mouse.y - 14.0..=mouse.y + 14.0);
+                p.rect(ghost, 6, SOUND.gamma_multiply(0.45), Stroke::new(1.5, if mute { REC } else { Color32::WHITE }), StrokeKind::Inside);
+                note = Some(if mute { "Cette vidéo n'a pas de son".into() } else { "Seulement le son de la vidéo".into() });
+            } else {
+                let at = g.at(foot, mouse.y);
+                let row = if at == pressed { Some(row) } else { at };
+                app.doc.move_clip(id, to, row);
+                note = Some(if whole.t(zone.right()) > 60.0 { stage::clock(to) } else { format!("{to:.2} s") });
+            }
         }
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else if body.drag_stopped() {
+        if let Some(at) = ui.data_mut(|d| d.remove_temp::<Option<f64>>(body.id)).flatten() {
+            app.take_sound(id, false, Some(at));
+        }
         // Il a pu passer au-dessus de tout, hors de la vue.
         app.timeline.seen = None;
     } else if body.dragged() {
@@ -1066,7 +1085,8 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     if let Some(s) = note {
         // Au-dessus de tout : le bloc peut être tout en haut des pistes.
         let p = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("mesure")));
-        stage::tag(&p, pos2(mouse.x, r.top() - 12.0), &s.replace('.', ","));
+        let y = if app.timeline.zones.is_some_and(|z| z.sounds.contains(mouse)) { mouse.y - 30.0 } else { r.top() - 12.0 };
+        stage::tag(&p, pos2(mouse.x, y), &s.replace('.', ","));
     }
     body.context_menu(|ui| stage::layer_menu(app, ui));
 }

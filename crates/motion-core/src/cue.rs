@@ -472,12 +472,12 @@ mod tests {
 
     #[test]
     fn a_long_file_counts_from_its_start_and_silence_is_harmless() {
-        let long = Audio::raw(vec![[900; 2]; RATE as usize * 12]);
+        let long = Audio::made(vec![[900; 2]; RATE as usize * 12]);
         assert_eq!(long.strong(0.0, 12.0), 0.0);
         assert_eq!(long.strong(1.0, 12.0), 1.0);
-        let mute = Audio::raw(vec![[0; 2]; 4_800]);
+        let mute = Audio::made(vec![[0; 2]; 4_800]);
         assert!((0.0..=0.1).contains(&mute.strong(0.0, 0.1)));
-        assert_eq!(Audio::raw(Vec::new()).strong(0.0, 0.1), 0.0);
+        assert_eq!(Audio::made(Vec::new()).strong(0.0, 0.1), 0.0);
     }
 
     #[test]
@@ -488,7 +488,7 @@ mod tests {
             .map(|i| i as f64 / RATE as f64)
             .map(|t| [((hit(t, 0.5, 0.8) + hit(t, 1.5, 0.5)) * 30_000.0) as i16; 2])
             .collect();
-        let a = Audio::raw(pcm);
+        let a = Audio::made(pcm);
         assert!((a.strong(0.0, 2.0) - 0.5).abs() < 0.02 && (a.strong(1.0, 2.0) - 1.5).abs() < 0.02);
         let (mut p, t, _) = project();
         let mut s = Sound::cue(70, 71, &a, a.strong(0.0, 2.0), 0.0);

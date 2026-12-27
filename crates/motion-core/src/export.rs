@@ -1,7 +1,7 @@
 //! Export : vidéo MP4 (H.264 et AAC) jusqu'à la 4K, ou images PNG avec fond transparent.
 //! Tout est compilé dans le logiciel, rien à installer.
 
-mod aac;
+pub(crate) mod aac;
 mod mp4;
 
 use crate::audio::{Mix, RATE, to_i16, wav};

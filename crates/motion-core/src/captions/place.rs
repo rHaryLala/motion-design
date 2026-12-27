@@ -55,6 +55,21 @@ pub(super) struct Spot {
 pub(super) const TOUCH: f64 = 0.02;
 
 impl Project {
+    /// Où passe la voix d'un clip de la partie `i`.
+    pub(crate) fn passage(&self, i: usize, l: &Layer) -> Option<Passage> {
+        let (at, s) = (self.scene_start(i), self.part(i));
+        let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { return None };
+        let v = self.videos.get(asset)?;
+        let (a, mut b) = (l.start.max(0.0), l.end.min(s.duration));
+        let from = t.source(a - l.start, v.duration);
+        if t.looped {
+            // Une boucle n'est sous-titrée qu'à son premier passage.
+            b = b.min(a + t.between(from, v.duration));
+        }
+        let p = Passage { of: Some(Source::Video(*asset)), start: at + a, end: at + b, tail: at + b, from, course: t.pace().course() };
+        (b > a).then_some(p)
+    }
+
     /// Tous les passages des voix, dans l'ordre, et la vidéo entière.
     pub(super) fn passages(&self) -> Vec<Passage> {
         let total = self.duration();
@@ -62,18 +77,8 @@ impl Project {
         let mut out = vec![Passage { of: None, start: 0.0, end: total, tail: total, from: 0.0, course: even(1.0) }];
         let mut quiet = Vec::new();
         for (i, s) in self.parts() {
-            let at = self.scene_start(i);
             for l in s.layers.iter().filter(|l| l.visible) {
-                let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { continue };
-                let Some(v) = self.videos.get(asset) else { continue };
-                let (a, mut b) = (l.start.max(0.0), l.end.min(s.duration));
-                let from = t.source(a - l.start, v.duration);
-                if t.looped {
-                    // Une boucle n'est sous-titrée qu'à son premier passage.
-                    b = b.min(a + t.between(from, v.duration));
-                }
-                if b > a {
-                    let p = Passage { of: Some(Source::Video(*asset)), start: at + a, end: at + b, tail: at + b, from, course: t.pace().course() };
+                if let (Some(t), Some(p)) = (l.take(), self.passage(i, l)) {
                     if t.muted { quiet.push(p) } else { out.push(p) }
                 }
             }

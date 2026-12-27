@@ -125,7 +125,7 @@ mod tests {
     fn sound(seconds: f64, f: impl Fn(f64) -> f64) -> Arc<Audio> {
         let n = (seconds * RATE as f64) as usize;
         let v = |i: usize| (f(i as f64 / RATE as f64) * 32767.0) as i16;
-        Arc::new(Audio::raw((0..n).map(|i| [v(i), v(i) / 2]).collect()))
+        Arc::new(Audio::made((0..n).map(|i| [v(i), v(i) / 2]).collect()))
     }
 
     fn all(p: &Paced) -> Vec<[f32; 2]> {
@@ -215,7 +215,7 @@ mod tests {
     fn short_or_empty_sounds_do_no_harm() {
         for n in [0, 1, 7, 100, 959, 960, 961, 2000, 5000] {
             for speed in [0.1, 0.7, 3.0, 10.0] {
-                let p = Paced::new(Arc::new(Audio::raw(vec![[1000; 2]; n])), speed.into());
+                let p = Paced::new(Arc::new(Audio::made(vec![[1000; 2]; n])), speed.into());
                 let out = all(&p);
                 assert!(out.iter().flatten().all(|v| (0.0..=1000.5).contains(v)), "{n} à {speed}×");
                 assert_eq!(p.at(p.len() + 100_000), [0.0; 2]);

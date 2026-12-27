@@ -81,7 +81,7 @@ pub fn times(speed: f64) -> String {
 /// Réglages propres à une vidéo. `l` est la copie de travail du calque choisi.
 pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
     let v = app.doc.video()?.clone();
-    let (total, len) = (v.duration, l.len());
+    let (id, total, len) = (l.id, v.duration, l.len());
     let (scene, end) = (app.doc.scene().duration, app.doc.film_end().map_or(0.0, |e| e.1));
     let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &mut l.kind else { return None };
     let asset = *asset;
@@ -134,6 +134,10 @@ pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
             t.volume = t.volume.clamp(0.0, 4.0);
             switch(ui, "Couper le son", &mut t.muted);
             captions::button(app, ui, Source::Video(asset));
+            let b = Button::new("Séparer le son").min_size(vec2(ui.available_width(), 30.0));
+            if ui.add(b).on_hover_text("Le son descend sur sa piste, en bas : il se coupe et se déplace sans la vidéo").clicked() {
+                app.take_sound(id, true, None);
+            }
         }
     });
     ask

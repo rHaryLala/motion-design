@@ -2,6 +2,7 @@
 //! Aucune dépendance à l'interface, tout est testable sans fenêtre.
 
 pub mod anim;
+mod apart;
 pub mod audio;
 pub mod banner;
 pub mod camera;

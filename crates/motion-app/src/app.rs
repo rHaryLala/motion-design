@@ -13,7 +13,7 @@ use crate::ui::{captions, export, ground, help, home, inspector, library, retouc
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
-use motion_core::{Aspect, Asset, Audio, CutMode, Hook, ImageProps, Kind, Layer, Move, Pose, Project, Scene, TransitionKind, Video, WHOLE, cue};
+use motion_core::{Aspect, Asset, Audio, CutMode, Hook, ImageProps, Kind, Layer, Move, Pose, Project, Scene, Take, TransitionKind, Video, WHOLE, cue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -53,6 +53,16 @@ pub enum Then {
 }
 
 /// Réponse d'une boîte de dialogue du système ou d'un chargement en tâche de fond.
+/// Un clip dont on prend le son : ce qu'il était à ce moment, et ce qu'on en fait.
+#[derive(Clone, Copy)]
+struct Apart {
+    id: u64,
+    take: Take,
+    len: f64,
+    keep: bool,
+    at: Option<f64>,
+}
+
 enum FileMsg {
     /// La boîte de dialogue est refermée, avec ou sans choix.
     Closed,
@@ -68,6 +78,8 @@ enum FileMsg {
     Found(Result<Media, String>, Arc<Video>),
     /// Un son, celui qu'il remplace, et sinon son instant dans la vidéo.
     Sound(Result<Arc<Audio>, String>, Option<u64>, Option<f64>),
+    /// Le son d'un clip vidéo, pris à part.
+    Apart(Apart, Result<(Arc<Audio>, f64), String>),
     /// Enregistrement choisi dans « Ma voix ».
     Voice(Result<Arc<Audio>, String>),
     /// Bruitage lu, et son moment fort.
@@ -404,7 +416,7 @@ impl App {
 
     pub fn ask_voice(&mut self) {
         self.ask(|d, tx| {
-            let d = d.set_title("Choisir l'enregistrement de ta voix").add_filter("Sons", &EXTENSIONS);
+            let d = d.set_title("Choisir l'enregistrement de ta voix").add_filter("Sons et vidéos", &heard());
             if let Some(p) = d.pick_file() {
                 _ = tx.send(FileMsg::Voice(mine::read(&p)));
             }
@@ -720,11 +732,44 @@ impl App {
     /// Choisit un son à ajouter, ou à mettre à la place du son `on`.
     pub fn ask_sound(&mut self, on: Option<u64>) {
         self.ask(move |d, tx| {
-            let d = d.set_title("Choisir une musique ou un son").add_filter("Sons", &EXTENSIONS);
+            let d = d.set_title("Choisir une musique, un son, ou une vidéo dont on prend le son").add_filter("Sons et vidéos", &heard());
             if let Some(p) = d.pick_file() {
                 _ = tx.send(FileMsg::Sound(mine::read(&p), on, None));
             }
         });
+    }
+
+    /// Prend le son d'un clip vidéo pour en faire un son à part. `keep` : le clip reste, muet. Sinon il s'en va,
+    /// et son son se pose à l'instant `at`.
+    pub fn take_sound(&mut self, id: u64, keep: bool, at: Option<f64>) {
+        let l = self.doc.project.layer(id);
+        let Some((l, v)) = l.and_then(|l| Some((l, self.doc.video_of(l)?.clone()))) else { return };
+        let Some(take) = l.take().copied() else { return };
+        if !v.has_sound() {
+            return self.fail(if v.is_lost() { "Retrouve d'abord le fichier de cette vidéo." } else { "Cette vidéo n'a pas de son." });
+        }
+        let (job, name) = (Apart { id, take, len: l.len(), keep, at }, l.name.clone());
+        self.say("Je prends le son de la vidéo…");
+        self.in_background(move |tx| {
+            let work = std::panic::AssertUnwindSafe(|| Audio::of_take(&v, &job.take, job.len, &name));
+            let r = std::panic::catch_unwind(work).unwrap_or_else(|_| Err("Le son de cette vidéo ne se lit pas.".into()));
+            _ = tx.send(FileMsg::Apart(job, r.map(|(a, from)| (Arc::new(a), from))));
+        });
+    }
+
+    fn sound_apart(&mut self, job: Apart, r: Result<(Arc<Audio>, f64), String>) {
+        let (a, from) = match r {
+            Ok(r) => r,
+            Err(e) => return self.fail(e),
+        };
+        let Some(now) = self.doc.project.layer(job.id).and_then(|l| Some((*l.take()?, l.len()))) else { return };
+        // Réglé entre-temps : ce qu'on a pris n'est plus ce qu'on entend.
+        if now != (job.take, job.len) {
+            return self.take_sound(job.id, job.keep, job.at);
+        }
+        if self.doc.detach(job.id, a, from, job.keep, job.at).is_some() {
+            self.say(if job.keep { "Le son est en bas, à part : la vidéo ne garde que ses images." } else { "Il ne reste que le son, en bas." });
+        }
     }
 
     pub fn ask_export_path(&mut self, current: PathBuf, png: bool) {
@@ -1165,7 +1210,7 @@ impl App {
     /// Choisit des fichiers à garder dans « Mes sons ».
     pub fn ask_mine(&mut self) {
         self.ask(|d, tx| {
-            let d = d.set_title("Choisir un ou plusieurs sons à garder").add_filter("Sons", &EXTENSIONS);
+            let d = d.set_title("Choisir un ou plusieurs sons à garder").add_filter("Sons et vidéos", &heard());
             if let Some(list) = d.pick_files() {
                 _ = tx.send(FileMsg::Keep(list));
             }
@@ -1472,7 +1517,15 @@ impl App {
                     if let Some(b) = a.rhythm.beat {
                         self.say(format!("Rythme trouvé : {} temps par minute", sounds::tempo(b)));
                     }
-                    self.doc.add_sound(a, on, at.unwrap_or(self.time));
+                    let id = self.doc.add_sound(a, on, at.unwrap_or(self.time));
+                    if let Some(t) = at {
+                        self.doc.lay_sound(id, t);
+                    }
+                }
+                FileMsg::Apart(job, r) => {
+                    if self.open {
+                        self.sound_apart(job, r);
+                    }
                 }
                 FileMsg::Sound(Ok(_), ..) => {}
                 FileMsg::Voice(Ok(a)) => self.voice.iter_mut().for_each(|s| s.take(a.clone())),
@@ -1489,14 +1542,14 @@ impl App {
         if self.dialog == Dialog::Voice {
             // Un enregistrement lâché sur la fenêtre « Ma voix » est cette voix.
             let list = files.iter().map(|f| f.path().to_path_buf());
-            if let Some(p) = list.into_iter().find(|p| is_sound(p)) {
+            if let Some(p) = list.into_iter().find(|p| is_sound(p) || is_video(p)) {
                 self.in_background(move |tx| _ = tx.send(FileMsg::Voice(mine::read(&p))));
             }
             return;
         }
         if self.over_mine(ctx) {
             let list: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
-            let list: Vec<PathBuf> = list.into_iter().filter(|p| p.is_dir() || is_sound(p)).collect();
+            let list: Vec<PathBuf> = list.into_iter().filter(|p| p.is_dir() || is_sound(p) || is_video(p)).collect();
             if !list.is_empty() {
                 return self.keep_sounds(list);
             }
@@ -1546,13 +1599,14 @@ impl App {
         }
     }
 
-    /// Fichiers lâchés sur la timeline : les images vont où on les lâche, les sons sur leurs pistes.
+    /// Fichiers lâchés sur la timeline : les images vont où on les lâche, les sons sur leurs pistes. Lâchée sur les
+    /// sons, une vidéo ne donne que le sien.
     fn drop_files(&mut self, list: Vec<PathBuf>, on: Spot) {
         let t = match on {
             Spot::Track(t, _) | Spot::Sound(t) => t,
             Spot::Between(k) => self.doc.project.scene_start(k),
         };
-        let (sounds, seen): (Vec<PathBuf>, Vec<PathBuf>) = list.into_iter().partition(|p| is_sound(p));
+        let (sounds, seen): (Vec<PathBuf>, Vec<PathBuf>) = list.into_iter().partition(|p| is_sound(p) || matches!(on, Spot::Sound(_)) && is_video(p));
         for p in sounds {
             self.in_background(move |tx| _ = tx.send(FileMsg::Sound(mine::read(&p), None, Some(t))));
         }
@@ -1833,6 +1887,11 @@ pub fn is_sound(p: &Path) -> bool {
 
 fn is_photo(p: &Path) -> bool {
     has_ext(p, &PHOTOS)
+}
+
+/// Fichiers dont on peut prendre le son.
+fn heard() -> Vec<&'static str> {
+    [&EXTENSIONS[..], &video::EXTENSIONS[..]].concat()
 }
 
 pub fn is_video(p: &Path) -> bool {

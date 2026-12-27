@@ -1,7 +1,8 @@
 //! Son : lecture des fichiers, réglages d'un son posé sur la vidéo, et mélange.
 //! La lecture dans l'application et l'export passent par le même `Mix` : ils sonnent pareil.
 
-use crate::model::{ImageProps, Kind, Project};
+use crate::apart;
+use crate::model::{ImageProps, Kind, Project, Take};
 use crate::pace::Paced;
 use crate::ramp::Pace;
 use crate::cue::Cue;
@@ -32,7 +33,7 @@ pub type Frame = [f32; 2];
 pub struct Audio {
     pub name: String,
     pub bytes: Vec<u8>,
-    pub(crate) pcm: Vec<[i16; 2]>,
+    pub(crate) pcm: Arc<Vec<[i16; 2]>>,
     peaks: Vec<u8>,
     pub rhythm: Rhythm,
 }
@@ -48,12 +49,16 @@ impl Audio {
         let bytes = Arc::new(bytes);
         let src = std::io::Cursor::new(Shared(bytes.clone()));
         let (raw, rate, _) = read(Box::new(src)).map_err(|e| format!("Son illisible ({name}) : {e}"))?;
-        let pcm = resample(&raw, rate);
+        let mut pcm = resample(&raw, rate);
         drop(raw);
+        if let Some((skip, keep)) = apart::window(&bytes) {
+            pcm.drain(..skip.min(pcm.len()));
+            pcm.resize(keep.min(pcm.len() + skip + RATE as usize), [0; 2]);
+        }
         let peaks = peaks(&pcm);
         let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|b| b.to_vec());
         let rhythm = Rhythm::listen(&pcm);
-        Ok(Audio { name: name.into(), bytes, pcm, peaks, rhythm })
+        Ok(Audio { name: name.into(), bytes, pcm: Arc::new(pcm), peaks, rhythm })
     }
 
     /// Son d'un fichier vidéo, calé sur ses images : il commence et finit avec elles.
@@ -69,14 +74,25 @@ impl Audio {
         let quiet = vec![[0; 2]; late.clamp(0, (duration * RATE as f64) as i64) as usize];
         pcm.splice(..0, quiet);
         pcm.resize((duration * RATE as f64).round() as usize, [0; 2]);
-        let peaks = peaks(&pcm);
-        Ok(Audio { name: String::new(), bytes: Vec::new(), pcm, peaks, rhythm: Rhythm::default() })
+        Ok(Audio::made(pcm))
     }
 
-    /// Son déjà à la bonne cadence.
-    #[cfg(test)]
-    pub fn raw(pcm: Vec<[i16; 2]>) -> Audio {
+    /// Son d'un fichier dont on ne sait lire que cela.
+    pub(crate) fn of_file(path: &std::path::Path) -> Result<Audio, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let (raw, rate, _) = read(Box::new(file))?;
+        Ok(Audio::made(resample(&raw, rate)))
+    }
+
+    /// Son déjà à la bonne cadence, sans nom ni fichier.
+    pub(crate) fn made(pcm: Vec<[i16; 2]>) -> Audio {
         let peaks = peaks(&pcm);
+        Audio { name: String::new(), bytes: Vec::new(), pcm: Arc::new(pcm), peaks, rhythm: Rhythm::default() }
+    }
+
+    /// Le même, sans nom ni fichier, sans recopier ses échantillons.
+    pub(crate) fn bare(&self) -> Audio {
+        let (pcm, peaks) = (self.pcm.clone(), self.peaks.clone());
         Audio { name: String::new(), bytes: Vec::new(), pcm, peaks, rhythm: Rhythm::default() }
     }
 
@@ -397,7 +413,30 @@ impl PartialEq for Voice {
     }
 }
 
+/// Rang de l'échantillon entendu à cet instant.
+fn place(t: f64) -> u64 {
+    (t * RATE as f64).round() as u64
+}
+
 impl Voice {
+    /// Le son d'un passage de vidéo, entendu de `start` à `end`.
+    fn film(video: &Video, t: &Take, audio: Arc<Audio>, paced: Option<Arc<Paced>>, start: u64, end: u64) -> Voice {
+        let looped = t.looped && video.duration - t.from > 0.05;
+        let skip = t.skip / t.speed;
+        Voice {
+            audio,
+            paced,
+            start,
+            end,
+            base: place(t.between(0.0, t.from)),
+            offset: place(if looped { skip.rem_euclid(t.between(t.from, video.duration)) } else { skip.max(0.0) }),
+            volume: t.volume,
+            fade_in: SEAM * RATE as f32,
+            fade_out: SEAM * RATE as f32,
+            looped,
+        }
+    }
+
     fn len(&self) -> u64 {
         self.paced.as_ref().map_or(self.audio.pcm.len() as u64, |p| p.len())
     }
@@ -443,7 +482,7 @@ impl Mix {
         sound: impl Fn(&Video) -> Option<Arc<Audio>>,
         paced: impl Fn(&Video, Pace) -> Option<Arc<Paced>>,
     ) -> Mix {
-        let at = |t: f64| (t * RATE as f64).round() as u64;
+        let at = place;
         let total = at(p.duration());
         let mut voices = Vec::new();
         for s in p.sounds.iter().filter(|s| !s.muted && s.volume > 0.0 && !p.unheard(s)) {
@@ -478,29 +517,29 @@ impl Mix {
                 if !pace.is_plain() && paced.is_none() {
                     continue;
                 }
-                let span = video.duration - t.from;
-                let looped = t.looped && span > 0.05;
-                let skip = t.skip / t.speed;
-                voices.push(Voice {
-                    audio,
-                    paced,
-                    start: at(from + l.start.max(0.0)),
-                    end: at(from + l.end.min(s.duration)),
-                    base: at(t.between(0.0, t.from)),
-                    offset: at(if looped { skip.rem_euclid(t.between(t.from, video.duration)) } else { skip.max(0.0) }),
-                    volume: t.volume,
-                    fade_in: SEAM * RATE as f32,
-                    fade_out: SEAM * RATE as f32,
-                    looped,
-                });
+                let (start, end) = (at(from + l.start.max(0.0)), at(from + l.end.min(s.duration)));
+                voices.push(Voice::film(video, t, audio, paced, start, end));
             }
         }
-        for v in voices.iter_mut().filter(|v| !v.looped) {
+        let mut mix = Mix { voices };
+        mix.trim();
+        join(&mut mix.voices);
+        mix
+    }
+
+    /// Un passage d'une vidéo, seul, posé au début.
+    pub(crate) fn take(video: &Video, t: &Take, audio: Arc<Audio>, paced: Option<Arc<Paced>>, len: f64) -> Mix {
+        let mut mix = Mix { voices: vec![Voice::film(video, t, audio, paced, 0, place(len))] };
+        mix.trim();
+        mix
+    }
+
+    /// Sans boucle, une voix s'arrête où son fichier s'arrête.
+    fn trim(&mut self) {
+        for v in self.voices.iter_mut().filter(|v| !v.looped) {
             v.end = v.end.min(v.start + v.len().saturating_sub(v.base + v.offset));
         }
-        voices.retain(|v| v.end > v.start && v.len() > v.base);
-        join(&mut voices);
-        Mix { voices }
+        self.voices.retain(|v| v.end > v.start && v.len() > v.base);
     }
 
     /// Un seul son, du début à la fin.

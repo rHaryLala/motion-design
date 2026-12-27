@@ -1540,6 +1540,42 @@ impl Doc {
         id
     }
 
+    /// Pose un son à l'instant où on l'a lâché, même une musique.
+    pub fn lay_sound(&mut self, id: u64, t: f64) {
+        let end = self.project.duration();
+        if let Some(s) = self.sound_mut(id).filter(|s| s.cue.is_none()) {
+            s.start = t.min(end - MIN_SOUND).max(0.0);
+        }
+    }
+
+    /// Donne à un clip vidéo un son à part, `a`, entendu à partir de son instant `offset`. Gardé, le clip se tait ;
+    /// sinon il s'en va, et le son se pose à l'instant `at` de la vidéo.
+    pub fn detach(&mut self, id: u64, a: Arc<Audio>, offset: f64, keep: bool, at: Option<f64>) -> Option<u64> {
+        let part = self.project.part_of(id)?;
+        let (from, long) = (self.project.scene_start(part), self.project.part(part).duration);
+        let l = self.project.layer(id)?;
+        let (cut, end, volume) = (l.start.max(0.0), l.end.min(long), l.take()?.volume);
+        let audio = self.keep_audio(a.clone());
+        let mut s = Sound::new(self.project.new_id(), audio, &a, from + cut);
+        (s.start, s.offset, s.volume) = (from + cut, offset, volume);
+        s.len = (end - cut).min(s.max_len(a.duration())).max(MIN_SOUND);
+        // La voix d'une vidéo ne s'éteint pas toute seule.
+        s.fade_out = 0.0;
+        self.project.give_voice(id, &s);
+        s.start = at.unwrap_or(s.start).min(self.project.duration() - MIN_SOUND).max(0.0);
+        let key = s.id;
+        self.project.sounds.push(s);
+        if keep {
+            let l = self.project.part_mut(part).layer_mut(id);
+            l.and_then(|l| l.take_mut()).into_iter().for_each(|t| t.muted = true);
+        } else {
+            (self.scene, self.sel) = (part, Some(id));
+            self.delete(0.0);
+        }
+        self.sel = Some(key);
+        Some(key)
+    }
+
     /// Pose un bruitage, dont le moment fort est `hit`. Attaché, il suit ce qu'il accompagne ; libre, il frappe à
     /// l'instant `at` de la vidéo.
     pub fn add_cue(&mut self, a: Arc<Audio>, hit: f64, on: Option<Hook>, at: f64) -> u64 {
@@ -2207,6 +2243,36 @@ mod tests {
     fn video(name: &str) -> Arc<Video> {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../motion-core/tests/videos/");
         Arc::new(Video::open(&PathBuf::from(dir).join(name)).unwrap())
+    }
+
+    #[test]
+    fn the_sound_of_a_clip_lives_apart_from_its_images() {
+        let mut d = Doc::new(Project::empty("essai", 1920, 1080), None);
+        d.project.scenes.push(Scene::new(1, "Scène", 12.0, Fill::solid(Color::BLACK)));
+        d.project.next_id = 2;
+        let v = video("iphone.mov");
+        let id = d.import(Media::Video(v.clone()), None, None, 0.0);
+        d.scene_mut().duration = 12.0;
+        d.absorb();
+        d.move_clip(id, 3.0, None);
+        let l = d.layer_mut().unwrap();
+        l.end = l.start + 0.5;
+        l.take_mut().unwrap().volume = 0.8;
+        d.absorb();
+        let (a, offset) = Audio::of_take(&v, &Take { from: 0.25, ..Take::default() }, 0.5, "Vœux").unwrap();
+        let a = Arc::new(a);
+        // À côté de la vidéo, qui se tait : on entend la même chose qu'avant.
+        let s = d.detach(id, a.clone(), offset, true, None).unwrap();
+        let s = d.sound_mut(s).unwrap().clone();
+        assert_eq!((s.name.as_str(), s.start, s.offset, s.len, s.volume, s.fade_out), ("Vœux", 3.0, 0.25, 0.5, 0.8, 0.0));
+        assert!(d.project.layer(id).unwrap().take().unwrap().muted);
+        assert_eq!(d.sel, Some(s.id));
+        d.commit();
+        d.undo();
+        assert!(d.project.sounds.is_empty() && !d.project.layer(id).unwrap().take().unwrap().muted);
+        // Glissée sur les sons : les images s'en vont, le son se pose où on l'a lâché.
+        d.detach(id, a, offset, false, Some(5.5)).unwrap();
+        assert_eq!((d.project.layer(id), d.project.sounds.len(), d.project.sounds[0].start), (None, 1, 5.5));
     }
 
     #[test]

@@ -101,7 +101,7 @@ impl App {
                 }
                 Source::Sound(id) => {
                     let s = p.sounds.iter().find(|s| s.audio == id && s.cue.is_none())?;
-                    (s.name.clone(), !s.voice && p.beat_of(s).is_some())
+                    (s.name.clone(), !s.voice && !p.audios[&id].is_filmed() && p.beat_of(s).is_some())
                 }
             };
             let done = p.captions.as_ref().is_some_and(|t| t.items.iter().any(|c| c.of == Some(of)));
