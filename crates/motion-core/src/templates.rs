@@ -507,7 +507,7 @@ impl Build<'_> {
         self.s.name = name.into();
         self.s.duration = dur;
         self.s.background = back;
-        self.s.transition = Transition { kind: tr, dir, dur: 0.33 };
+        self.s.transition = Transition { kind: tr, dir, dur: 0.33, color: None };
     }
 
     fn add(&mut self, name: &str, kind: Kind, x: f32, y: f32) -> &mut Layer {

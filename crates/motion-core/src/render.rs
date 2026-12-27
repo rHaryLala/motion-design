@@ -6,6 +6,7 @@ use crate::cloud::Lens;
 use crate::follow;
 use crate::geom::{Box2, Proj, polygon};
 use crate::model::*;
+use crate::pass::{self, Pass};
 use crate::relief::Lit;
 use crate::scene::{self, Geom, Item, Paint, Pictures, View};
 use std::sync::{Arc, Mutex};
@@ -188,6 +189,24 @@ pub fn render(p: &Project, t: f64, o: &Options) -> Pixmap {
                     first(smooth(q, 0.56, 1.0), &mut dst, None);
                 }
                 TransitionKind::Cut => unreachable!(),
+                kind => {
+                    let old = || shot(p, s, None, lt, cam(lt), (o.width, o.height), true, o);
+                    let new = || shot(p, n, None, 0.0, view, (o.width, o.height), true, o);
+                    dst = Pass {
+                        kind,
+                        dir: tr.dir,
+                        color: tr.color.unwrap_or_else(|| accent(&[s, n])),
+                        q,
+                        step: (SHUTTER / o.fps / dur) as f32,
+                        dur: dur as f32,
+                        seed: s.id as u32,
+                        quality: o.quality,
+                        old: &old,
+                        new: &new,
+                        star: &|full| star(p, n, None, 0.0, full, o),
+                    }
+                    .draw();
+                }
             }
         }
         _ => content(&mut dst, p, s, lt, cam(lt), o),
@@ -218,14 +237,166 @@ fn disc(p: &Project, s: &Scene, next: &Scene, lt: f64, view: View) -> (Color, f3
         Some((l.fill.c1.at(t), (b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0, b.w().min(b.h()) / 2.0))
     });
     sized.max_by(|a, b| a.3.total_cmp(&b.3)).unwrap_or_else(|| {
-        let vivid = |c: &Color| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
-        let mut all = Vec::new();
-        for s in [s, next] {
-            s.clone().for_each_color(&mut |c| all.push(*c));
-        }
-        let c = all.into_iter().filter(|c| c.a == 255).max_by_key(vivid).unwrap_or(Color::BLACK);
+        let c = vivid(&[s, next]).unwrap_or(Color::BLACK);
         (c, view.w * view.k / 2.0, view.h * view.k / 2.0, 0.0)
     })
+}
+
+/// La couleur la plus vive de ces scènes.
+fn vivid(scenes: &[&Scene]) -> Option<Color> {
+    let mut all = Vec::new();
+    scenes.iter().for_each(|s| (*s).clone().for_each_color(&mut |c| all.push(*c)));
+    all.into_iter().filter(|c| c.a == 255).max_by_key(strength)
+}
+
+fn strength(c: &Color) -> u8 {
+    c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)
+}
+
+/// Couleur d'une transition qui n'en a pas reçu : celle des scènes, si l'une est franche.
+fn accent(scenes: &[&Scene]) -> Color {
+    vivid(scenes).filter(|c| strength(c) > 70).unwrap_or(crate::templates::BLUE)
+}
+
+/// Un plan entier : le fond et les calques. `upto` : seulement ceux qui sont sous ce calque.
+#[allow(clippy::too_many_arguments)]
+fn shot(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, view: View, size: (u32, u32), backed: bool, o: &Options) -> Pixmap {
+    let mut b = Pixmap::new(size.0, size.1).unwrap();
+    if backed && !o.transparent {
+        background(&mut b, &s.background, lt);
+    }
+    if upto.is_none() {
+        content(&mut b, p, s, lt, view, o);
+        return b;
+    }
+    for l in s.order().into_iter().map(|i| &s.layers[i]).take_while(|l| Some(l.id) != upto) {
+        if !matches!(l.kind, Kind::Pass(_)) && l.active_at(lt) && let Some(lens) = s.lens(l, lt, view.w, view.h) {
+            layer(&mut b, p, s, l, lt - l.start, view, lens, o);
+        }
+    }
+    b
+}
+
+/// Un calque de transition : ce qui est sous lui, avant et après son milieu, se mélange.
+fn passage(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, lt: f64, view: View, backed: bool, o: &Options) {
+    let Kind::Pass(t) = &l.kind else { return };
+    let len = l.len().max(1e-3);
+    let q = ((lt - l.start) / len) as f32;
+    if q <= 0.0 || q >= 1.0 || !t.kind.is_pass() {
+        return;
+    }
+    let mid = (l.start + l.end) / 2.0;
+    let now = dst.clone();
+    let size = (dst.width(), dst.height());
+    let zoom = |lt: f64| 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32;
+    let then = |at: f64| {
+        let view = View { zoom: view.zoom * zoom(at) / zoom(lt), ..view };
+        shot(p, s, Some(l.id), at, view, size, backed, o)
+    };
+    // Ce qu'on voit bouge encore ; de l'autre côté de la coupe, l'image attend.
+    let old = || if lt < mid { now.clone() } else { then((mid - 0.5 / o.fps).max(0.0)) };
+    let new = || if lt < mid { then(mid) } else { now.clone() };
+    *dst = Pass {
+        kind: t.kind,
+        dir: t.dir,
+        color: t.color.unwrap_or_else(|| accent(&[s])),
+        q,
+        step: (SHUTTER / o.fps / len) as f32,
+        dur: len as f32,
+        seed: l.id as u32,
+        quality: o.quality,
+        old: &old,
+        new: &new,
+        star: &|full| star(p, s, Some(l.id), mid, full, o),
+    }
+    .draw();
+}
+
+/// Petit côté du plan où l'on cherche un sujet.
+const POSTER: f32 = 640.0;
+
+/// Le sujet d'un plan, à la taille de `full`. Déjà détouré, il est redessiné seul ; sinon on le cherche dans l'image,
+/// ce qui prend quelques secondes : l'aperçu revient quand c'est fait, et l'export attend.
+fn star(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, full: &Pixmap, o: &Options) -> Option<Arc<Pixmap>> {
+    if let Some(l) = lead(p, s, upto, lt).filter(|l| bare(p, l)) {
+        let mut b = Pixmap::new(full.width(), full.height())?;
+        let k = o.width as f32 / p.width as f32;
+        let pictures = if o.quality == Quality::Full { Pictures::Exact } else { Pictures::Light };
+        let view = View { pictures, zoom: 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32, ..View::new(p, k) };
+        layer(&mut b, p, s, l, lt - l.start, view, s.lens(l, lt, view.w, view.h)?, o);
+        return Some(Arc::new(b));
+    }
+    let (key, asset) = poster(p, s, upto, lt, o)?;
+    if !asset.mask_done() {
+        crate::want::wish(crate::want::Want::Mask(asset.clone()));
+        asset.seek_mask();
+        return None;
+    }
+    pass::star(key, &asset, full)
+}
+
+/// La plus grande image d'un plan.
+fn lead<'a>(p: &Project, s: &'a Scene, upto: Option<u64>, lt: f64) -> Option<&'a Layer> {
+    let under = s.order().into_iter().map(|i| &s.layers[i]).take_while(|l| Some(l.id) != upto);
+    let size = |l: &&Layer| {
+        let z = scene::place(p, l, lt - l.start, View::new(p, 1.0));
+        z.w() * z.h()
+    };
+    under.filter(|l| matches!(l.kind, Kind::Image(_)) && l.active_at(lt)).max_by(|a, b| size(a).total_cmp(&size(b)))
+}
+
+/// Une image sans son décor : détourée ici, ou venue comme ça.
+fn bare(p: &Project, l: &Layer) -> bool {
+    let Kind::Image(i) = &l.kind else { return false };
+    !i.cut.is_none() || i.video.is_none() && p.assets.get(&i.asset).is_some_and(|a| a.has_holes())
+}
+
+/// Le plan où chercher un sujet, toujours à la même taille, et ce qui l'identifie.
+fn poster(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, o: &Options) -> Option<(u64, Arc<Asset>)> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let Scene { duration, background, layers, drift, travel, camera, .. } = s;
+    serde_json::to_string(&(duration, background, layers, drift, travel, camera)).ok()?.hash(&mut h);
+    (upto, lt.to_bits(), p.width, p.height).hash(&mut h);
+    for l in &s.layers {
+        let Kind::Image(i) = &l.kind else { continue };
+        if let Some(a) = p.assets.get(&i.asset) {
+            (&a.name, a.bytes.len(), a.image.width()).hash(&mut h);
+        }
+        if let Some(v) = p.videos.get(&i.asset) {
+            (&v.name, o.quality == Quality::Full).hash(&mut h);
+        }
+    }
+    let key = h.finish();
+    let draw = || {
+        let k = POSTER / p.width.min(p.height) as f32;
+        let size = ((p.width as f32 * k).round() as u32, (p.height as f32 * k).round() as u32);
+        let o = Options { width: size.0, height: size.1, transparent: false, ..o.clone() };
+        let pictures = if o.quality == Quality::Full { Pictures::Exact } else { Pictures::Light };
+        let view = View { pictures, zoom: 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32, ..View::new(p, k) };
+        let before = crate::want::wanted();
+        let pm = shot(p, s, upto, lt, view, size, true, &o);
+        let missing = crate::want::wanted();
+        let whole = missing.is_empty();
+        before.into_iter().chain(missing).for_each(crate::want::wish);
+        whole.then_some(pm)
+    };
+    Some((key, pass::poster(key, draw)?))
+}
+
+/// Les plans dont l'export doit trouver le sujet avant de partir.
+pub(crate) fn posters(p: &Project, o: &Options) -> Vec<Arc<Asset>> {
+    let mut all: Vec<(&Scene, Option<u64>, f64)> = Vec::new();
+    for (i, s) in p.scenes.iter().enumerate() {
+        if s.transition.kind == TransitionKind::Popup {
+            all.extend(p.scenes.get(i + 1).map(|n| (n, None, 0.0)));
+        }
+        let pops = s.layers.iter().filter(|l| l.visible && matches!(&l.kind, Kind::Pass(t) if t.kind == TransitionKind::Popup));
+        all.extend(pops.map(|l| (s, Some(l.id), (l.start + l.end) / 2.0)));
+    }
+    all.retain(|(s, upto, lt)| !lead(p, s, *upto, *lt).is_some_and(|l| bare(p, l)));
+    pass::keep_posters(all.len());
+    all.into_iter().filter_map(|(s, upto, lt)| poster(p, s, upto, lt, o)).map(|p| p.1).collect()
 }
 
 /// Passe de `dst` à `next` carreau par carreau, du côté d'où l'on vient ; quelques-uns s'allument en blanc.
@@ -267,7 +438,13 @@ fn mosaic(dst: &mut Pixmap, next: &Pixmap, q: f32, dir: Dir, seed: u32, (cols, r
 }
 
 fn content(dst: &mut Pixmap, p: &Project, s: &Scene, lt: f64, view: View, o: &Options) {
+    let passes = s.layers.iter().any(|l| matches!(l.kind, Kind::Pass(_)) && l.active_at(lt));
+    let backed = passes && dst.pixels()[0].alpha() > 0;
     for l in s.order().into_iter().map(|i| &s.layers[i]).filter(|l| l.active_at(lt)) {
+        if matches!(l.kind, Kind::Pass(_)) {
+            passage(dst, p, s, l, lt, view, backed, o);
+            continue;
+        }
         if let Some(lens) = s.lens(l, lt, view.w, view.h) {
             layer(dst, p, s, l, lt - l.start, view, lens, o);
         }
@@ -1369,7 +1546,7 @@ mod tests {
                 let mut n = p.clone_scene(0);
                 n.background = Fill::solid(Color::WHITE);
                 p.scenes.push(n);
-                p.scenes[0].transition = Transition { kind, dir, dur: 0.5 };
+                p.scenes[0].transition = Transition { kind, dir, dur: 0.5, color: None };
                 assert_eq!(px(&shot(&p, 4.4, 54), 27, 27)[0], 0, "{name}");
                 assert_eq!(px(&shot(&p, 5.0, 54), 27, 27)[0], 255, "{name}");
                 if kind != TransitionKind::Cut {
@@ -1385,7 +1562,7 @@ mod tests {
         let mut n = p.clone_scene(0);
         n.layers[0].fill = Fill::solid(Color::hex(0xFF0000));
         p.scenes.push(n);
-        p.scenes[0].transition = Transition { kind, dir, dur: 1.0 };
+        p.scenes[0].transition = Transition { kind, dir, dur: 1.0, color: None };
         p
     }
 
@@ -1440,7 +1617,7 @@ mod tests {
         let red = Fill::solid(Color::hex(0xB00000));
         p.scenes.push(Scene::new(1, "a", 2.0, Fill::solid(Color::BLACK)));
         p.scenes.push(Scene::new(2, "b", 2.0, red));
-        p.scenes[0].transition = Transition { kind: TransitionKind::Mosaic, dir: Dir::Right, dur: 1.0 };
+        p.scenes[0].transition = Transition { kind: TransitionKind::Mosaic, dir: Dir::Right, dur: 1.0, color: None };
         let (cols, rows) = scene::tiles(1920.0, 1080.0, 4.0);
         assert_eq!((cols, rows), (7, 4));
         assert_eq!(scene::tiles(1080.0, 1920.0, 4.0), (4, 7));

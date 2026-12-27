@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 14;
+pub const FORMAT_VERSION: u32 = 15;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -825,6 +825,8 @@ pub enum Kind {
     Decor(DecorProps),
     Label(LabelProps),
     Banner(BannerProps),
+    /// Calque de transition : il mélange ce qu'il y a sous lui avant et après son milieu. Sa durée est celle du calque.
+    Pass(Transition),
 }
 
 // ---------------------------------------------------------------- calque
@@ -1234,7 +1236,7 @@ impl Layer {
 
     /// Visite toutes les couleurs visibles du calque.
     pub fn for_each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
-        let has_fill = !matches!(self.kind, Kind::Image(_)) && self.fill.mode != FillMode::None;
+        let has_fill = !matches!(self.kind, Kind::Image(_) | Kind::Pass(_)) && self.fill.mode != FillMode::None;
         if has_fill {
             self.fill.c1.map(&mut *f);
             if matches!(self.fill.mode, FillMode::Linear | FillMode::Radial) {
@@ -1265,6 +1267,7 @@ impl Layer {
                 f(&mut b.paper);
                 f(&mut b.ink);
             }
+            Kind::Pass(t) => t.color.iter_mut().for_each(f),
             Kind::Globe(g) => {
                 f(&mut g.ocean);
                 f(&mut g.grid);
@@ -1725,10 +1728,28 @@ pub enum TransitionKind {
     Mosaic,
     Glide,
     Disc,
+    Fire,
+    Burn,
+    Flash,
+    Photo,
+    Popup,
+    Tear,
+    Sheets,
+    Unfold,
+    Brush,
+    Sketch,
+    Spin,
+    Rush,
+    Roll,
+    Shake,
+    Glitch,
+    Slices,
+    Pinwheel,
+    Bands,
 }
 
 impl TransitionKind {
-    pub const ALL: [(TransitionKind, &'static str); 8] = [
+    pub const ALL: [(TransitionKind, &'static str); 26] = [
         (TransitionKind::Whip, "Balayage"),
         (TransitionKind::Glide, "Glissé flou"),
         (TransitionKind::Panel, "Volet"),
@@ -1737,7 +1758,78 @@ impl TransitionKind {
         (TransitionKind::Mosaic, "Mosaïque"),
         (TransitionKind::Fade, "Fondu"),
         (TransitionKind::Cut, "Coupe"),
+        (TransitionKind::Popup, "Pop-up"),
+        (TransitionKind::Photo, "Arrêt photo"),
+        (TransitionKind::Fire, "Feu"),
+        (TransitionKind::Burn, "Pellicule"),
+        (TransitionKind::Flash, "Flash"),
+        (TransitionKind::Tear, "Déchirure"),
+        (TransitionKind::Unfold, "Dépliage"),
+        (TransitionKind::Sheets, "Collage"),
+        (TransitionKind::Brush, "Pinceau"),
+        (TransitionKind::Sketch, "Croquis"),
+        (TransitionKind::Rush, "Zoom fluide"),
+        (TransitionKind::Spin, "Rotation"),
+        (TransitionKind::Roll, "Défilé"),
+        (TransitionKind::Shake, "Secousse"),
+        (TransitionKind::Glitch, "Glitch"),
+        (TransitionKind::Slices, "Tranches"),
+        (TransitionKind::Pinwheel, "Moulinet"),
+        (TransitionKind::Bands, "Bandes"),
     ];
+
+    /// Les familles, dans l'ordre où elles se montrent.
+    pub const GROUPS: [(&'static str, &'static [TransitionKind]); 5] = [
+        ("En vogue", &[TransitionKind::Popup, TransitionKind::Fire, TransitionKind::Photo, TransitionKind::Flash, TransitionKind::Burn]),
+        ("Papier et dessin", &[TransitionKind::Tear, TransitionKind::Unfold, TransitionKind::Sheets, TransitionKind::Brush, TransitionKind::Sketch]),
+        ("Vitesse", &[TransitionKind::Rush, TransitionKind::Spin, TransitionKind::Roll, TransitionKind::Shake, TransitionKind::Glitch]),
+        ("Formes", &[TransitionKind::Slices, TransitionKind::Pinwheel, TransitionKind::Bands]),
+        ("Simples", &[
+            TransitionKind::Whip,
+            TransitionKind::Glide,
+            TransitionKind::Panel,
+            TransitionKind::Zoom,
+            TransitionKind::Disc,
+            TransitionKind::Mosaic,
+            TransitionKind::Fade,
+        ]),
+    ];
+
+    pub fn label(self) -> &'static str {
+        TransitionKind::ALL.iter().find(|k| k.0 == self).unwrap().1
+    }
+
+    /// Peut aussi se poser en calque, sur une coupe à l'intérieur d'une scène.
+    pub fn is_pass(self) -> bool {
+        use TransitionKind::*;
+        !matches!(self, Cut | Fade | Whip | Panel | Zoom | Mosaic | Glide | Disc)
+    }
+
+    /// Le sens change ce qu'on voit.
+    pub fn has_dir(self) -> bool {
+        use TransitionKind::*;
+        matches!(self, Whip | Glide | Panel | Mosaic | Burn | Tear | Spin | Rush | Roll | Slices | Pinwheel | Bands)
+    }
+
+    pub fn has_color(self) -> bool {
+        use TransitionKind::*;
+        matches!(self, Sheets | Brush | Pinwheel | Bands)
+    }
+
+    /// Durée qui lui va, en secondes.
+    pub fn length(self) -> f32 {
+        use TransitionKind::*;
+        match self {
+            Popup | Unfold | Brush => 1.0,
+            Fire | Sketch => 1.3,
+            Photo => 1.5,
+            Burn | Tear | Bands => 0.9,
+            Sheets => 1.1,
+            Roll | Shake | Slices | Pinwheel => 0.7,
+            Flash | Glitch | Spin | Rush => 0.6,
+            _ => 0.35,
+        }
+    }
 }
 
 /// Passage à la scène suivante. Il occupe la fin de la scène, sans changer sa durée.
@@ -1746,11 +1838,29 @@ pub struct Transition {
     pub kind: TransitionKind,
     pub dir: Dir,
     pub dur: f32,
+    /// Couleur de ses papiers ou de ses formes. Rien : la plus vive de l'image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
 }
+
+/// Durées possibles d'une transition.
+pub const PASSAGE: std::ops::RangeInclusive<f32> = 0.1..=3.0;
 
 impl Default for Transition {
     fn default() -> Self {
-        Transition { kind: TransitionKind::Whip, dir: Dir::Up, dur: 0.35 }
+        Transition { kind: TransitionKind::Whip, dir: Dir::Up, dur: 0.35, color: None }
+    }
+}
+
+impl Transition {
+    /// Une transition prête à l'emploi, avec le sens et la durée qui lui vont.
+    pub fn of(kind: TransitionKind) -> Transition {
+        let dir = match kind {
+            TransitionKind::Tear => Dir::Down,
+            TransitionKind::Burn | TransitionKind::Pinwheel | TransitionKind::Bands => Dir::Right,
+            _ => Dir::Up,
+        };
+        Transition { kind, dir, dur: kind.length(), color: None }
     }
 }
 
@@ -2392,6 +2502,11 @@ impl Project {
                 match &mut l.kind {
                     Kind::Label(p) => p.sanitize(),
                     Kind::Banner(p) => p.sanitize(),
+                    // Il ne bouge ni avec la caméra, ni avec un objet suivi.
+                    Kind::Pass(t) => {
+                        (l.still, l.follow, l.depth) = (true, None, None);
+                        t.dur = sane(t.dur, PASSAGE);
+                    }
                     Kind::Text(p) => {
                         if let Some(n) = &mut p.next {
                             (n.at, n.dur) = (sane(n.at, 0.0..=3600.0), sane(n.dur, 0.05..=60.0).max(0.05));

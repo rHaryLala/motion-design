@@ -141,6 +141,8 @@ pub fn content_area(l: &Layer, t: f64) -> Box2 {
         Kind::Decor(d) => Box2::centered(d.size.x, d.size.y),
         Kind::Label(p) => p.plan().area,
         Kind::Banner(p) => p.plan().area,
+        // Un calque de transition n'a pas de place à lui : il agit sur toute l'image.
+        Kind::Pass(_) => Box2::centered(1.0, 1.0),
     }
 }
 
@@ -343,6 +345,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         Kind::Globe(g) => globe_items(&c, g, &mut out),
         Kind::Decor(d) => decor_items(&c, d, &mut out),
         Kind::Label(p) => label_items(&c, p, &mut out),
+        Kind::Pass(_) => {}
         Kind::Banner(b) => banner_items(&c, b, b.logo.and_then(|id| p.assets.get(&id)), &mut out),
     }
     out

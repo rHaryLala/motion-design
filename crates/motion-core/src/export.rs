@@ -209,7 +209,19 @@ fn cut_all(p: &Project, times: impl Iterator<Item = f64> + Clone, prog: &Progres
         v.find_paths(For::Export, quests.remove(id).unwrap_or_default(), None);
     }
     let films: Vec<_> = films.into_iter().map(|f| f.1).collect();
-    let end = wait(&photos, &films, prog);
+    // Un pop-up cherche son sujet dans une image finie : ses photos et ses vidéos d'abord.
+    let end = wait(&photos, &films, prog).and_then(|()| {
+        let posters = crate::render::posters(p, &Options { quality: Quality::Full, ..Options::fit(p, p.width) });
+        posters.iter().for_each(|a| a.seek_mask());
+        while !posters.iter().all(|a| a.mask_done()) {
+            if prog.cancel.load(Ordering::Relaxed) {
+                return Err(CANCELLED.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        crate::want::wanted();
+        Ok(())
+    });
     // Abandonné ou fini, l'export n'a plus rien à demander.
     for v in &films {
         v.find_people(For::Export, Default::default(), None, None);

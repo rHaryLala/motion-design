@@ -19,6 +19,7 @@ pub mod listen;
 pub mod model;
 mod outline;
 pub mod paper;
+mod pass;
 pub mod presets;
 pub mod ramp;
 pub mod relief;
