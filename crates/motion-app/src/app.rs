@@ -1573,7 +1573,12 @@ fn opening(p: &Project) -> usize {
 /// Moment qui résume un modèle, pour sa vignette.
 pub fn cover(p: &Project) -> f64 {
     let i = opening(p);
-    p.scene_start(i) + pose(&p.scenes[i])
+    let (s, start) = (&p.scenes[i], p.scene_start(i));
+    // Un modèle bâti sur une transition se reconnaît à elle, un peu avant son milieu.
+    if s.transition.kind.is_pass() && i + 1 < p.scenes.len() {
+        return start + s.duration - 0.56 * s.transition.dur as f64;
+    }
+    start + pose(s)
 }
 
 /// Nom de projet utilisable comme nom de fichier sous Windows.
