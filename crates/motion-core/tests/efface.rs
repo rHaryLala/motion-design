@@ -179,6 +179,20 @@ fn a_tiny_shadow_goes_from_start_to_end() {
     }
 }
 
+/// Le sol d'une image encore à moitié noire ne sert pas aux images claires.
+#[test]
+fn a_fade_never_leaves_a_dark_hole() {
+    let v = open("fondu.mp4");
+    for size in [40.0, 90.0] {
+        let w = dab(40, size, WipeKind::Auto);
+        ready(&v, &w, None);
+        for n in [17, 18, 20, 23, 30, 40, 55] {
+            let (gap, _) = trace(&v, Some(&w), n);
+            assert!(gap < 7.0, "trait de {size}, image {n} : {gap}");
+        }
+    }
+}
+
 /// Rendre la lumière d'une petite ombre ne laisse ni tache noire, ni tache blanche, même près de celle d'un arbre.
 #[test]
 fn giving_light_back_never_burns() {

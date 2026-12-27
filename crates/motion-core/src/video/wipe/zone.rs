@@ -25,6 +25,8 @@ const LEARN: f32 = 0.1;
 const PATIENCE: usize = 20;
 /// Deux images qui n'ont plus rien à voir : un changement de plan.
 const LEAP: f32 = 0.35;
+/// De combien la lumière de toute l'image peut changer en dix images, en logarithme.
+const FADE: f32 = 0.6;
 /// Images entre deux références du décor.
 const RELAY: usize = 12;
 /// Images gardées pour savoir ce qu'il y avait sous la tache.
@@ -647,19 +649,23 @@ impl Look {
     }
 }
 
-/// Une image en tout petit, pour reconnaître un changement de plan.
-fn thumb(g: &Gray) -> Vec<f32> {
-    let (w, h) = g.size();
-    let (l, k) = g.level(w / 24.0);
-    (0..14 * 24).map(|i| l.at(((i % 24) as f32 + 0.5) * w / 24.0 / k, ((i / 24) as f32 + 0.5) * h / 14.0 / k)).collect()
-}
-
+/// Deux images qui n'ont plus rien à voir, vues en tout petit.
 fn leap(a: &[f32], b: &[f32]) -> bool {
     let n = a.len() as f32;
     let (ma, mb) = (a.iter().sum::<f32>() / n, b.iter().sum::<f32>() / n);
     let (mut va, mut vb, mut ab) = (1.0, 1.0, 0.0);
     a.iter().zip(b).for_each(|(a, b)| (va, vb, ab) = (va + (a - ma).powi(2), vb + (b - mb).powi(2), ab + (a - ma) * (b - mb)));
     ab / (va * vb).sqrt() < LEAP
+}
+
+/// La lumière de toute l'image a basculé : un fondu, un titre plein écran. Ce qui suit n'est plus le même décor.
+fn fade(a: &[f32], b: &[f32]) -> bool {
+    let mid = |v: &[f32]| {
+        let mut v = v.to_vec();
+        let n = v.len() / 2;
+        (*v.select_nth_unstable_by(n, f32::total_cmp).1 + 8.0).ln()
+    };
+    a.len() == b.len() && !a.is_empty() && (mid(a) - mid(b)).abs() > FADE
 }
 
 /// Une image déjà faite, où le décor autour de la tache se voit.
@@ -971,7 +977,7 @@ fn walk(film: &Film, b: &Blob, still: bool, back: bool, (all, grounds): Side, st
     let slot = |i: usize| if back { i } else { i - b.at };
     let way: Vec<usize> = if back { (b.span.start..b.at).rev().collect() } else { (b.at + 1..b.span.end).collect() };
     let start = film.gray(b.at)?;
-    let (mut first, mut old) = (Vec::new(), thumb(&start));
+    let mut first = Vec::new();
     look.read(&start, &b.home(), &mut first);
     let mut face = Face { kept: first.clone(), first };
     let mut shape = Shape::new(b);
@@ -995,11 +1001,10 @@ fn walk(film: &Film, b: &Blob, still: bool, back: bool, (all, grounds): Side, st
         if !step() {
             return Err("abandon".into());
         }
-        let new = thumb(&g);
-        if leap(&old, &new) {
+        let ago = |n: usize| film.tiny(if back { (i + n).min(b.at) } else { i.saturating_sub(n).max(b.at) });
+        if leap(ago(1), film.tiny(i)) || fade(ago(10), film.tiny(i)) {
             return Ok(false);
         }
-        old = new;
         let guess = if still { p } else { Place { x: p.x + v.0, y: p.y + v.1, k: (p.k * v.2).clamp(0.1, 10.0), turn: 0.0 } };
         let fit = anchor.0.fit(&g, to, bare(guess));
         if fit.good > 0.0 {

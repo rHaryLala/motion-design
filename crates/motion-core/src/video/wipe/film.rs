@@ -9,7 +9,7 @@ use super::super::{SLACK, lock, threads};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Plus grand côté d'une petite image. L'ombre d'un drone n'y fait déjà plus qu'une vingtaine de points : on ne le
 /// réduit que si un passage prendrait vraiment trop de mémoire, et l'on commence par comprimer davantage.
@@ -17,6 +17,8 @@ const SIDE: usize = 960;
 const SMALL: usize = 640;
 const LONG: usize = 1500;
 const HUGE: usize = 5600;
+/// Cases d'une image en tout petit.
+const TINY: (usize, usize) = (24, 14);
 
 pub struct Film {
     /// Rang, dans la vidéo, de la première image.
@@ -26,6 +28,8 @@ pub struct Film {
     /// Points de l'original, redressé, pour un point d'ici.
     pub unit: f32,
     shots: Vec<Arc<[u8]>>,
+    /// Chacune en tout petit, dès qu'on l'a ouverte une fois.
+    tiny: Vec<OnceLock<Vec<f32>>>,
 }
 
 /// Une petite image en couleur : rouge, vert, bleu, de gauche à droite puis de haut en bas.
@@ -104,7 +108,8 @@ impl Film {
         let first = shots.iter().flatten().next().cloned().ok_or("aucune image ne se laisse décoder")?;
         shots.iter_mut().fold(first, |last, s| s.get_or_insert(last).clone());
         let shots: Vec<Arc<[u8]>> = shots.into_iter().flatten().collect();
-        let mut film = Film { first: ranks.start, w: 0, h: 0, unit: (1 << shrink) as f32, shots };
+        let tiny = shots.iter().map(|_| OnceLock::new()).collect();
+        let mut film = Film { first: ranks.start, w: 0, h: 0, unit: (1 << shrink) as f32, shots, tiny };
         let one = film.still(0).ok_or("aucune image ne se laisse relire")?;
         (film.w, film.h) = (one.w, one.h);
         Ok(film)
@@ -125,6 +130,26 @@ impl Film {
     }
 
     pub fn gray(&self, i: usize) -> Result<Gray, String> {
-        self.still(i).map(|s| s.gray()).ok_or_else(|| "une image est illisible".into())
+        let g = self.still(i).map(|s| s.gray()).ok_or("une image est illisible")?;
+        self.tiny[i].get_or_init(|| {
+            let (w, h) = (g.size().0 / TINY.0 as f32, g.size().1 / TINY.1 as f32);
+            let (l, k) = g.level(w);
+            (0..TINY.0 * TINY.1).map(|n| l.at(((n % TINY.0) as f32 + 0.5) * w / k, ((n / TINY.0) as f32 + 0.5) * h / k)).collect()
+        });
+        Ok(g)
+    }
+
+    /// L'image en tout petit, pour reconnaître un changement de plan ou un fondu.
+    pub fn tiny(&self, i: usize) -> &[f32] {
+        if self.tiny[i].get().is_none() {
+            let _ = self.gray(i);
+        }
+        self.tiny[i].get().map_or(&[], |v| v)
+    }
+
+    /// Lumière autour d'un point de l'image, à une case près.
+    pub fn light(&self, i: usize, x: f32, y: f32) -> f32 {
+        let cell = |v: f32, all: usize, n: usize| ((v / all as f32 * n as f32).max(0.0) as usize).min(n - 1);
+        self.tiny(i).get(cell(y, self.h, TINY.1) * TINY.0 + cell(x, self.w, TINY.0)).copied().unwrap_or(0.0)
     }
 }

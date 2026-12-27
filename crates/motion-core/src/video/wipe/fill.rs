@@ -22,6 +22,8 @@ pub const REACH: usize = 90;
 const MADE: usize = 12;
 /// Plus grand côté d'un morceau rapporté.
 const LARGE: f32 = 1400.0;
+/// De combien la lumière d'un même endroit peut changer d'une image à l'autre, en logarithme.
+const LIGHT: f32 = 0.22;
 /// Images de la vidéo gardées ouvertes en petit.
 const OPEN: usize = 40;
 
@@ -247,6 +249,22 @@ impl<'a> Job<'a> {
         Some(Way { to, near: if any { 1.0 } else { ease(scale, 0.5, 0.75) } })
     }
 
+    /// De combien le décor autour de la tache est plus clair sur l'image `i` que sur l'image `s`, en logarithme.
+    fn shift(&self, i: usize, s: usize, way: &Way) -> f32 {
+        let Some(at) = self.track.stands[i].map(|s| s.at) else { return 0.0 };
+        let (w, h) = (self.film.w as f32, self.film.h as f32);
+        let (hw, hh) = (self.track.blob.size.0 * at.k * 0.6 + w / 24.0, self.track.blob.size.1 * at.k * 0.6 + w / 24.0);
+        let inside = |x: f32, y: f32| x >= 0.0 && y >= 0.0 && x < w && y < h;
+        let ring = (0..16).map(|n| (n as f32 * std::f32::consts::TAU / 16.0).sin_cos()).map(|(b, a)| (at.x + a * hw, at.y + b * hh));
+        let mut off: Vec<f32> = ring.filter(|(x, y)| inside(*x, *y)).filter_map(|(x, y)| {
+            let (u, v) = way.to.map(x as f64, y as f64);
+            let (u, v) = (u as f32, v as f32);
+            inside(u, v).then(|| ((self.film.light(i, x, y) + 8.0) / (self.film.light(s, u, v) + 8.0)).ln())
+        }).collect();
+        let mid = off.len() / 2;
+        if off.len() < 4 { 0.0 } else { *off.select_nth_unstable_by(mid, f32::total_cmp).1 }
+    }
+
     /// Bord de ce qu'il faut remplacer pour cette tache-ci.
     fn depth(&self, i: usize, x: f32, y: f32) -> f32 {
         let Some(s) = &self.track.stands[i] else { return f32::MAX };
@@ -306,6 +324,10 @@ impl<'a> Job<'a> {
         for s in self.tries(i) {
             let src = &self.sources[s];
             let Some(way) = self.way(i, src.frame, any).filter(|w| w.near > 0.0) else { continue };
+            // Un fondu, un titre plein écran : le sol n'y a pas sa vraie lumière.
+            if self.shift(i, src.frame, &way).abs() > LIGHT {
+                continue;
+            }
             let (mut used, mut most) = (false, 0.0f32);
             for n in 0..w * h {
                 if rest.v[n] > 0.0 {
@@ -526,6 +548,7 @@ impl<'a> Job<'a> {
             .map(|(s, _, way)| {
                 let Some(there) = self.still(s.frame) else { return last };
                 let (mut a, mut b, mut n) = ([8.0f32; 3], [8.0f32; 3], 0);
+                let near = self.shift(i, s.frame, way).exp();
                 for (x, y) in &ring {
                     let (u, v) = way.to.map(*x as f64, *y as f64);
                     let (u, v) = (u as f32, v as f32);
@@ -534,7 +557,7 @@ impl<'a> Job<'a> {
                     }
                     let (p, q) = (now.at(x - 0.5, y - 0.5), there.at(u - 0.5, v - 0.5));
                     // Deux points trop différents ne sont pas le même endroit du sol.
-                    if (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() < 150.0 {
+                    if (0..3).map(|c| (p[c] - q[c] * near).abs()).sum::<f32>() < 150.0 {
                         (0..3).for_each(|c| (a[c], b[c]) = (a[c] + p[c], b[c] + q[c]));
                         n += 1;
                     }
