@@ -8,11 +8,12 @@ car le programme n'est pas signé par un éditeur enregistré.
 Clique sur « Informations complémentaires », puis « Exécuter quand même ».
 
 SUR MAC
-Ouvre MotionDesign-Mac.dmg, puis glisse Motion Design sur le dossier Applications à côté.
+Ouvre MotionDesign-Mac (.dmg ou .zip), puis glisse Motion Design dans le dossier Applications.
 Le même fichier convient aux Mac à puce Apple et aux Mac Intel, à partir de macOS 11.
 
 Au premier lancement, le Mac refuse de l'ouvrir, car le programme n'est pas enregistré auprès d'Apple.
-Ferme ce message, puis va dans Réglages Système > Confidentialité et sécurité, tout en bas,
+Clique sur « Terminé », surtout pas sur le bouton bleu qui le met à la corbeille.
+Puis va dans Réglages Système > Confidentialité et sécurité, tout en bas,
 et clique sur « Ouvrir quand même ». Sur un Mac plus ancien : clic droit sur l'application, puis « Ouvrir ».
 Là où ce guide dit Ctrl, appuie sur Cmd ; pour Alt, sur Option ; pour Suppr, sur Retour arrière.
 
