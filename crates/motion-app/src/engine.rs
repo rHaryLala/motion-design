@@ -2,7 +2,7 @@
 //! elle dit où en est la tête de lecture, et reprend la meilleure image disponible.
 
 use eframe::egui::{self, ColorImage};
-use motion_core::Project;
+use motion_core::{Layer, Project};
 use motion_core::want::{Want, wanted};
 use motion_core::render::{Options, Quality, render};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -212,11 +212,31 @@ fn unchanged(a: &Project, b: &Project) -> Vec<Range<f64>> {
         return Vec::new();
     }
     let eq = |i: usize| a.scenes.get(i) == b.scenes.get(i);
-    (0..b.scenes.len())
+    let mut same: Vec<Range<f64>> = (0..b.scenes.len())
         // La transition montre aussi la scène suivante.
         .filter(|i| eq(*i) && eq(i + 1))
         .map(|i| b.scene_start(i)..b.scene_start(i) + b.scenes[i].duration)
-        .collect()
+        .collect();
+    // Là où passe un calque de tout le film qui a changé, l'image n'est plus la même.
+    for (from, to) in retouched(a, b) {
+        same = same.into_iter().flat_map(|r| [r.start..r.end.min(from), r.start.max(to)..r.end]).filter(|r| r.end > r.start).collect();
+    }
+    same
+}
+
+/// Passages des calques de tout le film qui ne sont pas les mêmes d'un projet à l'autre.
+fn retouched(a: &Project, b: &Project) -> Vec<(f64, f64)> {
+    let layers = |p: &Project| p.whole.as_ref().map_or(Vec::new(), |s| s.layers.clone());
+    let (x, y) = (layers(a), layers(b));
+    let kept = |of: &[Layer], other: &[Layer]| of.iter().filter(|l| other.contains(l)).map(|l| l.id).collect::<Vec<_>>();
+    // Un autre ordre change tout ce qui se recouvre.
+    let mixed = kept(&x, &y) != kept(&y, &x);
+    let out = |of: &[Layer], other: &[Layer]| {
+        let new = of.iter().filter(|l| mixed || !other.contains(l));
+        // Une image de marge de chaque côté.
+        new.map(|l| (l.start - 0.1, l.end + 0.1)).collect::<Vec<_>>()
+    };
+    [out(&x, &y), out(&y, &x)].concat()
 }
 
 struct Shared {
@@ -522,5 +542,23 @@ mod tests {
         let want = draw(&p, t, last.width() as u32, Quality::Draft).0;
         assert_eq!(*last, want);
         _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_passage_of_a_changed_film_wide_layer_is_drawn_again() {
+        use motion_core::{Color, Fill, Kind, Scene, ShapeKind, ShapeProps};
+        let mut a = Project::blank(Aspect::Wide);
+        a.scenes[0].duration = 10.0;
+        a.scenes.push(Scene::new(50, "deux", 10.0, Fill::solid(Color::WHITE)));
+        let rect = |id, from, to| Layer::new(id, "r", Kind::Shape(ShapeProps::new(ShapeKind::Rect, 10.0, 10.0)), from, to);
+        a.whole_mut().layers = vec![rect(60, 8.0, 12.0), rect(61, 15.0, 16.0)];
+        a.place_whole();
+        assert_eq!(unchanged(&a, &a.clone()), [0.0..10.0, 10.0..20.0]);
+        let mut b = a.clone();
+        b.whole_mut().layers[0].start = 9.0;
+        assert_eq!(unchanged(&a, &b), [0.0..7.9, 12.1..20.0]);
+        // Retiré, il laisse aussi une image à refaire.
+        b.whole_mut().layers.remove(0);
+        assert_eq!(unchanged(&a, &b), [0.0..7.9, 12.1..20.0]);
     }
 }

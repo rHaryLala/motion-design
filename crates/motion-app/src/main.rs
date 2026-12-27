@@ -16,6 +16,7 @@ mod subject;
 mod swap;
 mod theme;
 mod tie;
+mod track;
 mod ui;
 
 use eframe::egui::ViewportBuilder;

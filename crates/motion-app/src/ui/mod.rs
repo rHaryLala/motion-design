@@ -2,6 +2,7 @@ pub mod camera;
 pub mod captions;
 pub mod export;
 pub mod film;
+pub mod ground;
 pub mod help;
 pub mod home;
 pub mod inspector;

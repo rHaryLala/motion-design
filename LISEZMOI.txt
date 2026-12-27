@@ -22,11 +22,12 @@ POUR COMMENCER
 2. Change les textes et les photos dans le panneau de droite.
 3. Glisse des effets et des animations depuis la gauche sur un calque,
    dans l'image ou dans la timeline.
-4. Range les calques et les scènes en les glissant.
+4. En bas, une seule timeline pour toute la vidéo : glisse un bloc plus tôt, plus tard ou sur une autre piste,
+   et tire ses bords pour changer sa durée.
 5. Ajoute tes vidéos : clique sur « Vidéo », ou glisse le fichier sur l'image.
 6. Glisse une transition entre deux scènes, puis un bruitage de l'onglet « Sons » sur un titre.
-7. Ajoute ta musique : clique sous les calques, ou glisse le fichier depuis l'Explorateur.
-8. Clique sur « Sous-titres automatiques », au-dessus des calques : le logiciel écrit ce que dit la voix.
+7. Ajoute ta musique : clique tout en bas de la timeline, ou glisse le fichier depuis l'Explorateur.
+8. Clique sur « Sous-titres automatiques », en haut de la timeline : le logiciel écrit ce que dit la voix.
 9. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
 
 TU CONNAIS PREMIERE PRO OU AFTER EFFECTS ?
@@ -34,6 +35,20 @@ Les touches que tu connais marchent ici : C et V pour la lame et la sélection, 
 J K L pour lire ; P, S, R, T pour montrer un réglage, F9 pour adoucir une image clé, [ et ] pour déplacer un calque.
 Le bouton « ? » a une page pour chacun des deux : ce que tu cherches, et où c'est ici.
 La touche S ne coupe plus : elle montre « Échelle », comme dans After Effects.
+
+LA TIMELINE
+Elle va du début à la fin de la vidéo, comme dans un logiciel de montage. De haut en bas : les sous-titres,
+les pistes V1, V2, V3… la caméra, le fond, puis les sons.
+- La piste la plus haute passe devant. Glisse un bloc sur une autre piste pour changer l'ordre.
+- Glisse un bloc n'importe où : il peut commencer dans une scène et finir dans la suivante.
+  Posé après la fin, il allonge la vidéo.
+- Un titre ou une photo qu'on ajoute commence à la tête de lecture. Tu peux aussi le glisser sur une piste,
+  à l'instant voulu, comme un fichier depuis l'Explorateur.
+- Une deuxième vidéo se met à la suite de la première. Glisse-la sur une piste plus haute pour la voir par-dessus.
+- L'œil et le cadenas, à gauche, cachent ou protègent toute la piste.
+- La ligne « Fond » montre les scènes l'une après l'autre. Tire le bout d'une scène pour changer sa durée :
+  la suite se décale. Glisse-la pour changer l'ordre. La pastille à son bout choisit la transition.
+- Ctrl + molette agrandit la timeline ; la touche \ la montre en entier.
 
 LES MODÈLES
 Ils sont rangés par famille : Université Zurcher, À poser sur ta vidéo,
@@ -46,7 +61,7 @@ Six modèles Zurcher sont filmés par une caméra : « Événement » (portes ou
 « Journal du campus », « Histoire » et « Diplômés ». Tes projets déjà enregistrés ne changent pas.
 « 2026 → 2027 » brûle l'année qui finit : les années et le message se changent dans « Textes de la scène ».
 « Campus en pop-up » : chaque personne surgit, découpée. Remplace les photos par les tiennes.
-Pour enchaîner plusieurs modèles dans une vidéo : onglet « Scènes », glisse-les dans la bande des scènes.
+Pour enchaîner plusieurs modèles dans une vidéo : onglet « Modèles », glisse-les sur la timeline.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
 Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
 
@@ -55,7 +70,7 @@ Sept modèles sobres, pour une vidéo où quelqu'un parle : « Question d'ouvert
 « Mots clés », « Points clés », « Thème de l'année », « Verset » et « Carte de vœux ».
 1. Mets ta vidéo dans le projet, en grand : elle doit remplir l'image.
 2. Place la tête de lecture à l'instant où la personne dit la phrase.
-3. Onglet « Scènes » : clique sur le modèle, ou glisse-le sur l'image.
+3. Onglet « Modèles » : clique sur le modèle, ou glisse-le sur l'image.
 Ta vidéo et la voix continuent dessous, et sa durée ne change pas. Une caméra 3D fait glisser les textes devant elle.
 Double-clique sur un texte pour le changer. Pour tout enlever : Ctrl+Z.
 Si ta vidéo est trop courte à cet endroit, le modèle s'ajoute après : glisse alors ta vidéo sur sa photo.
@@ -84,7 +99,7 @@ Un fond blanc uni s'enlève tout seul. Un fond noir ou coloré reste : il fait p
 Sur un décor sombre, les parties noires du logo passent en blanc ; « Logo en clair », à droite, les remet comme avant.
 Le mieux : une image PNG à fond transparent, d'au moins 1000 pixels de large.
 Le nom écrit dessous se change dans « Textes de la scène ».
-Pour ajouter l'intro devant ta vidéo : onglet « Scènes », glisse le modèle au début de la bande des scènes.
+Pour ajouter l'intro devant ta vidéo : onglet « Modèles », glisse le modèle au début de la timeline.
 
 LES BANDEAUX DE NOM
 Onglet « Éléments », « Bandeaux de nom » : glisse l'un des six sur ta vidéo, puis écris le nom et la fonction à droite.
@@ -116,13 +131,13 @@ Cela marche sur les photos, pas sur les vidéos.
 
 LES TRANSITIONS
 Onglet « Transitions » : dix-huit transitions du moment, plus les simples. Passe la souris dessus pour les voir bouger.
-Entre deux scènes : glisse-la entre leurs deux vignettes, en bas.
+Entre deux scènes : glisse-la sur la ligne « Fond », en bas.
 Dans une scène, là où une photo ou une vidéo en remplace une autre : glisse-la sur la timeline, près de la coupe.
 Elle s'y colle, et devient un calque : tire ses bords pour la rendre plus longue, elle reste au milieu de la coupe.
 Si tu déplaces la coupe, elle la suit. Ce qui est placé au-dessus d'elle (un titre, un logo) n'est pas touché.
 Une vidéo d'un seul morceau : coupe-la d'abord en deux (Ctrl+K), puis pose la transition sur la coupe.
 Un simple clic la pose toute seule à l'endroit le plus proche de la tête de lecture.
-À droite, ou en cliquant sur la pastille entre deux scènes : le style, le sens, la couleur, la durée, le bruitage.
+À droite, ou en cliquant sur la pastille au bout de la scène, sur la ligne « Fond » : le style, le sens, la couleur, la durée, le bruitage.
 « Pop-up » : la personne ou l'objet du plan suivant surgit, découpé, puis son décor arrive derrière.
 Le logiciel fait la découpe tout seul, en quelques secondes la première fois. Choisis un plan où le sujet est net
 et bien visible ; sinon, c'est l'image entière qui surgit, comme une photo.
@@ -179,7 +194,7 @@ Dans une autre scène qui a au moins trois photos, clique sur « Traverser ces p
 LES SOUS-TITRES AUTOMATIQUES
 En français et en anglais ; la langue est reconnue toute seule. Rien ne part sur Internet.
 1. Mets ta vidéo, ou l'enregistrement de ta voix, dans le projet.
-2. Clique sur la ligne « Sous-titres automatiques », au-dessus des calques. Tu peux continuer à travailler.
+2. Clique sur la ligne « Sous-titres automatiques », en haut de la timeline. Tu peux continuer à travailler.
 3. Relis : à gauche, clique sur un texte, tu réentends le passage et tu corriges. Les autres mots gardent leur moment.
 Entrée passe au suivant. Le bouton aux deux flèches corrige partout un nom mal écrit.
 Dans la timeline, chaque sous-titre est un bloc : tire ses bords, glisse-le, coupe-le avec la lame.
@@ -206,7 +221,7 @@ Ta voix :
 Un mot tombe mal ? Dans la timeline, tire son repère sur la barre de la phrase.
 Pour une autre langue, clique sur « Appuyer à chaque mot », puis sur Espace à chaque mot que tu entends.
 Sans enregistrement, tu donnes seulement le rythme avec Espace.
-Cela marche aussi dans un autre projet : choisis ton enregistrement sous les calques,
+Cela marche aussi dans un autre projet : choisis ton enregistrement en bas de la timeline,
 puis « Caler les mots sur ce son ».
 Entre deux scènes, essaie les transitions « Glissé flou » et « Rond » (un rond grandit et remplit l'image).
 Code-barres, cercle pointillé, coins et cadre à poignées : onglet « Éléments », « Détails d'affiche ».

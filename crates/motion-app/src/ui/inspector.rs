@@ -1,6 +1,6 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
 
-use super::{camera, captions, film, passage, sounds, timeline};
+use super::{camera, captions, film, ground, passage, sounds};
 use crate::app::{App, Pick};
 use crate::camera::CAMERA;
 use crate::doc::{Drag, Effect, Element};
@@ -1662,7 +1662,7 @@ fn scene(app: &mut App, ui: &mut Ui) {
     });
     if i + 1 < n {
         section(ui, "Transition vers la suivante", |ui| {
-            let r = timeline::transition_controls(app, ui, i);
+            let r = ground::transition_controls(app, ui, i);
             let cut = app.doc.scene().transition.kind == TransitionKind::Cut;
             if r || (!cut && ui.button("Voir la transition").clicked()) {
                 app.show_join(Hook::Scene(app.doc.scene().id));

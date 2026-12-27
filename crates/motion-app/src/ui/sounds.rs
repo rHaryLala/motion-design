@@ -1,5 +1,4 @@
-//! Les sons : leur piste sous les calques, et leurs réglages à droite.
-//! Un son appartient à toute la vidéo ; la piste montre ce qu'on en entend dans la scène affichée.
+//! Les sons : leurs pistes en bas de la timeline, et leurs réglages à droite.
 
 use super::inspector::{num, section, slide64};
 use super::{captions, dropped, hovering, stage};
@@ -74,22 +73,20 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, area: Rect, track: Rect, ax: Axis
 /// Instants de la vidéo qui attirent un bruitage : bords des scènes, tête de lecture, arrivées des calques, temps.
 fn pull(app: &App, ax: Axis, t: f64) -> Option<f64> {
     let p = &app.doc.project;
-    let from = p.scene_start(app.doc.scene);
     let mut marks = vec![0.0, app.time];
     marks.extend((0..p.scenes.len()).map(|i| p.scene_start(i)));
-    marks.extend(app.doc.scene().layers.iter().map(|l| from + arrives(l)));
+    marks.extend(p.parts().flat_map(|(i, s)| s.layers.iter().map(move |l| p.scene_start(i) + arrives(l))));
     nearest(marks.into_iter(), t, (7.0 / ax.px) as f64).or_else(|| app.timeline.beats.near(t, ax.px))
 }
 
 /// Un son de l'onglet tenu au-dessus de la piste : posé librement, avec l'aimant.
 fn land(app: &mut App, ui: &Ui, area: Rect, track: Rect, ax: Axis, item: Drag, at: Pos2) {
-    let from = app.doc.project.scene_start(app.doc.scene);
-    let t = if at.x > track.left() { (from + ax.t(at.x)).clamp(0.0, app.doc.project.duration()) } else { app.time };
+    let t = if at.x > track.left() { ax.t(at.x).clamp(0.0, app.doc.project.duration()) } else { app.time };
     let t = pull(app, ax, t).filter(|_| !ui.input(|i| i.modifiers.shift)).unwrap_or(t);
-    let x = ax.x(t - from);
+    let x = ax.x(t);
     ui.painter().vline(x, area.y_range(), Stroke::new(1.5, LIME));
     let x = x.clamp(track.left() + 30.0, track.right() - 30.0);
-    stage::tag(ui.painter(), pos2(x, area.top() + 10.0), &format!("{:.2} s", t - from));
+    stage::tag(ui.painter(), pos2(x, area.top() + 10.0), &format!("{t:.2} s"));
     if dropped(ui, area, |_| true).is_some() {
         app.sound_item(item, Then::Put(None, t));
     }
@@ -119,12 +116,6 @@ fn cues(app: &mut App, ui: &mut Ui, ids: &[u64], track: Rect, ax: Axis, n: usize
     let name = if n == 0 { "Bruitages".to_string() } else { format!("Bruitages {}", n + 1) };
     let c = if silent { Color32::from_gray(100) } else { TEXT };
     ui.painter().text(pos2(head.left() + 62.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.5), c);
-    let from = app.doc.project.scene_start(app.doc.scene);
-    let (a, b) = (from + ax.t(track.left()), from + ax.t(track.right()));
-    if !list.iter().any(|s| s.start < b && app.doc.sound_end(s) > a) {
-        let at = pos2(track.left() + 7.0, r.center().y);
-        ui.painter().text(at, Align2::LEFT_CENTER, "Ailleurs dans la vidéo", FontId::proportional(11.5), Color32::from_gray(110));
-    }
     let next: Vec<f64> = list.iter().skip(1).map(|s| s.start).chain([f64::MAX]).collect();
     for (s, next) in list.iter().zip(next) {
         cue_clip(app, ui, s, r, track, ax, next);
@@ -143,8 +134,7 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
     let Some(audio) = app.doc.project.audios.get(&s.audio).cloned() else { return };
     let (Some(c), Some(hit)) = (s.cue, s.struck()) else { return };
     let (total, video) = (audio.duration(), app.doc.project.duration());
-    let from = app.doc.project.scene_start(app.doc.scene);
-    let x_of = |t: f64| ax.x(t - from);
+    let x_of = |t: f64| ax.x(t);
     let end = app.doc.sound_end(s);
     let zone = Rect::from_min_max(pos2(track.left() - 3.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
     // Un clic très court reste assez large pour être pris.
@@ -161,7 +151,7 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
     let quiet = s.muted || app.doc.project.unheard(s);
     let base = if quiet { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
-    p.add(wave(s, &audio, end, seen, bar, |x| ax.t(x) + from, base));
+    p.add(wave(s, &audio, end, seen, bar, |x| ax.t(x), base));
     // Le moment fort.
     let x = x_of(hit);
     let ink = if quiet { WEAK } else { Color32::WHITE };
@@ -209,6 +199,7 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
         app.doc.sel = Some(id);
     }
     let mut note = None;
+    app.timeline.pulled |= body.dragged();
     if body.dragged() {
         let v = origin(ui, &body, hit) + moved(&body);
         let v = snap(app, v).clamp(0.0, video);
@@ -216,7 +207,7 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
         note = Some(match base {
             Some(b) if (v - b).abs() < 0.005 => "Pile au bon moment".into(),
             Some(b) => format!("{:+.2} s", v - b),
-            None => format!("{:.2} s", v - from),
+            None => format!("{v:.2} s"),
         });
     }
     // Un bord hors de l'écran, ou d'une barre minuscule, n'a pas de poignée.
@@ -440,7 +431,6 @@ fn row(app: &mut App, ui: &mut Ui, id: u64, track: Rect, ax: Axis, first: bool) 
 fn menu(app: &mut App, ui: &mut Ui, id: u64) {
     ui.set_min_width(200.0);
     app.doc.sel = Some(id);
-    let t = app.scene_time();
     let beat = app.doc.sound().is_some_and(|s| app.doc.project.beat_of(s).is_some());
     let cue = app.doc.sound().and_then(|s| s.cue);
     if cue.is_none() && ui.add_enabled(beat, Button::new("Caler la vidéo sur le rythme")).clicked() {
@@ -468,7 +458,7 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
         ui.close();
     }
     if ui.button("Coller").clicked() {
-        app.doc.paste(t);
+        app.paste();
         ui.close();
     }
     if ui.button("Remplacer…").clicked() {
@@ -485,19 +475,14 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     let id = s.id;
     let Some(audio) = app.doc.project.audios.get(&s.audio).cloned() else { return };
     let total = audio.duration();
-    let from = app.doc.project.scene_start(app.doc.scene);
     let video = app.doc.project.duration();
-    // La règle compte depuis le début de la scène, le son depuis le début de la vidéo.
-    let x_of = |t: f64| ax.x(t - from);
+    let x_of = |t: f64| ax.x(t);
     let end = app.doc.sound_end(s);
     let zone = Rect::from_min_max(pos2(track.left() - 3.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
     let p = ui.painter_at(zone.intersect(ui.clip_rect()));
     let bar = Rect::from_min_max(pos2(x_of(s.start), r.top() + 3.0), pos2(x_of(end), r.bottom() - 3.0));
     let seen = bar.intersect(zone);
     if !seen.is_positive() {
-        // Rien à entendre dans cette scène : on dit où se trouve le son.
-        let s = if s.start >= from { "Plus loin dans la vidéo" } else { "Terminé avant cette scène" };
-        p.text(pos2(zone.left() + 10.0, r.center().y), Align2::LEFT_CENTER, s, FontId::proportional(11.5), Color32::from_gray(110));
         return;
     }
     if app.timeline.blade {
@@ -505,7 +490,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     }
     let base = if s.muted { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
-    p.add(wave(s, &audio, end, seen, bar, |x| ax.t(x) + from, base));
+    p.add(wave(s, &audio, end, seen, bar, |x| ax.t(x), base));
     // Les temps de la musique.
     for t in thinned(&app.doc.project.beats(s, end), ax.px) {
         let x = x_of(t);
@@ -519,8 +504,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
 
     // Repères : bords des scènes et des autres sons, tête de lecture, débuts des calques, temps de la musique.
     let mut marks = vec![0.0, video, app.time];
-    marks.extend((0..app.doc.project.scenes.len()).map(|i| app.doc.project.scene_start(i)));
-    marks.extend(app.doc.scene().layers.iter().map(|l| from + l.start));
+    marks.extend(app.timeline.marks.iter().map(|m| m.0));
     marks.extend(app.doc.project.sounds.iter().filter(|o| o.id != id).flat_map(|o| [o.start, app.doc.sound_end(o)]));
     // Une musique ne s'aimante pas à ses propres temps, qui bougent avec elle.
     let beats = app.timeline.beats.clone();
@@ -548,6 +532,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
         app.doc.sel = Some(id);
     }
     if body.dragged() {
+        app.timeline.pulled = true;
         let v = origin(ui, &body, s.start) + moved(&body);
         let len = end - s.start;
         new.start = stick(v, len, snap).unwrap_or(v).clamp(0.0, (video - MIN_SOUND).max(0.0));

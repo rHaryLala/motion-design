@@ -192,7 +192,7 @@ pub fn leaves(l: &Layer, scene: f64) -> f64 {
 
 impl Project {
     fn owner(&self, layer: u64) -> Option<(usize, &Layer)> {
-        self.scenes.iter().enumerate().find_map(|(i, s)| Some((i, s.layer(layer)?)))
+        self.parts().find_map(|(i, s)| Some((i, s.layer(layer)?)))
     }
 
     /// Instant de la vidéo que désigne une attache, si ce qu'elle accompagne existe encore.
@@ -200,7 +200,7 @@ impl Project {
         match h {
             Hook::Enter(id) | Hook::Exit(id) => {
                 let (i, l) = self.owner(id)?;
-                let long = self.scenes[i].duration;
+                let long = self.part(i).duration;
                 let t = if h == Hook::Enter(id) { arrives(l).min(long) } else { leaves(l, long) };
                 Some(self.scene_start(i) + t)
             }
@@ -231,7 +231,7 @@ impl Project {
             None => false,
             Some(Hook::Scene(id)) => self.scenes.last().is_some_and(|s| s.id == id),
             Some(Hook::Enter(id) | Hook::Exit(id)) => {
-                self.owner(id).is_none_or(|(i, l)| !l.visible || arrives(l) >= self.scenes[i].duration)
+                self.owner(id).is_none_or(|(i, l)| !l.visible || arrives(l) >= self.part(i).duration)
             }
         }
     }

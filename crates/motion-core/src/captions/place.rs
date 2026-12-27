@@ -61,7 +61,7 @@ impl Project {
         let even = |speed: f64| Pace::from(speed).course();
         let mut out = vec![Passage { of: None, start: 0.0, end: total, tail: total, from: 0.0, course: even(1.0) }];
         let mut quiet = Vec::new();
-        for (i, s) in self.scenes.iter().enumerate() {
+        for (i, s) in self.parts() {
             let at = self.scene_start(i);
             for l in s.layers.iter().filter(|l| l.visible) {
                 let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { continue };

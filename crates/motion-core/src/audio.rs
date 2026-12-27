@@ -467,7 +467,7 @@ impl Mix {
                 looped: s.looped,
             });
         }
-        for (i, s) in p.scenes.iter().enumerate() {
+        for (i, s) in p.parts() {
             let from = p.scene_start(i);
             for l in s.layers.iter().filter(|l| l.visible) {
                 let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { continue };

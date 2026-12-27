@@ -39,7 +39,7 @@ pub fn carries(l: &Layer) -> bool {
 
 /// Scène d'un calque.
 pub fn scene_of(p: &Project, id: u64) -> Option<&Scene> {
-    p.scenes.iter().find(|s| s.layers.iter().any(|l| l.id == id))
+    p.parts().map(|(_, s)| s).find(|s| s.layer(id).is_some())
 }
 
 /// Calque qui montre l'objet à l'instant `t` de la scène : celui choisi, ou un autre morceau de la même vidéo.
@@ -222,7 +222,7 @@ impl Project {
     /// Prépare le retrait de calques d'une scène : ce qui les suivait passe à un autre morceau de la même vidéo,
     /// ou reste là où il est à l'instant `t` de la scène.
     pub fn unhook_from(&mut self, scene: usize, gone: &[u64], t: f64) {
-        let s = &self.scenes[scene];
+        let s = self.part(scene);
         let mut next: Vec<(usize, Result<u64, Anchor>)> = Vec::new();
         for (i, l) in s.layers.iter().enumerate().filter(|(_, l)| !gone.contains(&l.id)) {
             let Some(f) = l.follow.as_ref().filter(|f| gone.contains(&f.on)) else { continue };
@@ -236,7 +236,7 @@ impl Project {
             }));
         }
         for (i, n) in next {
-            let l = &mut self.scenes[scene].layers[i];
+            let l = &mut self.part_mut(scene).layers[i];
             match n {
                 Ok(id) => l.follow.as_mut().unwrap().on = id,
                 Err(a) => l.unhook(a),
@@ -251,7 +251,7 @@ impl Project {
         for (id, q) in self.chased(times.iter().copied()) {
             out.entry(id).or_default().push(q);
         }
-        if self.scenes.iter().flat_map(|s| &s.layers).all(|l| l.follow.is_none()) {
+        if self.layers().all(|l| l.follow.is_none()) {
             return out;
         }
         let mut used: BTreeMap<(u64, u64), (f64, f64, &Vec<Mark>)> = BTreeMap::new();

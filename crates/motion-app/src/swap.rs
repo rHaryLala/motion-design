@@ -76,7 +76,7 @@ impl Doc {
             let drawn = l.enter.is_some_and(|e| e.preset == Preset::Draw);
             matches!(&l.kind, Kind::Image(i) if i.asset == asset && i.video.is_none() && (i.relief.is_some() || drawn))
         };
-        ours || (cut == CutMode::Keep && a.has_holes() && cut::graphic(&a.image) && cut::graphic(&new.image)) || self.project.scenes.iter().flat_map(|s| &s.layers).any(treated)
+        ours || (cut == CutMode::Keep && a.has_holes() && cut::graphic(&a.image) && cut::graphic(&new.image)) || self.project.layers().any(treated)
     }
 
     /// Met `new` à la place de l'image `asset`, partout où elle est montrée si c'est un logo ou un sujet détouré.
@@ -90,7 +90,7 @@ impl Doc {
         let here = self.scene;
         let mut all: Vec<(usize, u64)> = vec![(here, id)];
         if shared {
-            for (n, s) in self.project.scenes.iter().enumerate() {
+            for (n, s) in self.project.parts() {
                 for l in &s.layers {
                     match &l.kind {
                         Kind::Image(i) if i.asset == asset && i.video.is_none() && l.id != id => all.push((n, l.id)),
@@ -182,11 +182,13 @@ impl Doc {
         let calm = !self.moved();
         let mut done = false;
         for f in std::mem::take(&mut self.fits) {
-            let layers = self.project.scenes.iter_mut().flat_map(|s| &mut s.layers);
-            let Some(l) = layers.into_iter().find(|l| l.id == f.layer) else { continue };
+            let Some(n) = self.project.part_of(f.layer) else { continue };
+            let Project { scenes, whole, assets, .. } = &mut self.project;
+            let s = if n == WHOLE { whole.as_deref_mut() } else { scenes.get_mut(n) };
+            let Some(l) = s.and_then(|s| s.layer_mut(f.layer)) else { continue };
             let Kind::Image(i) = &l.kind else { continue };
             let same = i.asset == f.asset && i.size.v == f.size && i.cut.mode == CutMode::Auto && i.mount.is_none();
-            let Some(a) = self.project.assets.get(&f.asset).filter(|_| same) else { continue };
+            let Some(a) = assets.get(&f.asset).filter(|_| same) else { continue };
             if !a.mask_done() {
                 self.fits.push(f);
                 continue;

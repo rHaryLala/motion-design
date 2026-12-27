@@ -1,14 +1,17 @@
-//! En bas : la bande des scènes, les calques de la scène affichée sur leur règle de temps, et les sons.
+//! En bas : toute la vidéo sur une seule règle de temps. Les sous-titres, les pistes des calques, la caméra,
+//! le fond, et les sons.
 
-use super::{camera, captions, dropped, film, hovering, passage, sounds, stage};
-use crate::app::{App, NO_CUT, Then, joint_name};
-use crate::doc::{Drag, Element};
+use super::{camera, captions, dropped, film, ground, hovering, sounds, stage};
+use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
+use crate::doc::Drag;
 use crate::engine::preview_fps;
 use crate::join::{Joint, spread};
 use crate::keys::say;
 use crate::theme::*;
+use crate::track::{Place, places, roams};
 use eframe::egui::*;
-use motion_core::{follow, Hook, Kind, Layer, MIN_SCENE, Prop, TransitionKind};
+use motion_core::captions::Edge;
+use motion_core::{Hook, Kind, Layer, Prop, follow};
 use std::sync::Arc;
 
 pub struct State {
@@ -29,12 +32,74 @@ pub struct State {
     /// Musique qui donne le rythme de la vidéo, et ses temps, comptés depuis le début de la vidéo.
     pub(super) music: Option<u64>,
     pub(super) beats: Arc<Beats>,
+    /// Bords des calques et des plans, et le calque dont ils sont : ce qu'on glisse s'y aimante.
+    pub(super) marks: Arc<Vec<(f64, u64)>>,
+    /// Durée qui fixe l'échelle, nombre de pistes et leur hauteur : tout cela attend la fin du geste pour changer.
+    span: f64,
+    tall: usize,
+    high: f32,
+    /// Un bloc est tenu : la vue défile quand il touche un bord.
+    pub(super) pulled: bool,
+    /// Hauteur des sons, qui attend elle aussi la fin du geste.
+    low: f32,
+    /// Où sont les choses à l'écran, pour ce qu'on lâche depuis l'ordinateur.
+    pub zones: Option<Zones>,
+}
+
+/// Où sont les pistes, le fond et les sons.
+#[derive(Clone, Copy)]
+pub struct Zones {
+    ax: Axis,
+    track: Rect,
+    tracks: Rect,
+    /// Bas de la première piste.
+    foot: f32,
+    grid: Grid,
+    ground: Rect,
+    sounds: Rect,
+}
+
+/// Les pistes : leur nombre et leur hauteur.
+#[derive(Clone, Copy)]
+struct Grid {
+    tall: usize,
+    high: f32,
+}
+
+impl Grid {
+    /// Piste sous cette hauteur, comptée depuis le bas ; rien sous la première.
+    fn at(self, foot: f32, y: f32) -> Option<usize> {
+        (y < foot).then(|| (((foot - y) / self.high) as usize).min(self.tall.saturating_sub(1)))
+    }
+}
+
+/// Endroit de la timeline où l'on lâche quelque chose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    /// À cet instant, sur cette piste ; sans numéro, derrière tout.
+    Track(f64, Option<usize>),
+    /// Dans la suite des plans, avant celui-ci.
+    Between(usize),
+    /// Parmi les sons.
+    Sound(f64),
 }
 
 impl State {
     /// Change le nom du calque choisi, dans sa ligne.
     pub fn rename(&mut self, doc: &crate::doc::Doc) {
         self.rename = doc.layer().map(|l| (l.id, l.name.clone()));
+    }
+
+    /// Ce que vise un fichier tenu au-dessus de la timeline.
+    pub fn spot(&self, p: &motion_core::Project, at: Pos2) -> Option<Spot> {
+        let z = self.zones?;
+        let t = if at.x > z.track.left() { z.ax.t(at.x).max(0.0) } else { 0.0 };
+        match () {
+            _ if z.sounds.contains(at) => Some(Spot::Sound(t)),
+            _ if z.ground.contains(at) => Some(Spot::Between(ground::slot(p, t))),
+            _ if z.tracks.contains(at) => Some(Spot::Track(t, z.grid.at(z.foot, at.y))),
+            _ => None,
+        }
     }
 }
 
@@ -52,211 +117,91 @@ impl Beats {
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, from: 0.0, rename: None, blade: false, bars: Vec::new(), zoom_by: None, seen: None, reveal: None, music: None, beats: Default::default() }
+        State {
+            zoom: 1.0,
+            from: 0.0,
+            rename: None,
+            blade: false,
+            bars: Vec::new(),
+            zoom_by: None,
+            seen: None,
+            reveal: None,
+            music: None,
+            beats: Default::default(),
+            marks: Default::default(),
+            span: 0.0,
+            tall: 0,
+            high: ROW,
+            pulled: false,
+            low: 0.0,
+            zones: None,
+        }
     }
 }
 
 pub(super) const NAMES: f32 = 216.0;
 pub(super) const ROW: f32 = 27.0;
+const RULER: f32 = 26.0;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    scenes(app, ui);
-    let line = ui.available_rect_before_wrap();
-    ui.painter().hline(line.x_range(), line.top(), Stroke::new(1.0, LINE));
-    layers(app, ui);
+    let all = ui.available_rect_before_wrap();
+    let track = Rect::from_min_max(pos2(all.left() + NAMES, all.top()), all.max - vec2(14.0, 0.0));
+    let down = ui.input(|i| i.pointer.any_down());
+    let ax = view(app, ui, all, track, down);
+
+    let p = &app.doc.project;
+    let music = p.music();
+    // Au-delà de la fin de la vidéo aussi : un plan qu'on allonge doit trouver des temps.
+    let beats = music.map_or(Vec::new(), |s| p.beats(s, p.duration() * 2.0 + 10.0));
+    let list = places(p);
+    let mut marks: Vec<(f64, u64)> = (0..p.scenes.len()).map(|i| (p.scene_start(i), 0)).collect();
+    marks.push((p.duration(), 0));
+    marks.extend(list.iter().filter(|o| o.end > o.start).flat_map(|o| [(o.start, o.id), (o.end, o.id)]));
+    let st = &mut app.timeline;
+    (st.music, st.beats, st.marks) = (music.map(|s| s.id), Arc::new(Beats(beats)), Arc::new(marks));
+
+    ruler(app, ui, all, track, ax);
+    let top = Rect::from_min_size(all.min + vec2(0.0, RULER), vec2(all.width(), captions::height(app)));
+    let lens = ROW;
+    let room = all.height() - RULER - top.height() - lens - ground::HEIGHT;
+    if !down || app.timeline.low <= 0.0 {
+        app.timeline.low = sounds::height(app, room);
+    }
+    let split = all.bottom() - app.timeline.low;
+    let base = Rect::from_min_max(pos2(all.left(), split - ground::HEIGHT), pos2(all.right(), split));
+    let body = Rect::from_min_max(pos2(all.left(), top.bottom()), pos2(all.right(), base.top() - lens));
+    if !down {
+        // Peu de pistes : elles sont plus hautes. Une piste vide attend au-dessus de la dernière.
+        let used = list.iter().map(|o| o.row + 1).max().unwrap_or(0);
+        let st = &mut app.timeline;
+        st.high = (body.height() / (used + 1).max(3) as f32).clamp(ROW, 40.0);
+        st.tall = (used + 1).max((body.height() / st.high) as usize).max(3);
+    }
+    let grid = Grid { tall: app.timeline.tall, high: app.timeline.high };
+    captions::lane(app, ui, top, track, ax);
+    let foot = tracks(app, ui, body, track, ax, grid, &list);
+    let r = Rect::from_min_max(pos2(all.left(), body.bottom()), pos2(all.right(), base.top()));
+    camera::row(app, ui, r, track, ax);
+    ground::show(app, ui, base, track, ax);
+    let low = Rect::from_min_max(pos2(all.left(), split), all.max);
+    sounds::lane(app, ui, low, track, ax);
+    app.timeline.zones = Some(Zones { ax, track, tracks: body, foot, grid, ground: base, sounds: low });
+
+    // Tête de lecture.
+    let x = ax.x(app.time);
+    if track.x_range().expand(2.0).contains(x) {
+        ui.painter().vline(x, Rangef::new(all.top() + 12.0, all.bottom()), Stroke::new(1.5, LIME));
+        let c = pos2(x, all.top() + 13.0);
+        let tip = [c + vec2(-6.0, -7.0), c + vec2(6.0, -7.0), c + vec2(6.0, 1.0), c + vec2(0.0, 8.0), c + vec2(-6.0, 1.0)];
+        ui.painter().add(Shape::convex_polygon(tip.to_vec(), LIME, Stroke::NONE));
+    }
+    if app.timeline.blade {
+        blade(app, ui, all, track, ax);
+    }
+    held_file(app, ui);
+    ui.allocate_rect(all, Sense::hover());
 }
-
-// ---------------------------------------------------------------- scènes
-
-fn scenes(app: &mut App, ui: &mut Ui) {
-    let strip = Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(ui.available_width(), 92.0));
-    let mut cards: Vec<Rect> = Vec::new();
-    ui.allocate_ui(strip.size(), |ui| {
-        ui.set_min_height(92.0);
-        ScrollArea::horizontal().id_salt("bande").auto_shrink([false, true]).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(12.0);
-                let n = app.doc.project.scenes.len();
-                for i in 0..n {
-                    // Une suppression au milieu de la boucle raccourcit la liste.
-                    if i < app.doc.project.scenes.len() {
-                        cards.push(scene_card(app, ui, i));
-                    }
-                    if i + 1 < app.doc.project.scenes.len() {
-                        transition(app, ui, i);
-                    }
-                }
-                ui.add_space(8.0);
-                let (r, resp) = ui.allocate_exact_size(vec2(44.0, 64.0), Sense::click());
-                ui.painter().rect_filled(r, 8, if resp.hovered() { HOVER } else { CARD });
-                icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(20.0)), Icon::Plus, LIME);
-                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Ajouter une scène"));
-                if resp.on_hover_text("Ajouter une scène vide. Les modèles sont dans l'onglet Scènes.").clicked() {
-                    let at = app.doc.project.scenes.len();
-                    app.doc.add_scene(at);
-                    app.go_scene(at);
-                }
-                ui.add_space(16.0);
-            });
-        });
-    });
-
-    // Une transition ou un bruitage va au passage le plus proche.
-    if let Some((item, at)) = hovering(ui, strip).filter(|(d, _)| d.is_sound() || matches!(d, Drag::Pass(_))) {
-        let mids = cards.windows(2).map(|c| (c[0].right() + c[1].left()) / 2.0).enumerate();
-        let near = mids.min_by(|a, b| (a.1 - at.x).abs().total_cmp(&(b.1 - at.x).abs()));
-        let on = near.map(|(i, _)| Hook::Scene(app.doc.project.scenes[i].id));
-        if let (Some((_, x)), Some(h)) = (near, on) {
-            let r = Rect::from_center_size(pos2(x, strip.center().y), vec2(30.0, 74.0));
-            ui.painter().rect(r, 8, LIME.gamma_multiply(0.15), Stroke::new(2.0, LIME), StrokeKind::Inside);
-            let x = x.clamp(strip.left() + 140.0, (strip.right() - 140.0).max(strip.left() + 140.0));
-            let what = match (item, near) {
-                (Drag::Pass(_), Some((i, _))) => joint_name(Joint::Scenes(i)),
-                _ => app.hook_name(h),
-            };
-            stage::tag(ui.painter(), pos2(x, strip.top() + 9.0), &stage::capital(&what));
-        }
-        if dropped(ui, strip, |_| true).is_some() {
-            if let Drag::Pass(k) = item {
-                match near {
-                    Some((i, _)) => app.join(k, Joint::Scenes(i)),
-                    None => app.fail(NO_CUT),
-                }
-                return;
-            }
-            match on {
-                Some(_) => app.sound_item(item, Then::Put(on, 0.0)),
-                None => app.fail("Il faut deux scènes : le bruitage accompagne le passage de l'une à l'autre"),
-            }
-        }
-        return;
-    }
-
-    // Dépôt : ranger une scène, ou ajouter un modèle, entre deux cartes.
-    let ok = |d: &Drag| matches!(d, Drag::Scene(_) | Drag::Template(_));
-    if let Some((_, at)) = hovering(ui, strip).filter(|(d, _)| ok(d)) {
-        let slot = cards.iter().filter(|c| c.center().x < at.x).count();
-        let x = match (slot.checked_sub(1).and_then(|i| cards.get(i)), cards.get(slot)) {
-            (Some(a), Some(b)) => (a.right() + b.left()) / 2.0,
-            (Some(a), None) => a.right() + 6.0,
-            (None, Some(b)) => b.left() - 6.0,
-            _ => strip.left() + 8.0,
-        };
-        let r = Rect::from_center_size(pos2(x, strip.center().y), vec2(4.0, 74.0));
-        ui.painter().rect_filled(r, 2, LIME);
-        match dropped(ui, strip, ok) {
-            Some((Drag::Scene(id), _)) => {
-                app.doc.move_scene(id, slot);
-                let i = app.doc.scene;
-                app.go_scene(i);
-            }
-            Some((Drag::Template(t), _)) => {
-                app.doc.add_template(t, slot);
-                app.go_scene(slot);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn scene_card(app: &mut App, ui: &mut Ui, i: usize) -> Rect {
-    let (w, h) = (app.doc.project.width as f32, app.doc.project.height as f32);
-    let ih = 58.0;
-    let iw = (ih * w / h).round();
-    let (r, resp) = ui.allocate_exact_size(vec2(iw.max(46.0) + 8.0, 78.0), Sense::click_and_drag());
-    let on = app.doc.scene == i;
-    let s = &app.doc.project.scenes[i];
-    let (id, dur, name) = (s.id, s.duration, s.name.clone());
-    let p = ui.painter();
-    if on || resp.hovered() {
-        p.rect_filled(r, 8, if on { HOVER } else { CARD });
-    }
-    let img = Rect::from_center_size(pos2(r.center().x, r.top() + 4.0 + ih / 2.0), vec2(iw, ih));
-    checker(p, img, 6.0);
-    if let Some(t) = app.scene_thumb(i) {
-        p.image(t.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
-    if on {
-        p.rect_stroke(img, 2, Stroke::new(2.0, LIME), StrokeKind::Outside);
-        // Avancée de la lecture dans la scène.
-        let f = (app.scene_time() / dur).clamp(0.0, 1.0) as f32;
-        p.rect_filled(Rect::from_min_size(img.left_bottom() - vec2(0.0, 3.0), vec2(img.width() * f, 3.0)), 0, LIME);
-    }
-    let label = format!("{}  {dur:.1} s", i + 1);
-    let c = if on { TEXT } else { WEAK };
-    p.text(pos2(r.center().x, r.bottom() - 8.0), Align2::CENTER_CENTER, label, FontId::proportional(10.5), c);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Scène {} : {name}", i + 1)));
-    resp.dnd_set_drag_payload(Drag::Scene(id));
-    if resp.clicked() {
-        app.play = None;
-        app.doc.sel = None;
-        app.go_scene(i);
-    }
-    let resp = if DragAndDrop::has_any_payload(ui.ctx()) { resp } else { resp.on_hover_text(name) };
-    resp.context_menu(|ui| {
-        ui.set_min_width(180.0);
-        if ui.button("Dupliquer la scène").clicked() {
-            app.doc.duplicate_scene(i);
-            app.go_scene(i + 1);
-            ui.close();
-        }
-        if ui.button("Ajouter une scène vide après").clicked() {
-            app.doc.add_scene(i + 1);
-            app.go_scene(i + 1);
-            ui.close();
-        }
-        if ui.add_enabled(app.doc.project.scenes.len() > 1, Button::new("Supprimer la scène")).clicked() {
-            app.doc.delete_scene(i);
-            let k = app.doc.scene;
-            app.go_scene(k);
-            ui.close();
-        }
-    });
-    r
-}
-
-/// Pastille entre deux scènes : choix de la transition.
-fn transition(app: &mut App, ui: &mut Ui, i: usize) {
-    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 64.0), Sense::click());
-    let t = app.doc.project.scenes[i].transition.clone();
-    let c = r.center() - vec2(0.0, 6.0);
-    let hot = resp.hovered() || resp.context_menu_opened();
-    ui.painter().circle_filled(c, 10.0, if hot { HOVER } else { CARD });
-    let (ic, col) = if t.kind == TransitionKind::Cut { (Icon::Plus, WEAK) } else { (Icon::Swap, LIME) };
-    icon(ui.painter(), Rect::from_center_size(c, Vec2::splat(13.0)), ic, col);
-    let id = app.doc.project.scenes[i].id;
-    let heard = |s: &&motion_core::Sound| s.cue.is_some_and(|c| c.on == Some(Hook::Scene(id)));
-    let with = app.doc.project.sounds.iter().find(heard).map(|s| s.name.clone());
-    if with.is_some() {
-        icon(ui.painter(), Rect::from_center_size(c + vec2(0.0, 19.0), Vec2::splat(13.0)), Icon::Note, SOUND);
-    }
-    let name = t.kind.label();
-    let name = with.map_or(name.to_string(), |s| format!("{name}, avec « {s} »"));
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Transition : {name}")));
-    let resp = resp.on_hover_text(format!("Transition : {name}"));
-    Popup::menu(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_width(310.0);
-        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-        ui.label(strong("Transition", 14.0));
-        let most = ui.ctx().content_rect().height() - 90.0;
-        let changed = ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| transition_controls(app, ui, i)).inner;
-        if changed {
-            app.show_join(Hook::Scene(id));
-        }
-    });
-}
-
-/// Réglages de la transition qui suit la scène `i`. Renvoie vrai après un changement net.
-pub fn transition_controls(app: &mut App, ui: &mut Ui, i: usize) -> bool {
-    let s = &app.doc.project.scenes[i];
-    let (mut t, on) = (s.transition.clone(), Hook::Scene(s.id));
-    let changed = passage::controls(app, ui, &mut t, on);
-    app.doc.project.scenes[i].transition = t;
-    changed
-}
-
-// ---------------------------------------------------------------- calques
 
 /// Correspondance entre le temps de la scène et les positions à l'écran.
 #[derive(Clone, Copy)]
@@ -276,15 +221,27 @@ impl Axis {
     }
 }
 
-fn layers(app: &mut App, ui: &mut Ui) {
-    let all = ui.available_rect_before_wrap();
-    let dur = app.doc.scene().duration;
-    let track = Rect::from_min_max(pos2(all.left() + NAMES, all.top()), all.max - vec2(14.0, 0.0));
+impl Axis {
+    /// La même règle, comptée depuis l'instant `at` de la vidéo.
+    pub(super) fn since(self, at: f64) -> Axis {
+        Axis { from: self.from - at, ..self }
+    }
+}
 
-    // Ctrl+molette : zoom autour de la souris ; molette horizontale ou Maj : défilement.
-    let base = (track.width() - 16.0).max(50.0) / dur as f32;
+/// Part de la vue laissée libre après la fin de la vidéo, pour y poser la suite.
+const AFTER: f64 = 1.12;
+
+/// Ce que montre la timeline : grossissement et défilement.
+fn view(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, down: bool) -> Axis {
+    let film = app.doc.project.duration();
+    if !down || app.timeline.span <= 0.0 {
+        app.timeline.span = film;
+    }
+    let dur = app.timeline.span * AFTER;
+    let base = (track.width() - 8.0).max(50.0) / dur as f32;
     // Une longue vidéo se grossit jusqu'à voir chaque mot.
     let most = (240.0 / base).max(30.0);
+    // Ctrl+molette : zoom autour de la souris ; molette horizontale ou Maj : défilement.
     if let Some(m) = ui.ctx().pointer_latest_pos().filter(|m| track.contains(*m)) {
         // Alt + molette grossit aussi, comme dans Premiere Pro ; la liste des calques ne défile pas en même temps.
         let (z, s) = ui.input_mut(|i| {
@@ -305,46 +262,24 @@ fn layers(app: &mut App, ui: &mut Ui) {
     }
     zoom_buttons(app, ui, pos2(track.left(), all.top() + 13.0), dur, most);
     let visible = dur / app.timeline.zoom as f64;
-    let (now, start) = (app.scene_time(), app.doc.project.scene_start(app.doc.scene));
-    if let Some(from) = app.timeline.reveal.take().and_then(|(a, b)| turned(app.timeline.from, visible, a - start, b - start)) {
+    let now = app.time;
+    if let Some(from) = app.timeline.reveal.take().and_then(|(a, b)| turned(app.timeline.from, visible, a, b)) {
         app.timeline.from = from;
     } else if app.reading() && turned(app.timeline.from, visible, now, now).is_some() {
         // La vue tourne la page pour suivre la lecture.
         app.timeline.from = now - visible * 0.03;
     }
-    app.timeline.from = app.timeline.from.clamp(0.0, (dur - visible).max(0.0));
-    let ax = Axis { x0: track.left() + 4.0, from: app.timeline.from, px: base * app.timeline.zoom };
-
-    let p = &app.doc.project;
-    let music = p.music();
-    // Au-delà de la fin de la vidéo aussi : une scène qu'on allonge doit trouver des temps.
-    let beats = music.map_or(Vec::new(), |s| p.beats(s, p.duration() * 2.0 + 10.0));
-    (app.timeline.music, app.timeline.beats) = (music.map(|s| s.id), Arc::new(Beats(beats)));
-
-    ruler(app, ui, all, track, ax);
-    let split = all.bottom() - sounds::height(app, all.height() - 26.0 - captions::height(app));
-    let top = Rect::from_min_size(all.min + vec2(0.0, 26.0), vec2(all.width(), captions::height(app)));
-    captions::lane(app, ui, top, track, ax);
-    let body = Rect::from_min_max(pos2(all.left(), top.bottom()), pos2(all.right(), split));
-    let mut ui2 = ui.new_child(UiBuilder::new().max_rect(body));
-    let scene = app.doc.scene().id;
-    ScrollArea::vertical().id_salt(("calques", scene, app.doc.project.name.as_str().to_owned())).auto_shrink([false, false]).show(&mut ui2, |ui| {
-        rows(app, ui, track, ax);
-    });
-    sounds::lane(app, ui, Rect::from_min_max(pos2(all.left(), split), all.max), track, ax);
-
-    // Tête de lecture.
-    let x = ax.x(app.scene_time());
-    if track.x_range().expand(2.0).contains(x) {
-        ui.painter().vline(x, Rangef::new(all.top() + 12.0, all.bottom()), Stroke::new(1.5, LIME));
-        let c = pos2(x, all.top() + 13.0);
-        let tip = [c + vec2(-6.0, -7.0), c + vec2(6.0, -7.0), c + vec2(6.0, 1.0), c + vec2(0.0, 8.0), c + vec2(-6.0, 1.0)];
-        ui.painter().add(Shape::convex_polygon(tip.to_vec(), LIME, Stroke::NONE));
+    if std::mem::take(&mut app.timeline.pulled) && let Some(m) = ui.ctx().pointer_latest_pos() {
+        // Un bloc tenu contre un bord fait défiler la vue.
+        let out = (m.x - (track.right() - 14.0)).max(0.0) - ((track.left() + 14.0) - m.x).max(0.0);
+        if out != 0.0 {
+            app.timeline.from += visible * (out.clamp(-30.0, 30.0) / 30.0) as f64 * 0.012;
+            ui.ctx().request_repaint();
+        }
     }
-    if app.timeline.blade {
-        blade(app, ui, all, track, ax);
-    }
-    ui.allocate_rect(all, Sense::hover());
+    let long = dur.max(film * AFTER);
+    app.timeline.from = app.timeline.from.clamp(0.0, (long - visible).max(0.0));
+    Axis { x0: track.left() + 4.0, from: app.timeline.from, px: base * app.timeline.zoom }
 }
 
 /// Nouveau début de la vue pour montrer ce passage, s'il n'y est pas déjà.
@@ -376,7 +311,7 @@ fn zoom_buttons(app: &mut App, ui: &mut Ui, right: Pos2, dur: f64, most: f32) {
     if b.on_hover_text("Lame (C) : clique sur un bloc pour le couper. V pour revenir.").clicked() {
         app.timeline.blade = !on;
     }
-    let now = app.scene_time();
+    let now = app.time;
     let st = &mut app.timeline;
     if let Some(k) = st.zoom_by.take() {
         let old = dur / st.zoom as f64;
@@ -388,12 +323,12 @@ fn zoom_buttons(app: &mut App, ui: &mut Ui, right: Pos2, dur: f64, most: f32) {
 
 /// Par-dessus tout le reste : un trait suit la souris, un clic coupe ce qu'il touche.
 fn blade(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
-    let zone = Rect::from_min_max(pos2(track.left(), all.top() + 26.0), pos2(track.right() + 8.0, all.bottom()));
+    let zone = Rect::from_min_max(pos2(track.left(), all.top() + RULER), pos2(track.right() + 8.0, all.bottom()));
     let resp = ui.interact(zone, Id::unique("lame de la timeline"), Sense::click());
     let bars = std::mem::take(&mut app.timeline.bars);
     let Some(m) = resp.hover_pos() else { return };
     let frame = app.frame_len();
-    let head = app.scene_time();
+    let head = app.time;
     // Tout près de la tête de lecture, on coupe exactement là.
     let t = if (ax.x(head) - m.x).abs() < 6.0 { head } else { (ax.t(m.x) / frame).round() * frame };
     let x = ax.x(t);
@@ -410,39 +345,32 @@ fn blade(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
     if resp.clicked()
         && let Some((_, id, piece)) = under
     {
-        (app.doc.sel, app.doc.piece) = (Some(id), piece);
-        if !app.doc.split(t) {
+        app.doc.choose(Some(id));
+        app.doc.piece = piece;
+        if !app.doc.split(t - app.doc.project.scene_start(app.doc.scene)) {
             app.fail("Ce sous-titre se coupe entre deux mots");
         }
     }
 }
 
 fn ruler(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
-    let r = Rect::from_min_size(all.min, vec2(all.width(), 26.0));
+    let r = Rect::from_min_size(all.min, vec2(all.width(), RULER));
     let p = ui.painter().clone();
-    let name = app.doc.scene().name.clone();
-    p.with_clip_rect(Rect::from_min_size(r.min, vec2(NAMES - 82.0, 26.0))).text(
-        r.left_center() + vec2(14.0, 0.0),
-        Align2::LEFT_CENTER,
-        name,
-        FontId::new(12.5, bold()),
-        TEXT,
-    );
-    let zone = Rect::from_min_max(pos2(track.left(), r.top()), pos2(track.right(), r.bottom()));
+    p.text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, stage::clock(app.time), FontId::monospace(13.5), LIME);
+    let zone = Rect::from_min_max(pos2(track.left(), r.top()), pos2(track.right() + 8.0, r.bottom()));
     let p = p.with_clip_rect(zone.expand2(vec2(4.0, 0.0)));
-    let dur = app.doc.scene().duration;
+    let dur = app.doc.project.duration();
 
     // Ce qui est déjà calculé se lira sans à-coup.
     let fps = preview_fps(&app.doc.project) as f64;
-    let s = app.doc.project.scene_start(app.doc.scene);
-    let a = (s * fps).ceil() as u32;
-    let ready = app.engine.ready(a..a + (dur * fps) as u32);
+    let (a, b) = ((ax.from.max(0.0) * fps) as u32, (ax.t(zone.right()).min(dur) * fps).max(0.0) as u32);
+    let ready = app.engine.ready(a..b.max(a));
     let mut i = 0;
     while i < ready.len() {
         let j = ready[i..].iter().position(|r| *r != ready[i]).map_or(ready.len(), |k| i + k);
         if ready[i] {
-            let x = Rangef::new(ax.x(i as f64 / fps), ax.x(j as f64 / fps));
-            p.hline(x, zone.bottom() - 1.0, Stroke::new(2.0, Color32::from_rgb(0x6E, 0x7C, 0x12)));
+            let x = |k: usize| ax.x((a as usize + k) as f64 / fps);
+            p.hline(Rangef::new(x(i), x(j)), zone.bottom() - 1.0, Stroke::new(2.0, Color32::from_rgb(0x6E, 0x7C, 0x12)));
         }
         i = j;
     }
@@ -453,13 +381,12 @@ fn ruler(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
         .find(|s| *s as f32 * ax.px >= 60.0)
         .unwrap_or(120.0);
     let mut k = (ax.from / step).floor() as i64;
-    loop {
+    while ax.x(k as f64 * step) <= zone.right() {
         let t = k as f64 * step;
         let x = ax.x(t);
-        if x > zone.right() || t > dur + 1e-6 {
-            break;
-        }
-        p.vline(x, Rangef::new(zone.bottom() - 8.0, zone.bottom()), Stroke::new(1.0, Color32::from_gray(90)));
+        // Passé la fin, la règle continue, plus discrète.
+        let past = t > dur + 1e-6;
+        p.vline(x, Rangef::new(zone.bottom() - 8.0, zone.bottom()), Stroke::new(1.0, Color32::from_gray(if past { 50 } else { 90 })));
         let label = match step {
             // Au-delà d'une minute, on compte en minutes.
             _ if dur > 60.0 => {
@@ -469,39 +396,21 @@ fn ruler(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
             s if s < 1.0 => format!("{t:.1}"),
             _ => format!("{t:.0} s"),
         };
-        p.text(pos2(x + 4.0, zone.top() + 10.0), Align2::LEFT_CENTER, label, FontId::proportional(10.0), WEAK);
+        let c = if past { Color32::from_gray(80) } else { WEAK };
+        p.text(pos2(x + 4.0, zone.top() + 10.0), Align2::LEFT_CENTER, label, FontId::proportional(10.0), c);
         k += 1;
     }
-
-    // Fin de scène : poignée qui règle sa durée.
     let end = ax.x(dur);
-    let handle = Rect::from_center_size(pos2(end, zone.center().y), vec2(14.0, 26.0));
+    if zone.x_range().contains(end) {
+        p.vline(end, Rangef::new(zone.top() + 4.0, zone.bottom()), Stroke::new(1.5, WEAK));
+    }
+
     let scrub = ui.interact(zone, Id::unique("regle"), Sense::click_and_drag());
-    let h = ui.interact(handle, Id::unique("fin"), Sense::click_and_drag());
-    let bar = Rect::from_center_size(pos2(end, zone.center().y), vec2(5.0, 18.0));
-    ui.painter().rect_filled(bar, 2, if h.hovered() || h.dragged() { Color32::WHITE } else { WEAK });
-    let h = h.on_hover_cursor(CursorIcon::ResizeHorizontal).on_hover_text("Durée de la scène");
-    if h.dragged() {
-        // Le déplacement s'ajoute à la durée : l'échelle change en même temps que la scène.
-        let held = ui.data(|d| d.get_temp(h.id)).filter(|_| !h.drag_started()).unwrap_or(dur);
-        let held = (held + (h.drag_delta().x / ax.px) as f64).max(MIN_SCENE);
-        ui.data_mut(|d| d.insert_temp(h.id, held));
-        let free = ui.input(|i| i.modifiers.shift);
-        let beat = app.timeline.beats.near(s + held, ax.px).map(|b| b - s);
-        let d = beat.filter(|b| !free && *b >= MIN_SCENE).unwrap_or(held);
-        app.doc.scene_mut().set_duration(d);
-        ui.painter().text(end_label(bar), Align2::RIGHT_CENTER, format!("{d:.2} s"), FontId::new(12.0, bold()), LIME);
-    } else if h.drag_stopped() {
-        // Une scène calée sur un temps y reste ; sinon, une durée ronde.
-        if nearest(app.timeline.beats.0.iter().copied(), s + dur, 1e-6).is_none() {
-            app.doc.scene_mut().set_duration((dur * 20.0).round() / 20.0);
-        }
-        let t = app.scene_time();
-        app.seek_in_scene(t);
-    } else if (scrub.dragged() || scrub.clicked())
+    if (scrub.dragged() || scrub.clicked())
         && let Some(m) = scrub.interact_pointer_pos()
     {
-        app.seek_in_scene(ax.t(m.x));
+        app.timeline.pulled = scrub.dragged();
+        app.seek(ax.t(m.x));
     }
 }
 
@@ -526,78 +435,197 @@ pub(super) fn thinned(beats: &[f64], px: f32) -> impl Iterator<Item = f64> {
     beats.iter().copied().step_by(step)
 }
 
-fn end_label(bar: Rect) -> Pos2 {
-    bar.left_center() - vec2(8.0, 0.0)
+/// Les pistes des calques, la première en bas. Renvoie la hauteur de son pied.
+fn tracks(app: &mut App, ui: &mut Ui, body: Rect, track: Rect, ax: Axis, g: Grid, list: &[Place]) -> f32 {
+    let Grid { tall, high } = g;
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(body));
+    // On voit d'abord la première piste, juste au-dessus du fond.
+    let view = ScrollArea::vertical().id_salt("pistes").auto_shrink([false, false]).stick_to_bottom(true);
+    view.show(&mut ui, |ui| {
+        let (all, _) = ui.allocate_exact_size(vec2(body.width(), (tall as f32 * high).max(body.height())), Sense::hover());
+        let foot = all.bottom();
+        let line = |row: usize| Rect::from_min_max(pos2(all.left(), foot - (row + 1) as f32 * high), pos2(all.right(), foot - row as f32 * high));
+        // Un clic dans le vide ne choisit plus rien.
+        let empty = Rect::from_min_max(pos2(track.left(), all.top()), pos2(track.right() + 8.0, foot));
+        let blank = ui.interact(empty, ui.scope_id().with("pistes vides"), Sense::click());
+        if blank.clicked() {
+            app.doc.sel = None;
+        }
+        let shows = (all.height() / high).ceil() as usize;
+        for row in 0..shows {
+            let r = line(row);
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, Color32::from_rgb(0x22, 0x22, 0x27)));
+            if row < tall {
+                let own: Vec<Place> = list.iter().filter(|o| o.row == row && o.end > o.start).copied().collect();
+                head(app, ui, row, r, track, &own);
+            }
+        }
+        if list.is_empty() {
+            let s = "Glisse ici un titre, une photo ou une vidéo : tout se range sur ces pistes.";
+            ui.painter().text(pos2(track.left() + 14.0, line(0).center().y), Align2::LEFT_CENTER, s, FontId::proportional(12.5), WEAK);
+        }
+        let (now, seen) = (app.doc.sel, app.timeline.seen);
+        if seen != now && !DragAndDrop::has_any_payload(ui.ctx()) && !ui.input(|i| i.pointer.any_down()) {
+            app.timeline.seen = now;
+            if let Some(o) = list.iter().find(|o| Some(o.id) == now) {
+                ui.scroll_to_rect(line(o.row), None);
+            }
+        }
+        for o in list {
+            clip(app, ui, o, line(o.row), (foot, g), track, ax);
+        }
+        drops(app, ui, foot, g, track, ax, list);
+        foot
+    })
+    .inner
 }
 
-fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
-    let ids: Vec<u64> = app.doc.scene().layers.iter().rev().map(|l| l.id).collect();
-    // Une traversée a déjà sa caméra ; une scène vide n'a rien à filmer.
-    if !app.doc.travels() && (!ids.is_empty() || app.doc.filmed()) {
-        camera::row(app, ui, track, ax);
+/// Le début d'une piste : ce qui la montre ou la cache, la verrouille, et le nom de ce qu'on y voit maintenant.
+fn head(app: &mut App, ui: &mut Ui, row: usize, r: Rect, track: Rect, own: &[Place]) {
+    let r = Rect::from_min_max(r.min, pos2(track.left() - 4.0, r.bottom()));
+    let p = ui.painter().clone();
+    let y = r.center().y;
+    let c = if own.is_empty() { Color32::from_gray(70) } else { WEAK };
+    p.text(pos2(r.left() + 14.0, y), Align2::LEFT_CENTER, format!("V{}", row + 1), FontId::new(11.5, bold()), c);
+    if own.is_empty() {
+        return;
     }
-    let top = ui.cursor().top();
-    let full = ui.clip_rect();
-    if ids.is_empty() {
-        ui.add_space(26.0);
-        ui.vertical_centered(|ui| {
-            ui.label(weak("Cette scène est vide. Glisse ici un élément de la bibliothèque."));
-        });
+    let all = |f: fn(&Layer) -> bool| own.iter().filter_map(|o| app.doc.project.layer(o.id)).all(f);
+    let (hidden, locked) = (all(|l| !l.visible), all(|l| l.locked));
+    let toggle = |ui: &mut Ui, x: f32, i: Icon, tip: &str, on: bool| {
+        let q = Rect::from_center_size(pos2(r.left() + x, y), Vec2::splat(22.0));
+        let b = ui.interact(q, ui.scope_id().with((tip, row)), Sense::click());
+        let c = if b.hovered() { Color32::WHITE } else if on { LIME } else { Color32::from_gray(96) };
+        icon(ui.painter(), q.shrink(3.5), i, c);
+        b.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{tip}, piste {}", row + 1)));
+        b.on_hover_text(tip).clicked()
+    };
+    if toggle(ui, 46.0, if hidden { Icon::EyeOff } else { Icon::Eye }, "Afficher ou masquer la piste", hidden) {
+        app.doc.set_row(row, |l| l.visible = hidden);
     }
-    let fresh = app.timeline.seen != app.doc.sel && !DragAndDrop::has_any_payload(ui.ctx());
-    for id in &ids {
-        let y = ui.cursor().top();
-        row(app, ui, *id, track, ax);
-        if fresh && app.doc.sel == Some(*id) {
-            let r = Rect::from_x_y_ranges(full.x_range(), Rangef::new(y, y + ROW));
-            ui.scroll_to_rect(r, None);
-        }
+    if toggle(ui, 68.0, if locked { Icon::Lock } else { Icon::Unlock }, "Verrouiller la piste", locked) {
+        app.doc.set_row(row, |l| l.locked = !locked);
     }
-    if fresh {
-        app.timeline.seen = app.doc.sel;
-    }
-    ui.add_space(12.0);
 
-    // Dépôts dans la zone des calques.
+    // Ce qui est choisi sur cette piste, sinon ce qu'on y voit maintenant.
+    let now = |o: &&Place| (o.start..o.end).contains(&app.time);
+    let Some(o) = own.iter().find(|o| Some(o.id) == app.doc.sel).or_else(|| own.iter().find(now)) else { return };
+    let Some(l) = app.doc.project.layer(o.id).cloned() else { return };
+    let (id, on) = (l.id, app.doc.sel == Some(o.id));
+    let ic = Rect::from_center_size(pos2(r.left() + 94.0, y), Vec2::splat(15.0));
+    icon(&p, ic, kind_icon(&l.kind), kind_color(&l.kind));
+    let text = Rect::from_min_max(pos2(r.left() + 107.0, r.top()), r.max);
+    if let Some((_, s)) = app.timeline.rename.as_mut().filter(|x| x.0 == id) {
+        let e = ui.put(text.shrink2(vec2(0.0, 3.0)), TextEdit::singleline(s).font(FontId::proportional(12.5)));
+        e.request_focus();
+        let (ok, no) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        if ok || e.clicked_elsewhere() {
+            let s = s.trim().to_string();
+            if let Some(l) = app.doc.project.part_mut(o.part).layer_mut(id).filter(|_| !s.is_empty()) {
+                l.name = s;
+            }
+            app.timeline.rename = None;
+        } else if no {
+            app.timeline.rename = None;
+        }
+        return;
+    }
+    let nr = ui.interact(text.with_min_x(ic.left() - 3.0), ui.scope_id().with(("nom", id)), Sense::click());
+    if nr.hovered() && !on {
+        p.rect_filled(nr.rect.shrink2(vec2(0.0, 1.0)), 6, CARD);
+        icon(&p, ic, kind_icon(&l.kind), kind_color(&l.kind));
+    }
+    let c = match (l.visible, on) {
+        (false, _) => Color32::from_gray(100),
+        (_, true) => Color32::WHITE,
+        _ => TEXT,
+    };
+    p.with_clip_rect(text.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &l.name, FontId::proportional(12.5), c);
+    nr.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Calque {}", l.name)));
+    if nr.clicked() || nr.secondary_clicked() {
+        select(app, id);
+    }
+    if nr.double_clicked() {
+        app.timeline.rename = Some((id, l.name.clone()));
+    }
+    nr.context_menu(|ui| stage::layer_menu(app, ui));
+}
+
+/// Ce qui vient de la bibliothèque et se lâche sur les pistes.
+/// Un fichier de l'ordinateur tenu au-dessus de la timeline : où il ira, et ce qu'on en prendra.
+fn held_file(app: &App, ui: &Ui) {
+    let Some(f) = ui.input(|i| i.raw.hovered_files.first().cloned()) else { return };
+    let path = f.path.unwrap_or_default();
+    let (Some(at), Some(z)) = (file_pos(ui.ctx()).filter(|_| !is_project(&path)), app.timeline.zones) else { return };
+    let Some(spot) = app.timeline.spot(&app.doc.project, at) else { return };
+    let (t, area, what) = match spot {
+        Spot::Sound(t) if is_video(&path) => (t, z.sounds, "Seulement le son de la vidéo".to_string()),
+        Spot::Sound(t) | Spot::Track(t, _) if is_sound(&path) => (t, z.sounds, format!("À {}", stage::clock(t))),
+        Spot::Between(k) if is_sound(&path) => (app.doc.project.scene_start(k), z.sounds, "Le son, ici".into()),
+        Spot::Between(k) => (app.doc.project.scene_start(k), z.ground, "Une nouvelle scène, ici".into()),
+        Spot::Sound(t) => (t, z.tracks, format!("À {}", stage::clock(t))),
+        Spot::Track(t, None) => (t, z.tracks, "Derrière tout le reste".into()),
+        Spot::Track(t, Some(row)) => {
+            let y = z.foot - row as f32 * z.grid.high;
+            let r = Rect::from_x_y_ranges(z.tracks.x_range(), y - z.grid.high..=y).intersect(z.tracks);
+            ui.painter().rect_filled(r, 6, LIME.gamma_multiply(0.12));
+            (t, z.tracks, format!("À {}, piste V{}", stage::clock(t), row + 1))
+        }
+    };
+    let x = z.ax.x(t).max(z.track.left());
+    ui.painter().vline(x, area.y_range(), Stroke::new(2.0, LIME));
+    let y = if at.y - 26.0 > z.tracks.top() { at.y - 26.0 } else { at.y + 30.0 };
+    stage::tag(ui.painter(), pos2(x.clamp(z.track.left() + 120.0, (z.track.right() - 120.0).max(z.track.left() + 120.0)), y), &what);
+}
+
+fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, list: &[Place]) {
+    let full = ui.clip_rect();
     let ok = |d: &Drag| !matches!(d, Drag::Scene(_));
     let Some((item, at)) = hovering(ui, full).filter(|(d, _)| ok(d)) else { return };
-    let pos = (at.y - top) / ROW;
-    let under = (pos >= 0.0).then(|| ids.get(pos as usize)).flatten().copied();
-    let slot = (pos.round().max(0.0) as usize).min(ids.len());
-    let line = |y: f32| {
-        let r = Rect::from_min_max(pos2(full.left() + 8.0, y - 1.5), pos2(full.right() - 14.0, y + 1.5));
-        ui.painter().rect_filled(r, 1, LIME);
+    let held = at.x > track.left();
+    let row = g.at(foot, at.y);
+    let line = |row: usize| Rect::from_min_max(pos2(full.left() + 4.0, foot - (row + 1) as f32 * g.high), pos2(track.right() + 6.0, foot - row as f32 * g.high));
+    // Le bloc sous la souris ; dans la colonne des noms, celui qu'on voit maintenant sur la piste.
+    let t = if held { ax.t(at.x).max(0.0) } else { app.time };
+    let under = list.iter().find(|o| Some(o.row) == row && (o.start..o.end).contains(&t)).copied();
+    let bar = |o: &Place| {
+        let x = Rangef::new(ax.x(o.start).max(track.left()), ax.x(o.end).min(track.right() + 6.0));
+        Rect::from_x_y_ranges(x, line(o.row).y_range()).shrink2(vec2(0.0, 2.0))
+    };
+    let aim = |o: &Place| _ = ui.painter().rect(bar(o), 6, LIME.gamma_multiply(0.2), Stroke::new(2.0, LIME), StrokeKind::Outside);
+    let say = |x: f32, s: &str| {
+        let y = if at.y - 26.0 > full.top() { at.y - 26.0 } else { at.y + 30.0 };
+        stage::tag(ui.painter(), pos2(x.clamp(track.left() + 120.0, (track.right() - 120.0).max(track.left() + 120.0)), y), s);
     };
     if item.is_sound() {
-        let from = app.doc.project.scene_start(app.doc.scene);
         // Au bout de sa barre, c'est le départ du calque qu'on vise.
-        let on = under.and_then(|id| app.doc.scene().layer(id)).map(|l| {
-            let late = at.x > track.left() && ax.t(at.x) > l.start + l.len() * 0.75;
-            if late { Hook::Exit(l.id) } else { Hook::Enter(l.id) }
+        let on = under.map(|o| {
+            let late = held && t > o.start + (o.end - o.start) * 0.75;
+            if late { Hook::Exit(o.id) } else { Hook::Enter(o.id) }
         });
-        let free = if at.x > track.left() { from + ax.t(at.x).max(0.0) } else { app.time };
-        let t = on.and_then(|h| app.doc.project.moment(h)).unwrap_or(free);
-        let x = ax.x(t - from).max(track.left());
+        let t = on.and_then(|h| app.doc.project.moment(h)).unwrap_or(t);
+        let x = ax.x(t).max(track.left());
         ui.painter().vline(x, full.y_range(), Stroke::new(1.5, LIME));
-        if let Some(i) = under.and_then(|id| ids.iter().position(|x| *x == id)) {
-            let r = Rect::from_min_size(pos2(full.left() + 4.0, top + i as f32 * ROW), vec2(full.width() - 14.0, ROW));
-            ui.painter().rect(r, 6, LIME.gamma_multiply(0.15), Stroke::new(2.0, LIME), StrokeKind::Inside);
-        }
-        let s = on.map_or(format!("{:.2} s", t - from), |h| stage::capital(&app.hook_name(h)));
-        let y = if at.y - 26.0 > full.top() { at.y - 26.0 } else { at.y + 30.0 };
-        stage::tag(ui.painter(), pos2(x.clamp(track.left() + 120.0, (track.right() - 120.0).max(track.left() + 120.0)), y), &s);
+        under.iter().for_each(aim);
+        say(x, &on.map_or(format!("À {}", stage::clock(t)), |h| stage::capital(&app.hook_name(h))));
         if dropped(ui, full, ok).is_some() {
             app.sound_item(item, Then::Put(on, t));
         }
         return;
     }
     if let Drag::Pass(k) = item {
-        let dur = app.doc.scene().duration;
-        let held = at.x > track.left();
-        let t = if held { ax.t(at.x).clamp(0.0, dur) } else { app.scene_time() };
+        // Une transition vise une coupe du plan sous la souris.
+        let i = app.doc.project.locate(t).map_or(0, |l| l.0);
+        app.doc.scene = i;
+        let start = app.doc.project.scene_start(i);
+        let (ax, dur) = (ax.since(start), app.doc.scene().duration);
+        let t = (t - start).clamp(0.0, dur);
         let when = |j: Joint| match j {
             Joint::Cut(t) => t,
-            Joint::Scenes(i) if i == app.doc.scene => dur,
+            Joint::Scenes(k) if k == i => dur,
             Joint::Scenes(_) => 0.0,
         };
         // Près d'une coupe, elle s'y met ; loin de toutes, elle va où on la lâche. Posée à côté d'une coupe
@@ -611,10 +639,8 @@ fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
             let r = Rect::from_x_y_ranges(ax.x(a.max(0.0)).max(track.left())..=ax.x(b.min(dur)).max(track.left()), full.y_range());
             ui.painter().rect_filled(r, 4, LIME.gamma_multiply(0.18));
             ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
-            let x = ax.x(t).clamp(track.left() + 120.0, (track.right() - 120.0).max(track.left() + 120.0));
-            let y = if at.y - 26.0 > full.top() { at.y - 26.0 } else { at.y + 30.0 };
             let what = if near.is_some() && matches!(j, Joint::Cut(_)) { format!("Sur la coupe, {}", joint_name(j)) } else { joint_name(j) };
-            stage::tag(ui.painter(), pos2(x, y), &stage::capital(&what));
+            say(ax.x(t), &stage::capital(&what));
         }
         if dropped(ui, full, ok).is_some() {
             match to {
@@ -625,133 +651,46 @@ fn rows(app: &mut App, ui: &mut Ui, track: Rect, ax: Axis) {
         return;
     }
     match item {
-        Drag::Layer(_) => line(top + slot as f32 * ROW),
         Drag::Element(_) => {
-            line(top + slot as f32 * ROW);
-            if at.x > track.left() {
-                ui.painter().vline(at.x, full.y_range(), Stroke::new(1.0, LIME));
+            ui.painter().rect_filled(line(row.unwrap_or(0)), 6, LIME.gamma_multiply(0.12));
+            if held {
+                ui.painter().vline(at.x, full.y_range(), Stroke::new(1.5, LIME));
+                say(at.x, &if row.is_none() { "Derrière tout le reste".into() } else { format!("À {}, piste V{}", stage::clock(t), row.unwrap_or(0) + 1) });
             }
         }
-        d if d.targets_layer() => {
-            if let Some(i) = under.and_then(|id| ids.iter().position(|x| *x == id)) {
-                let r = Rect::from_min_size(pos2(full.left() + 4.0, top + i as f32 * ROW), vec2(full.width() - 14.0, ROW));
-                ui.painter().rect(r, 6, LIME.gamma_multiply(0.15), Stroke::new(2.0, LIME), StrokeKind::Inside);
+        Drag::Template(i) => {
+            let scene = app.doc.project.locate(t).map_or(0, |l| l.0);
+            app.doc.scene = scene;
+            if app.doc.lands(i, t - app.doc.project.scene_start(scene)) {
+                ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
+                say(ax.x(t), "Poser sur la vidéo");
+            } else {
+                let x = ax.x(app.doc.project.scene_start(ground::slot(&app.doc.project, t)));
+                ui.painter().vline(x.max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
+                say(x, "Insérer ce modèle ici");
             }
         }
+        d if d.targets_layer() => under.iter().for_each(aim),
         _ => {}
     }
     match dropped(ui, full, ok) {
-        Some((Drag::Layer(id), _)) => {
-            app.doc.move_layer(id, slot);
-            app.doc.sel = Some(id);
+        Some((Drag::Element(e), _)) => app.insert_at(e, (t * 20.0).round() / 20.0, row),
+        Some((Drag::Template(i), _)) => app.template_at(i, t),
+        Some((d @ Drag::Camera(_), _)) => {
+            app.seek(t);
+            app.use_item(d);
         }
-        Some((Drag::Element(e), _)) => {
-            let t = if at.x > track.left() { ax.t(at.x) } else { 0.0 };
-            let id = app.doc.insert(e, None, (t * 20.0).round() / 20.0);
-            app.doc.move_layer(id, slot);
-            app.write_name(id);
-            if e == Element::Label {
-                app.ask_object(id);
-            }
-        }
-        Some((d @ (Drag::Template(_) | Drag::Camera(_)), _)) => app.use_item(d),
         Some((d, _)) => match under {
-            Some(id) => app.drop_on(id, d),
-            None => app.fail("Dépose l'effet sur la ligne d'un calque"),
+            Some(o) => app.drop_on(o.id, d),
+            None => app.fail("Dépose l'effet sur un bloc : un texte, une photo, une vidéo…"),
         },
         None => {}
     }
 }
 
-fn row(app: &mut App, ui: &mut Ui, id: u64, track: Rect, ax: Axis) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    let Some(l) = app.doc.scene().layer(id).cloned() else { return };
-    if !ui.is_rect_visible(r) {
-        return;
-    }
-    let on = app.doc.sel == Some(id);
-    let col = kind_color(&l.kind);
-    let head = Rect::from_min_max(r.min, pos2(track.left() - 4.0, r.bottom()));
-    let p = ui.painter().clone();
-    if on {
-        p.rect_filled(Rect::from_min_max(r.min + vec2(4.0, 1.0), pos2(track.right() + 6.0, r.bottom() - 1.0)), 6, Color32::from_rgb(0x2C, 0x2E, 0x22));
-    }
-
-    // Nom : clic pour choisir, glisser pour changer l'ordre, double-clic pour renommer.
-    let grab = Rect::from_min_max(pos2(head.left() + 62.0, head.top()), head.max);
-    let nr = ui.interact(grab, ui.scope_id().with(("nom", id)), Sense::click_and_drag());
-    if nr.hovered() && !on {
-        p.rect_filled(grab.shrink2(vec2(0.0, 1.0)), 6, CARD);
-    }
-    let small = |x: f32| Rect::from_center_size(pos2(head.left() + x, r.center().y), Vec2::splat(22.0));
-    let toggle = |ui: &mut Ui, x: f32, i: Icon, tip: &str, dim: bool| {
-        let q = small(x);
-        let b = ui.interact(q, ui.scope_id().with((tip, id)), Sense::click());
-        let c = if b.hovered() {
-            Color32::WHITE
-        } else if dim {
-            Color32::from_gray(96)
-        } else {
-            LIME
-        };
-        icon(ui.painter(), q.shrink(3.5), i, c);
-        b.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
-        b.on_hover_text(tip).clicked()
-    };
-    if toggle(ui, 20.0, if l.visible { Icon::Eye } else { Icon::EyeOff }, "Afficher ou masquer", l.visible) {
-        let l = app.doc.scene_mut().layer_mut(id).unwrap();
-        l.visible = !l.visible;
-    }
-    if toggle(ui, 44.0, if l.locked { Icon::Lock } else { Icon::Unlock }, "Verrouiller", !l.locked) {
-        let l = app.doc.scene_mut().layer_mut(id).unwrap();
-        l.locked = !l.locked;
-    }
-    let ic = Rect::from_center_size(pos2(head.left() + 75.0, r.center().y), Vec2::splat(16.0));
-    icon(&p, ic, kind_icon(&l.kind), col);
-    let text = Rect::from_min_max(pos2(head.left() + 90.0, r.top()), head.max);
-    if let Some((_, s)) = app.timeline.rename.as_mut().filter(|x| x.0 == id) {
-        let e = ui.put(text.shrink2(vec2(0.0, 3.0)), TextEdit::singleline(s).font(FontId::proportional(12.5)));
-        e.request_focus();
-        let (ok, no) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-        if ok || e.clicked_elsewhere() {
-            let s = s.trim().to_string();
-            if !s.is_empty() {
-                app.doc.scene_mut().layer_mut(id).unwrap().name = s;
-            }
-            app.timeline.rename = None;
-        } else if no {
-            app.timeline.rename = None;
-        }
-    } else {
-        let c = match (l.visible, on) {
-            (false, _) => Color32::from_gray(100),
-            (_, true) => Color32::WHITE,
-            _ => TEXT,
-        };
-        p.with_clip_rect(text.intersect(ui.clip_rect())).text(
-            text.left_center(),
-            Align2::LEFT_CENTER,
-            &l.name,
-            FontId::proportional(12.5),
-            c,
-        );
-    }
-    nr.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Calque {}", l.name)));
-    nr.dnd_set_drag_payload(Drag::Layer(id));
-    if nr.clicked() || nr.secondary_clicked() {
-        select(app, id);
-    }
-    if nr.double_clicked() {
-        app.timeline.rename = Some((id, l.name.clone()));
-    }
-    nr.context_menu(|ui| stage::layer_menu(app, ui));
-
-    clip(app, ui, &l, r, track, ax, on, col);
-}
-
 /// Choisit un calque ; s'il n'est pas visible à cet instant, on va le voir.
 fn select(app: &mut App, id: u64) {
-    app.doc.sel = Some(id);
+    app.doc.choose(Some(id));
     let t = app.scene_time();
     if let Some(l) = app.doc.layer()
         && l.visible
@@ -763,12 +702,35 @@ fn select(app: &mut App, id: u64) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, on: bool, col: Color32) {
-    let id = l.id;
+/// Le bloc d'un calque sur sa piste. `film` : la règle de toute la vidéo ; `grid` : le pied des pistes, et les pistes.
+fn clip(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, grid: (f32, Grid), track: Rect, film: Axis) {
     let zone = Rect::from_min_max(pos2(track.left() - 3.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
+    let key = |k: &'static str| ui.scope_id().with((k, o.id));
+    let tied = ["barre", "debut", "bout"].iter().any(|k| ui.ctx().is_being_dragged(key(k)));
+    let x = Rangef::new(film.x(o.start), film.x(o.end));
+    if !tied && (o.end <= o.start || x.max < zone.left() || x.min > zone.right() || !ui.is_rect_visible(r)) {
+        return;
+    }
+    // Un geste précédent a pu l'emmener dans une autre partie du film.
+    let Some(part) = app.doc.project.part_of(o.id) else { return };
+    let home = std::mem::replace(&mut app.doc.scene, part);
+    block(app, ui, o, r, grid, zone, film);
+    if app.doc.sel != Some(o.id) {
+        app.doc.scene = if app.doc.project.part_of(o.id) == Some(part) { home } else { app.doc.scene };
+    }
+}
+
+fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid), zone: Rect, whole: Axis) {
+    let id = o.id;
+    let Some(l) = app.doc.scene().layer(id).cloned() else { return };
+    let l = &l;
+    let from = app.doc.project.scene_start(app.doc.scene);
+    let ax = whole.since(from);
+    let (on, col) = (app.doc.sel == Some(id), kind_color(&l.kind));
     let p = ui.painter_at(zone.intersect(ui.clip_rect()));
-    let bar = Rect::from_min_max(pos2(ax.x(l.start), r.top() + 3.0), pos2(ax.x(l.end), r.bottom() - 3.0));
+    // Ce qui dépasse la fin de son plan ne se voit pas.
+    let stop = l.end.min(app.doc.scene().duration).max(l.start);
+    let bar = Rect::from_min_max(pos2(ax.x(l.start), r.top() + 3.0), pos2(ax.x(stop), r.bottom() - 3.0));
     let fill = if l.visible { col.gamma_multiply(if on { 1.0 } else { 0.72 }) } else { CARD };
     p.rect_filled(bar, 6, fill);
     let film = l.take().copied().zip(app.doc.scene().layer(id).and_then(|l| app.doc.video_of(l)).cloned());
@@ -798,8 +760,7 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
         }
     }
 
-    let pass = matches!(l.kind, Kind::Pass(_));
-    if pass {
+    if !roams(l) {
         // La coupe est en son milieu.
         let b = bar.shrink(4.0);
         p.line_segment([b.left_bottom(), b.right_top()], Stroke::new(1.0, Color32::from_white_alpha(90)));
@@ -904,16 +865,14 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     }
 
     // Aimantation sur les repères utiles et les temps de la musique, sinon sur une grille de 0,05 s.
-    let mut marks = vec![0.0, app.doc.scene().duration, app.scene_time()];
-    marks.extend(app.doc.scene().layers.iter().filter(|o| o.id != id).flat_map(|o| [o.start, o.end]));
-    let from = app.doc.project.scene_start(app.doc.scene);
-    let beats = app.timeline.beats.clone();
+    let (marks, beats, head) = (app.timeline.marks.clone(), app.timeline.beats.clone(), app.time);
     let free = ui.input(|i| i.modifiers.shift);
-    let pull = |t: f64| {
-        let beat = beats.near(from + t, ax.px).map(|b| b - from);
-        let mark = || nearest(marks.iter().copied(), t, (6.0 / ax.px) as f64);
-        beat.or_else(mark).filter(|_| !free)
+    // Instants de toute la vidéo.
+    let near = |t: f64| {
+        let all = marks.iter().filter(|m| m.1 != id).map(|m| m.0).chain([head]);
+        beats.near(t, ax.px).or_else(|| nearest(all, t, (6.0 / ax.px) as f64)).filter(|_| !free)
     };
+    let pull = |t: f64| near(from + t).map(|t| t - from);
     let step = if free { 100.0 } else { 20.0 };
     let grid = |t: f64| (t * step).round() / step;
     let snap = |t: f64| pull(t).unwrap_or(grid(t));
@@ -921,6 +880,7 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     let body = ui.interact(bar.intersect(zone), ui.scope_id().with(("barre", id)), Sense::click_and_drag());
     let edge = |x: f32| Rect::from_center_size(pos2(x, r.center().y), vec2(10.0, ROW)).intersect(zone);
     let sense = Sense::click_and_drag();
+    let pass = matches!(l.kind, Kind::Pass(_));
     let mut change: Option<Box<dyn FnOnce(&mut Layer)>> = None;
     let origin = |ui: &Ui, resp: &Response, v: f64| -> f64 {
         // Valeur au début du geste, pour appliquer le déplacement total sans dérive.
@@ -934,12 +894,42 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
     if body.clicked() || body.drag_started() || body.secondary_clicked() {
         app.doc.sel = Some(id);
     }
-    if body.dragged() {
+    if body.double_clicked() && matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_)) {
+        app.focus_text = true;
+    }
+    // Un calque se glisse partout dans la vidéo, d'une piste à l'autre. Chaque image du geste repart du début :
+    // on retient où l'on tient le bloc, et sur quelle piste.
+    let roams = roams(l);
+    let press = |ui: &Ui| ui.input(|i| i.pointer.press_origin()).unwrap_or(r.center());
+    let mouse = ui.ctx().pointer_latest_pos().unwrap_or(r.center());
+    let mut note = None;
+    if body.drag_started() && roams {
+        app.doc.commit();
+        let m = press(ui);
+        ui.data_mut(|d| d.insert_temp(body.id, (whole.t(m.x) - o.start, o.row, g.at(foot, m.y))));
+    }
+    if body.dragged() && roams {
+        app.timeline.pulled = true;
+        if body.total_drag_delta().is_some_and(|d| d != Vec2::ZERO)
+            && let Some((held, row, pressed)) = ui.data(|d| d.get_temp::<(f64, usize, Option<usize>)>(body.id))
+        {
+            let v = whole.t(mouse.x) - held;
+            let to = stick(v, l.len(), near).unwrap_or(grid(v)).max(0.0);
+            let at = g.at(foot, mouse.y);
+            let row = if at == pressed { Some(row) } else { at };
+            app.doc.move_clip(id, to, row);
+            note = Some(if whole.t(zone.right()) > 60.0 { stage::clock(to) } else { format!("{to:.2} s") });
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if body.drag_stopped() {
+        // Il a pu passer au-dessus de tout, hors de la vue.
+        app.timeline.seen = None;
+    } else if body.dragged() {
         let v = origin(ui, &body, l.start) + moved(&body);
         let len = l.len();
         // Une transition se met au milieu de la coupe qu'elle recouvre.
         let cut = || nearest(app.doc.inner_cuts().into_iter(), v + len / 2.0, len / 2.0).filter(|_| !free);
-        let to = if pass { cut().or_else(|| pull(v + len / 2.0)).map(|m| m - len / 2.0) } else { stick(v, len, pull) };
+        let to = cut().or_else(|| pull(v + len / 2.0)).map(|m| m - len / 2.0);
         let s = to.unwrap_or(grid(v)).clamp(0.0, (dur - len).max(0.0));
         change = Some(Box::new(move |l| {
             l.start = s;
@@ -947,16 +937,29 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
         }));
     }
     let left = ui.interact(edge(bar.left()), ui.scope_id().with(("debut", id)), sense);
-    if left.dragged() {
-        let v = snap(origin(ui, &left, l.start) + moved(&left)).clamp(0.0, l.end - 0.1);
-        let mid = (l.start + l.end) / 2.0;
-        change = Some(Box::new(move |l| if pass { spread(l, (mid - v).max(0.0) * 2.0, dur) } else { l.trim_start(v) }));
-    }
     let right = ui.interact(edge(bar.right()), ui.scope_id().with(("bout", id)), sense);
-    if right.dragged() {
-        let v = snap(origin(ui, &right, l.end) + moved(&right)).clamp(l.start + 0.1, dur);
-        let mid = (l.start + l.end) / 2.0;
-        change = Some(Box::new(move |l| if pass { spread(l, (v - mid).max(0.0) * 2.0, dur) } else { l.end = v }));
+    for (side, resp, at) in [(Edge::Start, &left, l.start), (Edge::End, &right, stop)] {
+        if resp.drag_started() {
+            app.doc.commit();
+            let held = whole.t(press(ui).x) - from - at;
+            ui.data_mut(|d| d.insert_temp(resp.id, held));
+        }
+        if !resp.dragged() || resp.total_drag_delta().is_none_or(|d| d.x == 0.0) {
+            continue;
+        }
+        app.timeline.pulled = true;
+        let v = whole.t(mouse.x) - ui.data(|d| d.get_temp::<f64>(resp.id)).unwrap_or_default();
+        let t = near(v).unwrap_or(grid(v));
+        if pass {
+            // Les deux côtés d'une transition vont ensemble.
+            let mid = (l.start + l.end) / 2.0;
+            let half = if side == Edge::Start { mid - (t - from) } else { t - from - mid };
+            change = Some(Box::new(move |l| spread(l, half.max(0.0) * 2.0, dur)));
+        } else if app.doc.stretch_clip(id, side, t) {
+            note = app.doc.layer().map(|l| format!("{:.2} s", l.len()));
+        } else {
+            note = Some("Sa scène finit ici : allonge-la sur la ligne « Fond »".into());
+        }
     }
     let knob = |x: f32, key: &str, tip: &str| {
         let q = Rect::from_center_size(pos2(x, bar.top() + 4.0), vec2(12.0, 12.0)).intersect(zone);
@@ -1059,6 +1062,11 @@ fn clip(app: &mut App, ui: &mut Ui, l: &Layer, r: Rect, track: Rect, ax: Axis, o
         if let Some(l) = app.doc.layer_mut() {
             f(l);
         }
+    }
+    if let Some(s) = note {
+        // Au-dessus de tout : le bloc peut être tout en haut des pistes.
+        let p = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("mesure")));
+        stage::tag(&p, pos2(mouse.x, r.top() - 12.0), &s.replace('.', ","));
     }
     body.context_menu(|ui| stage::layer_menu(app, ui));
 }

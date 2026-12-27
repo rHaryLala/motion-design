@@ -492,7 +492,7 @@ impl Project {
     /// Vidéos gardées au centre qui se voient à l'un de ces instants.
     fn kept(&self, times: impl Iterator<Item = f64>) -> Vec<Kept<'_>> {
         let on = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.center.is_some() && i.video.is_some());
-        if !self.scenes.iter().flat_map(|s| &s.layers).any(on) {
+        if !self.layers().any(on) {
             return Vec::new();
         }
         let mut seen: BTreeSet<u64> = BTreeSet::new();

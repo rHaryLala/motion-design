@@ -96,7 +96,7 @@ impl App {
                 Source::Video(id) => {
                     let v = p.videos.get(&id).filter(|v| v.has_sound())?;
                     let shows = |k: &Kind| matches!(k, Kind::Image(i) if i.asset == id && i.video.is_some());
-                    let l = p.scenes.iter().flat_map(|s| &s.layers).find(|l| shows(&l.kind));
+                    let l = p.layers().find(|l| shows(&l.kind));
                     (l.map_or(v.name.clone(), |l| l.name.clone()), false)
                 }
                 Source::Sound(id) => {

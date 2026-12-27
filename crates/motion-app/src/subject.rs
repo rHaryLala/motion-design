@@ -81,10 +81,12 @@ impl Doc {
         only.pos = vec2(self.project.width as f32 / 2.0, self.project.height as f32 / 2.0).into();
         let mut p = self.project.clone();
         (p.captions, p.grain) = (None, 0.0);
-        let s = &mut p.scenes[self.scene];
-        s.layers = vec![only];
-        (s.camera, s.drift, s.travel) = (None, 0.0, 0.0);
-        (s.background, s.transition.kind) = (Fill::solid(Color::hex(0x121216)), TransitionKind::Cut);
+        p.parts_mut().for_each(|s| s.layers.clear());
+        for s in &mut p.scenes {
+            (s.camera, s.drift, s.travel) = (None, 0.0, 0.0);
+            (s.background, s.transition.kind) = (Fill::solid(Color::hex(0x121216)), TransitionKind::Cut);
+        }
+        p.part_mut(self.scene).layers.push(only);
         Some(p)
     }
 

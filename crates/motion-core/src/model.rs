@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 16;
+pub const FORMAT_VERSION: u32 = 17;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -866,6 +866,9 @@ pub struct Layer {
     /// Collé à l'écran : la caméra ne le fait pas bouger.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still: bool,
+    /// Piste de la timeline où on l'a posé, depuis le bas. Rien : la plus basse où il y a de la place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<u8>,
 
     pub pos: Anim<Vec2>,
     /// 1 = 100 %.
@@ -1025,6 +1028,7 @@ impl Layer {
             depth: None,
             away: 0.0,
             still: false,
+            track: None,
             pos: vec2(0.0, 0.0).into(),
             scale: vec2(1.0, 1.0).into(),
             rot: 0.0.into(),
@@ -2133,6 +2137,9 @@ pub struct Project {
     pub height: u32,
     pub fps: u32,
     pub scenes: Vec<Scene>,
+    /// Ce qui passe par-dessus toutes les scènes, compté depuis le début de la vidéo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<Box<Scene>>,
     /// Grain de papier sur toute l'image, 0..1.
     #[serde(default)]
     pub grain: f32,
@@ -2197,6 +2204,7 @@ impl Project {
             height,
             fps: 30,
             scenes: Vec::new(),
+            whole: None,
             grain: 0.0,
             assets: BTreeMap::new(),
             sounds: Vec::new(),
@@ -2217,12 +2225,13 @@ impl Project {
         p
     }
 
-    /// Scènes visibles à l'instant `t` de la scène `i`, chacune avec son propre instant.
+    /// Parties visibles à l'instant `t` de la scène `i`, chacune avec son propre instant.
     pub(crate) fn shown_at(&self, i: usize, t: f64) -> impl Iterator<Item = (&Scene, f64)> {
         let s = &self.scenes[i];
         // Pendant la transition, on voit aussi la première image de la scène suivante.
         let next = self.scenes.get(i + 1).filter(|_| t >= s.duration - s.transition.dur as f64 - 1e-6);
-        [(s, t)].into_iter().chain(next.map(|s| (s, 0.0)))
+        let over = self.whole.as_deref().map(|w| (w, self.scene_start(i) + t));
+        [(s, t)].into_iter().chain(next.map(|s| (s, 0.0))).chain(over)
     }
 
     /// Passe en revue les vidéos visibles à ces instants : rang de l'instant, calque, vidéo, image montrée.
@@ -2304,7 +2313,7 @@ impl Project {
     /// Photos dont il faut effacer quelque chose.
     pub fn smudged(&self) -> Vec<(&Arc<Asset>, &Wipe)> {
         let mut out = Vec::new();
-        for l in self.scenes.iter().flat_map(|s| &s.layers).filter(|l| l.visible) {
+        for l in self.layers().filter(|l| l.visible) {
             if let Kind::Image(i) = &l.kind
                 && let (None, Some(w), Some(a)) = (&i.video, i.wipe.as_ref().filter(|w| !w.is_idle()), self.assets.get(&i.asset))
             {
@@ -2316,7 +2325,7 @@ impl Project {
 
     /// Photos dont il faut reconnaître le sujet.
     pub fn subjects(&self) -> Vec<&Arc<Asset>> {
-        let layers = self.scenes.iter().flat_map(|s| &s.layers).filter(|l| l.visible);
+        let layers = self.layers().filter(|l| l.visible);
         let ids: BTreeSet<u64> = layers
             .filter_map(|l| match &l.kind {
                 Kind::Image(i) if i.video.is_none() && (i.cut.mode == CutMode::Auto || i.center.as_ref().is_some_and(|c| c.marks.is_empty())) => Some(i.asset),
@@ -2331,6 +2340,7 @@ impl Project {
         (self.width, self.height, self.fps) == (o.width, o.height, o.fps)
             && self.grain == o.grain
             && self.scenes == o.scenes
+            && self.whole == o.whole
             && self.assets.keys().eq(o.assets.keys())
             && self.videos == o.videos
             && self.captions == o.captions
@@ -2352,7 +2362,7 @@ impl Project {
     }
 
     pub fn scene_start(&self, i: usize) -> f64 {
-        self.scenes[..i].iter().map(|s| s.duration).sum()
+        self.scenes.get(..i).map_or(0.0, |all| all.iter().map(|s| s.duration).sum())
     }
 
     /// Scène affichée à l'instant `t` de la vidéo, et temps écoulé dans cette scène.
@@ -2484,7 +2494,7 @@ impl Project {
     /// Couleurs du projet, sans doublon, de la plus utilisée à la moins utilisée.
     pub fn palette(&self) -> Vec<Color> {
         let mut seen: Vec<(Color, usize)> = Vec::new();
-        for s in &self.scenes {
+        for (_, s) in self.parts() {
             s.clone().for_each_color(&mut |c| match seen.iter_mut().find(|(o, _)| o == c) {
                 Some(e) => e.1 += 1,
                 None => seen.push((*c, 1)),
@@ -2496,7 +2506,7 @@ impl Project {
 
     /// Remplace une couleur partout où elle est utilisée. Ses versions translucides la suivent, aussi transparentes.
     pub fn replace_color(&mut self, from: Color, to: Color) {
-        for s in &mut self.scenes {
+        for s in self.parts_mut() {
             s.for_each_color(&mut |c| {
                 if *c == from {
                     *c = to;
@@ -2515,7 +2525,7 @@ impl Project {
             return;
         }
         let k = (nw / ow).min(nh / oh);
-        for l in self.scenes.iter_mut().flat_map(|s| &mut s.layers) {
+        for l in self.parts_mut().flat_map(|s| &mut s.layers) {
             // Les éléments plein cadre continuent de couvrir tout le cadre.
             let covers = |z: Vec2| z.x >= ow * 0.98 && z.y >= oh * 0.98;
             let full = match &l.kind {
@@ -2555,9 +2565,7 @@ impl Project {
     /// Retire les images et les sons qui ne sont plus utilisés nulle part.
     pub fn drop_unused_assets(&mut self) {
         let used: Vec<u64> = self
-            .scenes
-            .iter()
-            .flat_map(|s| &s.layers)
+            .layers()
             .filter_map(|l| match &l.kind {
                 Kind::Image(i) => Some(i.asset),
                 Kind::Banner(b) => b.logo,
@@ -2584,8 +2592,7 @@ impl Project {
     /// Vidéos montrées quelque part dont le fichier est introuvable.
     pub fn lost_videos(&self) -> Vec<(u64, Arc<Video>)> {
         let used = |id: u64| {
-            let mut all = self.scenes.iter().flat_map(|s| &s.layers);
-            all.any(|l| l.visible && matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.asset == id))
+            self.layers().any(|l| l.visible && matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.asset == id))
         };
         self.videos.iter().filter(|(id, v)| v.is_lost() && used(**id)).map(|(id, v)| (*id, v.clone())).collect()
     }
@@ -2633,7 +2640,8 @@ impl Project {
             let id = self.new_id();
             self.scenes.push(Scene::new(id, "Scène 1", 5.0, Fill::solid(Color::WHITE)));
         }
-        for s in &mut self.scenes {
+        let size = (self.width as f32, self.height as f32);
+        for s in self.parts_mut() {
             s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
             s.layers.iter_mut().filter_map(Layer::take_mut).for_each(Take::sanitize);
             let sane = |v: f32, r: std::ops::RangeInclusive<f32>| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0 };
@@ -2662,17 +2670,18 @@ impl Project {
                     _ => {}
                 }
             }
-            follow::sanitize(s, (self.width as f32, self.height as f32));
+            follow::sanitize(s, size);
         }
-        let ids = self.scenes.iter().flat_map(|s| s.layers.iter().map(|l| l.id).chain([s.id]));
         self.sounds.retain(|s| self.audios.contains_key(&s.audio));
         self.sounds.iter_mut().for_each(Sound::sanitize);
         self.captions.iter_mut().for_each(Track::sanitize);
+        let ids = self.parts().flat_map(|(_, s)| s.layers.iter().map(|l| l.id).chain([s.id]));
         let ids = ids.chain(self.captions.iter().flat_map(|t| t.items.iter().map(|c| c.id)));
         let ids = ids.chain(self.sounds.iter().map(|s| s.id)).chain(self.audios.keys().copied());
         let max = ids.chain(self.assets.keys().chain(self.videos.keys()).copied()).max();
         self.version = FORMAT_VERSION;
         self.next_id = self.next_id.max(max.unwrap_or(0) + 1);
+        self.place_whole();
         self.place_cues();
     }
 

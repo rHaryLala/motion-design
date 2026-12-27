@@ -70,7 +70,7 @@ impl Project {
     /// Couleur principale : la plus franche de la famille de couleurs la plus présente, ou celle qu'on a choisie.
     pub fn accent(&self) -> Option<Color> {
         let mut all: Vec<(Color, usize)> = Vec::new();
-        for s in &self.scenes {
+        for (_, s) in self.parts() {
             s.clone().for_each_color(&mut |c| {
                 let c = c.alpha(255);
                 match all.iter_mut().find(|(o, _)| *o == c) {
@@ -119,7 +119,7 @@ impl Project {
             swaps.push((base, new));
             moves.push((c, new));
         }
-        for s in &mut self.scenes {
+        for s in self.parts_mut() {
             s.for_each_color(&mut |c| {
                 if let Some(m) = moves.iter().find(|m| m.0 == c.alpha(255)) {
                     *c = m.1.alpha(c.a);

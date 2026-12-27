@@ -176,8 +176,7 @@ impl App {
             self.doc.delete(self.scene_time());
         }
         if paste {
-            let t = self.scene_time();
-            self.doc.paste(t);
+            self.paste();
         }
     }
 

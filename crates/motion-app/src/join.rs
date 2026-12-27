@@ -47,6 +47,9 @@ impl Doc {
     /// Les endroits où cette transition peut aller, et leur instant dans la scène affichée.
     pub fn joints(&self, kind: TransitionKind) -> Vec<(f64, Joint)> {
         let mut all: Vec<(f64, Joint)> = Vec::new();
+        if self.scene == WHOLE {
+            return all;
+        }
         if self.scene > 0 {
             all.push((0.0, Joint::Scenes(self.scene - 1)));
         }

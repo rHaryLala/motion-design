@@ -63,7 +63,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     Frame::new().inner_margin(Margin { left: 12, right: 6, top: 10, bottom: 0 }).show(ui, |ui| {
         // Deux rangées : ce qu'on pose dans la vidéo, puis ce qui l'anime et l'habille.
         let tabs: [&[(Tab, &str)]; 2] = [
-            &[(Tab::Scenes, "Scènes"), (Tab::Elements, "Éléments"), (Tab::Passes, "Transitions")],
+            &[(Tab::Scenes, "Modèles"), (Tab::Elements, "Éléments"), (Tab::Passes, "Transitions")],
             &[(Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Sounds, "Sons"), (Tab::Captions, "Sous-titres")],
         ];
         ui.scope(|ui| {
@@ -103,7 +103,7 @@ fn hint(ui: &mut Ui, s: &str) {
 }
 
 fn scenes(app: &mut App, ui: &mut Ui) {
-    hint(ui, "Glisse un modèle dans la bande des scènes, ou clique pour l'ajouter après la scène affichée.");
+    hint(ui, "Glisse un modèle sur la timeline, ou clique pour l'ajouter après la scène affichée.");
     let a = app.doc.aspect();
     let cols = if a == Aspect::Wide { 2 } else { 3 };
     for g in templates::GROUPS {
@@ -224,7 +224,7 @@ fn effects(app: &mut App, ui: &mut Ui) {
 }
 
 fn passes(app: &mut App, ui: &mut Ui) {
-    hint(ui, "Clique, ou glisse une transition : entre deux scènes, ou sur une coupe dans la timeline. Elle va toute seule à l'endroit le plus proche.");
+    hint(ui, "Clique, ou glisse une transition sur la timeline : entre deux scènes, ou sur une coupe. Elle va toute seule à l'endroit le plus proche.");
     ui.add_space(2.0);
     switch(ui, "Avec son bruitage", &mut app.library.noisy);
     for (name, list) in TransitionKind::GROUPS {

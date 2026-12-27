@@ -149,7 +149,6 @@ pub enum Drag {
     Camera(Option<Move>),
     /// Une transition, entre deux scènes ou sur une coupe.
     Pass(TransitionKind),
-    Layer(u64),
     Scene(u64),
     /// Un bruitage du logiciel, ou un de « Mes sons ».
     Sfx(Sfx),
@@ -167,7 +166,6 @@ impl Drag {
             Drag::Template(i) => templates::ALL[*i].name.into(),
             Drag::Camera(m) => format!("Caméra : {}", m.map_or("Libre", Move::label)),
             Drag::Pass(k) => k.label().into(),
-            Drag::Layer(_) => "Calque".into(),
             Drag::Scene(_) => "Scène".into(),
             Drag::Sfx(s) => s.label().into(),
             Drag::Mine(_) => "Mon son".into(),
@@ -197,7 +195,7 @@ fn soft_shadow(u: f32) -> Shadow {
 pub struct Doc {
     pub project: Project,
     pub path: Option<PathBuf>,
-    /// Scène affichée, et calque, son ou sous-titre choisi.
+    /// Partie du film où l'on travaille (une scène, ou `WHOLE`), et calque, son ou sous-titre choisi.
     pub scene: usize,
     pub sel: Option<u64>,
     /// Quand la voix d'un sous-titre est coupée ou passe deux fois : le morceau choisi.
@@ -286,11 +284,11 @@ impl Doc {
     // ------------------------------------------------------------ accès
 
     pub fn scene(&self) -> &Scene {
-        &self.project.scenes[self.scene]
+        self.project.part(self.scene)
     }
 
     pub fn scene_mut(&mut self) -> &mut Scene {
-        &mut self.project.scenes[self.scene]
+        self.project.part_mut(self.scene)
     }
 
     pub fn layer(&self) -> Option<&Layer> {
@@ -308,11 +306,33 @@ impl Doc {
             let id = self.project.new_id();
             self.project.scenes.push(Scene::new(id, "Scène 1", 3.0, Fill::solid(Color::hex(0xF1E3C6))));
         }
-        self.scene = self.scene.min(self.project.scenes.len() - 1);
+        self.project.place_whole();
+        // Ce qui est choisi a pu changer de partie, après une annulation par exemple.
+        if let Some(id) = self.sel.filter(|_| self.layer().is_none()) {
+            self.enter(id);
+        }
+        if self.scene != WHOLE {
+            self.scene = self.scene.min(self.project.scenes.len() - 1);
+        } else if self.project.whole.is_none() {
+            self.scene = 0;
+        }
         self.keep_joined();
         self.project.place_cues();
         if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() && self.camera().is_none() {
             self.sel = None;
+        }
+    }
+
+    /// Choisit un calque, dans la partie du film où il se trouve.
+    pub fn choose(&mut self, id: Option<u64>) {
+        self.sel = id;
+        id.iter().for_each(|id| self.enter(*id));
+    }
+
+    /// Va dans la partie du film où se trouve ce calque.
+    pub fn enter(&mut self, id: u64) {
+        if let Some(i) = self.project.part_of(id) {
+            self.scene = i;
         }
     }
 
@@ -345,6 +365,11 @@ impl Doc {
     /// Range l'état courant dans la dernière étape.
     pub fn absorb(&mut self) {
         self.committed = self.project.clone();
+    }
+
+    /// Remet le montage comme avant le geste en cours : chaque image du geste se calcule depuis là.
+    pub(crate) fn rewind(&mut self) {
+        (self.project.scenes, self.project.whole) = (self.committed.scenes.clone(), self.committed.whole.clone());
     }
 
     /// Revient à la dernière étape.
@@ -381,7 +406,7 @@ impl Doc {
 
     /// Durée de la scène affichée avant le geste en cours.
     pub fn settled_duration(&self) -> f64 {
-        self.committed.scenes.get(self.scene).map_or(self.scene().duration, |s| s.duration)
+        if self.scene == WHOLE { self.committed.duration() } else { self.committed.part(self.scene.min(self.committed.scenes.len() - 1)).duration }
     }
 
     pub fn dirty(&self) -> bool {
@@ -521,7 +546,7 @@ impl Doc {
     /// Le même projet, où ce calque garde son fond.
     pub fn with_background(&self, id: u64) -> Project {
         let mut p = self.project.clone();
-        if let Some(Kind::Image(i)) = p.scenes[self.scene].layer_mut(id).map(|l| &mut l.kind) {
+        if let Some(Kind::Image(i)) = p.part_mut(self.scene).layer_mut(id).map(|l| &mut l.kind) {
             i.cut.mode = CutMode::Keep;
         }
         p
@@ -530,7 +555,7 @@ impl Doc {
     /// Le même projet, où ce calque est caché.
     pub fn without(&self, id: u64) -> Project {
         let mut p = self.project.clone();
-        if let Some(l) = p.scenes[self.scene].layer_mut(id) {
+        if let Some(l) = p.part_mut(self.scene).layer_mut(id) {
             l.visible = false;
         }
         p
@@ -820,6 +845,12 @@ impl Doc {
         self.vivid().unwrap_or(Color::hex(0xFF7A1A))
     }
 
+    /// Vrai si une vidéo remplit déjà l'image de la scène ouverte.
+    pub fn backed_by_video(&self) -> bool {
+        let p = &self.project;
+        self.scene().layers.iter().any(|l| self.video_of(l).is_some() && scene::covers(p, l, l.rest_time() - l.start))
+    }
+
     fn vivid(&self) -> Option<Color> {
         let vivid = |c: &Color| c.r.max(c.g).max(c.b) as i32 - c.r.min(c.g).min(c.b) as i32;
         let all = self.project.palette();
@@ -999,6 +1030,7 @@ impl Doc {
 
     /// Dernier morceau de la vidéo choisie, et l'instant où la scène peut finir avec lui.
     pub fn film_end(&self) -> Option<(u64, f64)> {
+        self.scene().layer(self.sel?).filter(|_| self.scene != WHOLE)?;
         self.scene().film_end(self.layer()?.id, self.video()?.duration)
     }
 
@@ -1052,6 +1084,7 @@ impl Doc {
             if let Some(c) = &mut self.scene_mut().camera {
                 c.focus.retain(|f| f.on != id);
             }
+            self.keep_rows();
             self.project.unhook_from(self.scene, &[id], now);
             self.scene_mut().layers.retain(|l| l.id != id);
             self.project.sounds.retain(|s| s.id != id);
@@ -1143,17 +1176,18 @@ impl Doc {
         let at = t - self.project.scene_start(self.scene);
         let (dur, video) = (self.scene().duration, self.project.duration());
         if let Some(l) = self.layer_mut() {
-            match edge {
-                _ if l.locked => {}
-                // Les deux côtés d'une transition vont ensemble.
-                e if matches!(l.kind, Kind::Pass(_)) => {
-                    let mid = (l.start + l.end) / 2.0;
-                    let half = if e == Edge::Start { mid - at } else { at - mid };
-                    crate::join::spread(l, half.max(0.0) * 2.0, dur);
-                }
-                Edge::Start => l.trim_start(at.clamp(0.0, l.end - 0.1)),
-                Edge::End => l.end = at.clamp(l.start + 0.1, dur),
+            if l.locked {
+                return;
             }
+            if crate::track::roams(l) {
+                let id = l.id;
+                self.trim_clip(id, edge, t);
+                return;
+            }
+            // Les deux côtés d'une transition vont ensemble.
+            let mid = (l.start + l.end) / 2.0;
+            let half = if edge == Edge::Start { mid - at } else { at - mid };
+            crate::join::spread(l, half.max(0.0) * 2.0, dur);
         } else if let Some(s) = self.sound().cloned() {
             let Some(a) = self.project.audios.get(&s.audio).cloned() else { return };
             let total = a.duration();
@@ -1178,7 +1212,13 @@ impl Doc {
         let start = if edge == Edge::Start { t } else { t - (b - a) };
         let from = self.project.scene_start(self.scene);
         let (dur, video) = (self.scene().duration, self.project.duration());
-        if let Some(l) = self.layer_mut() {
+        if let Some(l) = self.layer().filter(|l| crate::track::roams(l)) {
+            let (id, locked) = (l.id, l.locked);
+            let row = crate::track::places(&self.project).iter().find(|p| p.id == id).map(|p| p.row);
+            if !locked {
+                self.put_clip(id, start, row);
+            }
+        } else if let Some(l) = self.layer_mut() {
             if !l.locked {
                 let len = l.len();
                 l.start = (start - from).clamp(0.0, (dur - len).max(0.0));
@@ -1199,12 +1239,11 @@ impl Doc {
         self.project.captions.as_ref().is_some_and(|t| t.locked)
     }
 
-    /// Tous les endroits où quelque chose commence ou finit : scènes, calques de la scène affichée, sous-titres.
+    /// Tous les endroits où quelque chose commence ou finit : scènes, calques, sous-titres.
     pub fn cuts(&self) -> Vec<f64> {
         let p = &self.project;
-        let from = p.scene_start(self.scene);
         let mut out: Vec<f64> = (0..p.scenes.len()).map(|i| p.scene_start(i)).chain([p.duration()]).collect();
-        out.extend(self.scene().layers.iter().flat_map(|l| [from + l.start, from + l.end]));
+        out.extend(crate::track::places(p).iter().filter(|o| o.end > o.start).flat_map(|o| [o.start, o.end]));
         out.extend(p.subtitles().iter().flat_map(|s| [s.start, s.end]));
         out.sort_by(f64::total_cmp);
         out.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
@@ -1371,6 +1410,7 @@ impl Doc {
         self.sel = Some(id);
         self.scene_mut().layers.push(l);
         self.come_front(id);
+        self.settle_pasted(id, self.project.scene_start(self.scene) + t);
     }
 
     // ------------------------------------------------------------ sous-titres
@@ -2640,11 +2680,12 @@ mod tests {
         d.bring(Edge::End, 9.0);
         assert_eq!(d.extent(), Some((6.0, 9.0)));
         d.bring(Edge::Start, 9.5);
-        assert_eq!(d.extent(), Some((7.0, 10.0)));
+        // Au-delà de la fin, la vidéo s'allonge.
+        assert_eq!((d.extent(), d.project.duration()), (Some((9.5, 12.5)), 12.5));
         d.layer_mut().unwrap().locked = true;
-        d.trim(Edge::Start, 8.0);
+        d.trim(Edge::Start, 11.0);
         d.bring(Edge::Start, 0.0);
-        assert_eq!(d.extent(), Some((7.0, 10.0)));
+        assert_eq!(d.extent(), Some((9.5, 12.5)));
         // Un son, compté sur toute la vidéo.
         let s = d.add_sound(noise(6.0), None, 0.0);
         d.sel = Some(s);
@@ -2653,7 +2694,7 @@ mod tests {
         assert_eq!((d.sound().unwrap().offset, d.extent()), (1.0, Some((1.0, 4.0))));
         d.bring(Edge::Start, 3.0);
         assert_eq!((d.sound().unwrap().offset, d.extent()), (1.0, Some((3.0, 6.0))));
-        assert_eq!(d.cuts(), [0.0, 7.0, 10.0]);
+        assert_eq!(d.cuts(), [0.0, 9.5, 12.5]);
     }
 
     #[test]

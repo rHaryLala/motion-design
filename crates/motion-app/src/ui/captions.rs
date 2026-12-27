@@ -301,19 +301,14 @@ fn grip(bars: &[(usize, Rangef)], x: f32) -> Option<(usize, Part)> {
 fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
     let zone = Rect::from_min_max(pos2(track.left() - 3.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
     let p = ui.painter_at(zone);
-    let from = app.doc.project.scene_start(app.doc.scene);
     let resp = ui.interact(zone, Id::unique("blocs des sous-titres"), Sense::click_and_drag());
-    drag(app, ui, &resp, zone, ax, from);
+    drag(app, ui, &resp, zone, ax);
 
     let all = list(app);
-    let bars = spans(&all, ax, from, zone);
+    let bars = spans(&all, ax, zone);
     let over = resp.hover_pos().and_then(|m| grip(&bars, m.x)).filter(|_| app.captions.held.is_none());
     let t = app.doc.project.captions.as_ref().unwrap();
     let (locked, base) = (t.locked, if t.shown { CAPTION } else { Color32::from_gray(110) });
-    if bars.is_empty() {
-        let at = pos2(track.left() + 7.0, r.center().y);
-        p.text(at, Align2::LEFT_CENTER, "Aucun dans cette scène", FontId::proportional(11.5), Color32::from_gray(110));
-    }
     for (i, x) in &bars {
         let s = &all[*i];
         let on = chosen(app, s);
@@ -334,7 +329,7 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
         if on {
             p.rect_stroke(bar, 5, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
             // Où commence chaque mot : là où un bord s'aimante et où l'on peut couper.
-            for w in s.said.iter().skip(1).map(|w| ax.x(w[0] - from)).filter(|x| bar.width() > 9.0 * s.said.len() as f32 && bar.x_range().contains(*x)) {
+            for w in s.said.iter().skip(1).map(|w| ax.x(w[0])).filter(|x| bar.width() > 9.0 * s.said.len() as f32 && bar.x_range().contains(*x)) {
                 p.vline(w, Rangef::new(bar.bottom() - 6.0, bar.bottom() - 1.5), Stroke::new(1.0, Color32::from_white_alpha(170)));
             }
         }
@@ -346,11 +341,11 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
     if let Some(h) = &app.captions.held
         && let Some(s) = app.doc.shown()
     {
-        let n = if h.part == Part::Body { format!("{:.2} s", s.start - from) } else { format!("{:.2} s", s.end - s.start) };
+        let n = if h.part == Part::Body { format!("{:.2} s", s.start) } else { format!("{:.2} s", s.end - s.start) };
         let x = match h.part {
-            Part::Body => (ax.x(s.start - from) + ax.x(s.end - from)) / 2.0,
-            Part::Side(Edge::Start) => ax.x(s.start - from) + 28.0,
-            Part::Side(Edge::End) => ax.x(s.end - from) - 28.0,
+            Part::Body => (ax.x(s.start) + ax.x(s.end)) / 2.0,
+            Part::Side(Edge::Start) => ax.x(s.start) + 28.0,
+            Part::Side(Edge::End) => ax.x(s.end) - 28.0,
         };
         let g = p.layout_no_wrap(n.replace('.', ","), FontId::new(12.0, bold()), DARK);
         let q = Rect::from_center_size(pos2(x.clamp(zone.left() + 30.0, zone.right() - 30.0), r.center().y), g.size() + vec2(12.0, 6.0));
@@ -371,7 +366,7 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
             }
             Some((i, _)) => app.choose_caption(&all[i]),
             None if resp.double_clicked() && !locked => {
-                let at = resp.interact_pointer_pos().map_or(app.time, |m| from + ax.t(m.x));
+                let at = resp.interact_pointer_pos().map_or(app.time, |m| ax.t(m.x));
                 app.add_caption(at);
             }
             None => app.doc.sel = None,
@@ -386,20 +381,20 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
 }
 
 /// Place à l'écran des sous-titres qui se voient dans cette zone.
-fn spans(all: &[Shown], ax: Axis, from: f64, zone: Rect) -> Vec<(usize, Rangef)> {
-    let one = |s: &Shown| Rangef::new(ax.x(s.start - from), ax.x(s.end - from));
+fn spans(all: &[Shown], ax: Axis, zone: Rect) -> Vec<(usize, Rangef)> {
+    let one = |s: &Shown| Rangef::new(ax.x(s.start), ax.x(s.end));
     let bars = all.iter().enumerate().map(|(i, s)| (i, one(s)));
     bars.filter(|(_, b)| b.max > zone.left() && b.min < zone.right()).collect()
 }
 
 /// Glisser un bloc ou tirer un de ses bords.
-fn drag(app: &mut App, ui: &Ui, resp: &Response, zone: Rect, ax: Axis, from: f64) {
+fn drag(app: &mut App, ui: &Ui, resp: &Response, zone: Rect, ax: Axis) {
     let locked = app.doc.project.captions.as_ref().is_some_and(|t| t.locked);
     if resp.drag_started_by(PointerButton::Primary) && !locked {
         // L'endroit où l'on a appuyé : une souris rapide a déjà quitté le bord.
         let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
         let all = list(app);
-        let found = press.and_then(|m| grip(&spans(&all, ax, from, zone), m.x));
+        let found = press.and_then(|m| grip(&spans(&all, ax, zone), m.x));
         if let (Some((i, part)), Some(track)) = (found, app.doc.project.captions.clone()) {
             let s = &all[i];
             let at = if part == Part::Side(Edge::End) { s.end } else { s.start };
@@ -412,6 +407,7 @@ fn drag(app: &mut App, ui: &Ui, resp: &Response, zone: Rect, ax: Axis, from: f64
     if resp.dragged()
         && let Some(h) = &app.captions.held
     {
+        app.timeline.pulled = true;
         let p = &mut app.doc.project;
         let mut marks = vec![0.0, app.time, p.duration()];
         marks.extend((0..p.scenes.len()).map(|i| p.scene_start(i)));
