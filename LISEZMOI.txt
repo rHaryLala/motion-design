@@ -13,7 +13,7 @@ POUR COMMENCER
    dans l'image ou dans la timeline.
 4. Range les calques et les scènes en les glissant.
 5. Ajoute tes vidéos : clique sur « Vidéo », ou glisse le fichier sur l'image.
-6. Glisse un bruitage de l'onglet « Sons » sur un titre, ou entre deux scènes.
+6. Glisse une transition entre deux scènes, puis un bruitage de l'onglet « Sons » sur un titre.
 7. Ajoute ta musique : clique sous les calques, ou glisse le fichier depuis l'Explorateur.
 8. Clique sur « Sous-titres automatiques », au-dessus des calques : le logiciel écrit ce que dit la voix.
 9. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
@@ -32,6 +32,8 @@ Les textes à changer se reconnaissent : « Prénom Nom », « 00 mois », « 20
 Les modèles des quatre premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
 Six modèles Zurcher sont filmés par une caméra : « Événement » (portes ouvertes), « Tournoi », « Campus en vol »,
 « Journal du campus », « Histoire » et « Diplômés ». Tes projets déjà enregistrés ne changent pas.
+« 2026 → 2027 » brûle l'année qui finit : les années et le message se changent dans « Textes de la scène ».
+« Campus en pop-up » : chaque personne surgit, découpée. Remplace les photos par les tiennes.
 Pour enchaîner plusieurs modèles dans une vidéo : onglet « Scènes », glisse-les dans la bande des scènes.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
 Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
@@ -79,6 +81,20 @@ Compte quelques secondes. Le décor caché derrière la personne est deviné : s
 cela ne se voit pas ; sur un motif régulier, garde un mouvement léger.
 Si tu remplaces la photo, le décor se refait tout seul.
 Cela marche sur les photos, pas sur les vidéos.
+
+LES TRANSITIONS
+Onglet « Transitions » : dix-huit transitions du moment, plus les simples. Passe la souris dessus pour les voir bouger.
+Entre deux scènes : glisse-la entre leurs deux vignettes, en bas.
+Dans une scène, là où une photo ou une vidéo en remplace une autre : glisse-la sur la timeline, près de la coupe.
+Elle s'y colle, et devient un calque : tire ses bords pour la rendre plus longue, elle reste au milieu de la coupe.
+Si tu déplaces la coupe, elle la suit. Ce qui est placé au-dessus d'elle (un titre, un logo) n'est pas touché.
+Une vidéo d'un seul morceau : coupe-la d'abord en deux (Ctrl+K), puis pose la transition sur la coupe.
+Un simple clic la pose toute seule à l'endroit le plus proche de la tête de lecture.
+À droite, ou en cliquant sur la pastille entre deux scènes : le style, le sens, la couleur, la durée, le bruitage.
+« Pop-up » : la personne ou l'objet du plan suivant surgit, découpé, puis son décor arrive derrière.
+Le logiciel fait la découpe tout seul, en quelques secondes la première fois. Choisis un plan où le sujet est net
+et bien visible ; sinon, c'est l'image entière qui surgit, comme une photo.
+« Avec son bruitage », en haut de l'onglet, ajoute ou non le son qui va avec.
 
 L'EFFET MOSAÏQUE
 - entre deux scènes, choisis la transition « Mosaïque » : la scène suivante arrive par carreaux ;
@@ -180,7 +196,7 @@ Pour un bon résultat : un sujet net, bien éclairé, qui se distingue du fond. 
 Prévois environ 1,5 Go de mémoire libre pendant le détourage d'une photo.
 
 LES BRUITAGES
-Onglet « Sons » : clique sur un bruitage pour l'écouter, glisse-le pour le poser. Les 16 sons sont libres de droits.
+Onglet « Sons » : clique sur un bruitage pour l'écouter, glisse-le pour le poser. Les 19 sons sont libres de droits.
 Sur un titre ou une photo : il tombe pile à l'arrivée, puis le suit si tu le déplaces, le copies ou le supprimes.
 Dans la timeline, lâche-le au bout de la barre d'un calque pour marquer son départ.
 Entre deux scènes : il accompagne le passage. Sur la ligne du bas, ou avec « + » : il se place où tu veux.

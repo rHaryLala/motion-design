@@ -15,6 +15,7 @@ mod filmed;
 mod hooks;
 mod intros;
 mod journey;
+mod passes;
 mod reel;
 mod school;
 mod stories;
@@ -73,6 +74,18 @@ pub const ALL: &[Template] = &[
         about: "La mise au point passe d'un diplômé à l'autre, puis son portrait",
         group: "Université Zurcher",
         build: |a| project("Diplômés", a, &[filmed::trio, school::graduate]),
+    },
+    Template {
+        name: "2026 → 2027",
+        about: "L'année qui finit brûle et laisse apparaître la nouvelle",
+        group: "Université Zurcher",
+        build: |a| project("2026 → 2027", a, &[passes::old_year, passes::new_year]),
+    },
+    Template {
+        name: "Campus en pop-up",
+        about: "Chaque personne surgit, découpée, sur l'image d'avant",
+        group: "Université Zurcher",
+        build: |a| project("Campus en pop-up", a, &[passes::popup, passes::popup, passes::popup, passes::popup]),
     },
     Template {
         name: "Pensée de la semaine",

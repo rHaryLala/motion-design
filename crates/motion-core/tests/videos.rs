@@ -696,7 +696,7 @@ fn an_export_reads_a_video_cut_in_pieces_without_starting_over() {
     let mut p = project(&file("images-b.mp4"), 1.0);
     // Deux moments de la même vidéo d'une scène à l'autre, avec un fondu entre les deux, puis une boucle.
     p.scenes[0].layers.push(clip(2, 50, 0.0, 1.0, Take { from: 1.0, ..Take::default() }));
-    p.scenes[0].transition = Transition { kind: TransitionKind::Panel, dir: motion_core::Dir::Up, dur: 0.3 };
+    p.scenes[0].transition = Transition { kind: TransitionKind::Panel, dir: motion_core::Dir::Up, dur: 0.3, color: None };
     let mut b = Scene::new(3, "b", 2.0, Fill::solid(Color::hex(0x000000)));
     let looped = Take { from: 1.5, looped: true, muted: true, ..Take::default() };
     b.layers.push(clip(4, 50, 0.0, 2.0, looped));
