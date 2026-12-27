@@ -35,11 +35,12 @@ Le bouton « ? » a une page pour chacun des deux : ce que tu cherches, et où c
 La touche S ne coupe plus : elle montre « Échelle », comme dans After Effects.
 
 LES MODÈLES
-Ils sont rangés par famille : Université Zurcher, Intros de logo, Hooks, Histoires, Affiches, Titres, News.
+Ils sont rangés par famille : Université Zurcher, À poser sur ta vidéo,
+Intros de logo, Hooks, Histoires, Affiches, Titres, News.
 Les photos sont des exemples : clique dessus, puis « Remplacer la photo ». La tienne prend sa place,
 dans le même cadre et avec le même mouvement.
 Les textes à changer se reconnaissent : « Prénom Nom », « 00 mois », « 20XX »…
-Les modèles des quatre premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
+Les modèles des cinq premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
 Six modèles Zurcher sont filmés par une caméra : « Événement » (portes ouvertes), « Tournoi », « Campus en vol »,
 « Journal du campus », « Histoire » et « Diplômés ». Tes projets déjà enregistrés ne changent pas.
 « 2026 → 2027 » brûle l'année qui finit : les années et le message se changent dans « Textes de la scène ».
@@ -47,6 +48,26 @@ Six modèles Zurcher sont filmés par une caméra : « Événement » (portes ou
 Pour enchaîner plusieurs modèles dans une vidéo : onglet « Scènes », glisse-les dans la bande des scènes.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
 Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
+
+À POSER SUR TA VIDÉO
+Sept modèles sobres, pour une vidéo où quelqu'un parle : « Question d'ouverture », « D'une année à l'autre »,
+« Mots clés », « Points clés », « Thème de l'année », « Verset » et « Carte de vœux ».
+1. Mets ta vidéo dans le projet, en grand : elle doit remplir l'image.
+2. Place la tête de lecture à l'instant où la personne dit la phrase.
+3. Onglet « Scènes » : clique sur le modèle, ou glisse-le sur l'image.
+Ta vidéo et la voix continuent dessous, et sa durée ne change pas. Une caméra 3D fait glisser les textes devant elle.
+Double-clique sur un texte pour le changer. Pour tout enlever : Ctrl+Z.
+Si ta vidéo est trop courte à cet endroit, le modèle s'ajoute après : glisse alors ta vidéo sur sa photo.
+
+RÉUSSIR UNE VIDÉO DE VŒUX
+- Les trois premières secondes : une question, pas un logo. « Question d'ouverture » est faite pour ça.
+- Le nom et la fonction de la personne, dès qu'elle parle : onglet « Éléments », « Bandeaux de nom ».
+- Un texte tombe sur le mot qu'on entend. Un seul à la fois, trois ou quatre mots, et on le laisse deux secondes.
+- Quinze secondes sans rien de nouveau, et on décroche : montre le campus, un cours, un culte, puis reviens.
+- « Bonne année » s'affiche quand la personne le dit, pas après.
+- Une musique douce, à 10 ou 15 %, sous la voix. Les sous-titres pour ceux qui regardent sans le son.
+- Une police, deux couleurs, peu de bruitages : c'est ce qui fait sérieux.
+« Vidéo de vœux », dans la famille Université Zurcher, enchaîne les sept modèles : remplace les photos et les textes.
 
 CHANGER LA COULEUR D'UN MODÈLE
 Clique à côté de l'image pour ne rien sélectionner. À droite, « Couleur du modèle » montre des pastilles :

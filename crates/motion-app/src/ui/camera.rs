@@ -4,7 +4,7 @@ use super::inspector::{ease_grid, key_button, num, section};
 use super::timeline::{Axis, NAMES, ROW, nearest};
 use crate::app::App;
 use crate::camera::CAMERA as CHOSEN;
-use crate::doc::covers;
+use motion_core::scene::covers;
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::camera::{AWAY, focal};

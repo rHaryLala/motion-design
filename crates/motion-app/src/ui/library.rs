@@ -109,6 +109,9 @@ fn scenes(app: &mut App, ui: &mut Ui) {
     for g in templates::GROUPS {
         ui.add_space(4.0);
         ui.label(strong(g, 13.5));
+        if g == templates::ON_FILM {
+            hint(ui, "Place la tête de lecture au bon moment, puis clique ou glisse sur l'image : ta vidéo continue dessous.");
+        }
         let list: Vec<usize> = (0..templates::ALL.len()).filter(|i| templates::ALL[*i].group == g).collect();
         let gap = 8.0;
         let w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();

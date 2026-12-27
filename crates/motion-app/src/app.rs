@@ -1210,10 +1210,19 @@ impl App {
             Drag::Element(e) => {
                 self.insert(e, None);
             }
+            Drag::Template(i) if self.doc.lay_template(i, self.scene_time()) => {
+                self.go_scene(self.doc.scene);
+                let a = self.doc.project.scene_start(self.doc.scene);
+                self.preview_span(a, a + self.doc.scene().duration);
+                self.say("Posé sur ta vidéo, qui continue dessous. Double-clique sur un texte pour le changer.");
+            }
             Drag::Template(i) => {
                 let at = self.doc.scene + 1;
                 self.doc.add_template(i, at);
                 self.go_scene(at);
+                if motion_core::templates::ALL[i].group == motion_core::templates::ON_FILM {
+                    self.say("Ajouté après la scène : il n'y a pas ici de vidéo assez longue qui remplit l'image. Glisse la tienne sur la photo.");
+                }
             }
             _ => match self.doc.sel.filter(|_| self.doc.layer().is_some()) {
                 Some(id) => self.drop_on(id, item),

@@ -3,7 +3,7 @@
 use super::{captions, dropped, hovering};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::camera::Tool;
-use crate::doc::{Drag, Element, covers};
+use crate::doc::{Drag, Element};
 use crate::keys::say;
 use crate::theme::*;
 use crate::tie;
@@ -12,7 +12,7 @@ use motion_core::camera::focal;
 use motion_core::captions::{Look, SIZES};
 use motion_core::follow::{self, resolve};
 use motion_core::geom::{Box2, Proj};
-use motion_core::scene::{content_area, layer_proj};
+use motion_core::scene::{content_area, covers, layer_proj};
 use motion_core::video::For;
 use motion_core::{CutMode, FillMode, Hook, Kind, Layer, Pose, Project, Scene, Source, vec2 as v2};
 use std::sync::Arc;
@@ -650,6 +650,8 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
     } else if let Drag::Pass(k) = item {
         let to = app.doc.near_joint(k, lt).map_or(NO_CUT.into(), |j| capital(&joint_name(j)));
         frame_hint(p, cam.canvas, &to);
+    } else if let Drag::Template(i) = item {
+        frame_hint(p, cam.canvas, if app.doc.lands(i, lt) { "Poser sur la vidéo" } else { "Ajouter après cette scène" });
     } else {
         p.rect_stroke(cam.canvas, 0, Stroke::new(2.5, LIME), StrokeKind::Outside);
     }

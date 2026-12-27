@@ -1,6 +1,7 @@
 //! « Garder au centre » : le sujet d'une photo ou d'une vidéo reste au milieu, trouvé tout seul ou montré d'un clic.
 
-use crate::doc::{Doc, covers};
+use crate::doc::Doc;
+use motion_core::scene::covers;
 use motion_core::center::Center;
 use motion_core::scene::{content_area, layer_proj};
 use motion_core::video::Mark;

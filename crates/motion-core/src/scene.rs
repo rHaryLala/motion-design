@@ -154,6 +154,13 @@ pub(crate) fn layer_matrix(l: &Layer, t: f64) -> M3 {
     M3::rotate(l.tilt_x.at(t), l.tilt_y.at(t), l.rot.at(t)).after(&M3::scale(s.x, s.y))
 }
 
+/// Vrai si le calque remplit toute l'image à l'instant `t`.
+pub fn covers(p: &Project, l: &Layer, t: f64) -> bool {
+    let b = content_area(l, t).mapped(&layer_proj(p, l, t));
+    let (w, h) = (p.width as f32, p.height as f32);
+    b.x0 <= w * 0.03 && b.y0 <= h * 0.03 && b.x1 >= w * 0.97 && b.y1 >= h * 0.97
+}
+
 /// Projection d'un calque hors animations toutes prêtes : sert à le sélectionner et le manipuler.
 pub fn layer_proj(p: &Project, l: &Layer, t: f64) -> Proj {
     let l = &*follow::resolve(p, l, t);

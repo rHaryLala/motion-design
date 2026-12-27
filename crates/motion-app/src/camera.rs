@@ -1,10 +1,10 @@
 //! La caméra d'une scène, vue de l'éditeur : la poser, l'enlever, la conduire à la main, et ranger les calques en
 //! profondeur devant elle.
 
-use crate::doc::{Doc, covers};
+use crate::doc::Doc;
 use motion_core::camera::AWAY;
 use motion_core::geom::Box2;
-use motion_core::scene::{content_area, layer_proj};
+use motion_core::scene::{content_area, covers, layer_proj};
 use motion_core::*;
 
 /// Ce que `Doc::sel` vaut quand c'est la caméra de la scène qu'on règle.

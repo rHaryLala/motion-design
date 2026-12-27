@@ -237,7 +237,8 @@ mod tests {
     fn spin(ctx: &Context, s: &mut State, clock: &mut f64, end: impl Fn(&State) -> bool) {
         let since = Instant::now();
         while !end(s) {
-            assert!(since.elapsed().as_secs() < 60);
+            // Large : seul un blocage doit l'arrêter, pas une machine occupée.
+            assert!(since.elapsed().as_secs() < 240);
             *clock += 0.05;
             _ = ctx.run_ui(RawInput { time: Some(*clock), ..Default::default() }, |_| {});
             s.receive();

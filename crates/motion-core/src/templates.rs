@@ -15,6 +15,7 @@ mod filmed;
 mod hooks;
 mod intros;
 mod journey;
+mod onfilm;
 mod passes;
 mod reel;
 mod school;
@@ -30,7 +31,10 @@ pub struct Template {
 /// Bleu Zurcher, la couleur principale des modèles de l'université.
 pub const BLUE: Color = Color::hex(0x2246D2);
 
-pub const GROUPS: [&str; 7] = ["Université Zurcher", "Intros de logo", "Hooks", "Histoires", "Affiches", "Titres", "News"];
+/// Famille des modèles qu'on lâche sur une vidéo.
+pub const ON_FILM: &str = "À poser sur ta vidéo";
+
+pub const GROUPS: [&str; 8] = ["Université Zurcher", ON_FILM, "Intros de logo", "Hooks", "Histoires", "Affiches", "Titres", "News"];
 
 pub const ALL: &[Template] = &[
     Template {
@@ -98,6 +102,57 @@ pub const ALL: &[Template] = &[
         about: "Six affiches bleu et or qui suivent ta phrase, mot par mot, jusqu'au logo",
         group: "Université Zurcher",
         build: reel::zurcher,
+    },
+    Template {
+        name: "Vidéo de vœux",
+        about: "Toute la vidéo : ouverture, année nouvelle, mots clés, points clés, thème, verset, vœux",
+        group: "Université Zurcher",
+        build: |a| {
+            let all = [onfilm::opening, onfilm::change, onfilm::words, onfilm::points, onfilm::theme, onfilm::verse, onfilm::wishes];
+            project("Vidéo de vœux", a, &all)
+        },
+    },
+    Template {
+        name: "Question d'ouverture",
+        about: "Une question pour les premières secondes, signée par l'université",
+        group: ON_FILM,
+        build: |a| one("Question d'ouverture", a, onfilm::opening),
+    },
+    Template {
+        name: "D'une année à l'autre",
+        about: "La caméra passe au travers de 2026, et 2027 est derrière",
+        group: ON_FILM,
+        build: |a| one("D'une année à l'autre", a, onfilm::change),
+    },
+    Template {
+        name: "Mots clés",
+        about: "Quatre expressions de part et d'autre de la personne, chacune à sa distance",
+        group: ON_FILM,
+        build: |a| one("Mots clés", a, onfilm::words),
+    },
+    Template {
+        name: "Points clés",
+        about: "Une courte liste numérotée, à côté de la personne",
+        group: ON_FILM,
+        build: |a| one("Points clés", a, onfilm::points),
+    },
+    Template {
+        name: "Thème de l'année",
+        about: "Le thème de l'année académique, tenu par un filet bleu",
+        group: ON_FILM,
+        build: |a| one("Thème de l'année", a, onfilm::theme),
+    },
+    Template {
+        name: "Verset",
+        about: "Un verset, mot après mot, pendant que l'image s'assombrit",
+        group: ON_FILM,
+        build: |a| one("Verset", a, onfilm::verse),
+    },
+    Template {
+        name: "Carte de vœux",
+        about: "Bonne et heureuse année, avec le logo et le nom de l'université",
+        group: ON_FILM,
+        build: |a| one("Carte de vœux", a, onfilm::wishes),
     },
     Template {
         name: "Logo en relief",
@@ -1354,7 +1409,7 @@ mod tests {
     }
 
     fn new_ones() -> impl Iterator<Item = (&'static Template, Project)> {
-        let mine = ALL.iter().filter(|t| GROUPS[..4].contains(&t.group));
+        let mine = ALL.iter().filter(|t| GROUPS[..5].contains(&t.group));
         mine.flat_map(|t| Aspect::ALL.map(|(a, _)| (t, (t.build)(a))))
     }
 
@@ -1400,6 +1455,45 @@ mod tests {
             // Un même son n'est rangé qu'une fois.
             let used: std::collections::BTreeSet<u64> = p.sounds.iter().map(|s| s.audio).collect();
             assert_eq!(used.len(), p.audios.len(), "{}", t.name);
+        }
+    }
+
+    /// Une vidéo filmée d'un trait laisse le modèle arriver et repartir : l'image ne saute ni avant ni après.
+    #[test]
+    fn a_model_laid_on_a_film_joins_it_without_a_jump() {
+        use crate::{Take, Video, render};
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/videos/fragments.mp4");
+        let clip = Arc::new(Video::open(&file).unwrap());
+        let list: Vec<_> = ALL.iter().filter(|t| t.group == ON_FILM).collect();
+        assert_eq!(list.len(), 7);
+        for (t, (a, _)) in list.iter().flat_map(|t| Aspect::ALL.map(|a| (t, a))) {
+            let model = (t.build)(a);
+            let (w, h) = a.size();
+            let (long, all) = (model.duration(), model.duration() + 4.0);
+            assert_eq!(model.scenes.len(), 1, "{}", t.name);
+            let mut p = Project::empty("film", w, h);
+            p.next_id = 3;
+            let v = p.keep_video(clip.clone());
+            let take = Take { speed: clip.duration / all, ..Take::default() };
+            let kind = Kind::Image(ImageProps { video: Some(take), ..ImageProps::new(v, vec2(w as f32, h as f32)) });
+            let mut s = Scene::new(1, "Film", all, Fill::solid(Color::BLACK));
+            s.layers.push(Layer { pos: vec2(w as f32 / 2.0, h as f32 / 2.0).into(), ..Layer::new(2, "film", kind, 0.0, all) });
+            p.scenes.push(s);
+            let bare = p.clone();
+            assert_eq!(p.lay(model, 0, 2.0), Some(1), "{}", t.name);
+            assert!((p.duration() - all).abs() < 1e-6);
+            let ended = t.name == "Carte de vœux";
+            for at in [2.0, 2.0 + long - 0.001].into_iter().take(2 - ended as usize) {
+                let o = Options::fit(&p, 160);
+                let (x, y) = (render::render(&bare, at, &o), render::render(&p, at, &o));
+                let gap = x.data().iter().zip(y.data()).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / x.data().len() as f64;
+                assert!(gap < 2.5, "{} {a:?} : l'image saute de {gap:.1} à {at:.2} s", t.name);
+            }
+            // Au milieu, il se voit.
+            let o = Options::fit(&p, 160);
+            let (x, y) = (render::render(&bare, 2.0 + long / 2.0, &o), render::render(&p, 2.0 + long / 2.0, &o));
+            let gap = x.data().iter().zip(y.data()).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / x.data().len() as f64;
+            assert!(gap > 6.0, "{} {a:?} ne se voit pas ({gap:.1})", t.name);
         }
     }
 

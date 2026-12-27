@@ -24,7 +24,7 @@ impl Doc {
         let p = &self.project;
         let one = |l: &&Layer| matches!(l.kind, Kind::Image(_)) && l.follow.is_none() && !l.locked;
         let all = self.scene().layers.iter().filter(one);
-        all.filter(|l| l.depth.is_some() || !crate::doc::covers(p, l, l.rest_time() - l.start)).map(|l| l.id).collect()
+        all.filter(|l| l.depth.is_some() || !motion_core::scene::covers(p, l, l.rest_time() - l.start)).map(|l| l.id).collect()
     }
 
     fn ratio(&self, id: u64) -> f32 {

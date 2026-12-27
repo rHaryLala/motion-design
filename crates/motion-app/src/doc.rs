@@ -248,13 +248,6 @@ impl Media {
     }
 }
 
-/// Vrai si le calque remplit toute l'image à l'instant `t`.
-pub fn covers(p: &Project, l: &Layer, t: f64) -> bool {
-    let b = scene::content_area(l, t).mapped(&scene::layer_proj(p, l, t));
-    let (w, h) = (p.width as f32, p.height as f32);
-    b.x0 <= w * 0.03 && b.y0 <= h * 0.03 && b.x1 >= w * 0.97 && b.y1 >= h * 0.97
-}
-
 /// Ce que suivait un calque copié, et où était l'objet.
 #[derive(Clone)]
 struct Tie {
@@ -948,7 +941,7 @@ impl Doc {
         let mut l = Layer::new(id, name, kind, 0.0, self.scene().duration);
         l.pos = vec2(w / 2.0, h / 2.0).into();
         let layers = &self.scene().layers;
-        let backs = layers.iter().take_while(|l| covers(&self.project, l, l.rest_time() - l.start)).count();
+        let backs = layers.iter().take_while(|l| scene::covers(&self.project, l, l.rest_time() - l.start)).count();
         let at = if full { backs } else { layers.len() };
         self.scene_mut().layers.insert(at, l);
         self.sel = Some(id);
@@ -1597,14 +1590,33 @@ impl Doc {
         self.sel = None;
     }
 
+    fn template(&self, i: usize) -> Project {
+        let mut p = (templates::ALL[i].build)(self.aspect());
+        p.set_size(self.project.width, self.project.height);
+        p
+    }
+
     /// Ajoute les scènes d'un template à la position `at`.
     pub fn add_template(&mut self, i: usize, at: usize) {
-        let aspect = self.aspect();
-        let mut other = (templates::ALL[i].build)(aspect);
-        other.set_size(self.project.width, self.project.height);
+        let other = self.template(i);
         self.project.insert_from(other, at);
         self.scene = at;
         self.sel = None;
+    }
+
+    /// Vrai si ce modèle est fait pour une vidéo, et qu'il y en a une assez longue autour de l'instant `lt`.
+    pub fn lands(&self, i: usize, lt: f64) -> bool {
+        templates::ALL[i].group == templates::ON_FILM && self.project.lands(self.scene, lt, self.template(i).duration()).is_some()
+    }
+
+    /// Pose un modèle sur la vidéo de la scène affichée, qui continue dessous. Faux, sans rien changer, s'il ne peut pas.
+    pub fn lay_template(&mut self, i: usize, lt: f64) -> bool {
+        if !self.lands(i, lt) {
+            return false;
+        }
+        let Some(at) = self.project.lay(self.template(i), self.scene, lt) else { return false };
+        (self.scene, self.sel) = (at, None);
+        true
     }
 
     pub fn aspect(&self) -> Aspect {
@@ -1738,6 +1750,7 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use motion_core::scene::covers;
 
     fn doc() -> Doc {
         Doc::new(Project::blank(Aspect::Tall), None)
@@ -2154,6 +2167,40 @@ mod tests {
     fn video(name: &str) -> Arc<Video> {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../motion-core/tests/videos/");
         Arc::new(Video::open(&PathBuf::from(dir).join(name)).unwrap())
+    }
+
+    #[test]
+    fn a_model_made_for_a_film_is_laid_on_it_and_undone_at_once() {
+        let mut d = Doc::new(Project::empty("essai", 1920, 1080), None);
+        d.project.scenes.push(Scene::new(1, "Scène", 12.0, Fill::solid(Color::BLACK)));
+        d.project.next_id = 2;
+        let theme = templates::ALL.iter().position(|t| t.name == "Thème de l'année").unwrap();
+        let plain = templates::ALL.iter().position(|t| t.name == "Stop").unwrap();
+        // Sans vidéo, il ne se pose pas.
+        assert!(!d.lands(theme, 3.0) && !d.lay_template(theme, 3.0));
+        let id = d.import(Media::Video(video("ecran.mkv")), None, None, 0.0);
+        let long = d.project.videos.values().next().unwrap().duration;
+        let l = d.project.scenes[0].layers.iter_mut().find(|l| l.id == id).unwrap();
+        // Un film de douze secondes qui remplit l'image.
+        let Kind::Image(i) = &mut l.kind else { panic!() };
+        i.size = vec2(1920.0, 1080.0).into();
+        i.video.as_mut().unwrap().speed = long / 12.0;
+        (l.start, l.end, d.project.scenes[0].duration) = (0.0, 12.0, 12.0);
+        d.commit();
+        let before = d.project.clone();
+        assert!(d.lands(theme, 3.0) && !d.lands(plain, 3.0), "seuls les modèles faits pour ça se posent");
+        assert!(d.lay_template(theme, 3.0));
+        assert_eq!((d.project.scenes.len(), d.scene, d.sel), (3, 1, None));
+        assert!((d.project.duration() - 12.0).abs() < 1e-6);
+        assert!(d.scene().layers.iter().any(|l| l.take().is_some()) && !d.project.sounds.is_empty());
+        d.commit();
+        d.undo();
+        assert!(d.project == before);
+        // Trop court pour lui à partir de la fin : il remonte ; trop court tout court : il refuse.
+        assert!(d.lands(theme, 11.5));
+        let s = &mut d.project.scenes[0];
+        (s.duration, s.layers[0].end) = (4.0, 4.0);
+        assert!(!d.lay_template(theme, 1.0) && d.project.scenes.len() == 1);
     }
 
     #[test]

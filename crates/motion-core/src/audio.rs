@@ -410,6 +410,23 @@ impl Voice {
     }
 }
 
+/// Deux morceaux d'une même vidéo qui se suivent sans rien sauter : la voix passe de l'un à l'autre sans s'effacer.
+fn join(voices: &mut [Voice]) {
+    for i in 0..voices.len() {
+        for j in 0..voices.len() {
+            let (a, b) = (&voices[i], &voices[j]);
+            // Les deux places sont arrondies chacune de leur côté, à un échantillon près.
+            let next = a.base + a.offset + (b.start.saturating_sub(a.start));
+            let same = Arc::ptr_eq(&a.audio, &b.audio) && a.paced.as_ref().map(Arc::as_ptr) == b.paced.as_ref().map(Arc::as_ptr);
+            let seam = i != j && a.end == b.start && same && !a.looped && !b.looped && a.volume == b.volume;
+            if seam && next.abs_diff(b.base + b.offset) <= 2 && next >= b.base {
+                voices[j].offset = next - voices[j].base;
+                (voices[i].fade_out, voices[j].fade_in) = (0.0, 0.0);
+            }
+        }
+    }
+}
+
 impl Mix {
     /// Tous les sons, en attendant que ceux des vidéos soient lus.
     pub fn new(p: &Project) -> Mix {
@@ -482,6 +499,7 @@ impl Mix {
             v.end = v.end.min(v.start + v.len().saturating_sub(v.base + v.offset));
         }
         voices.retain(|v| v.end > v.start && v.len() > v.base);
+        join(&mut voices);
         Mix { voices }
     }
 

@@ -1,8 +1,8 @@
 //! « Photo en profondeur » : le sujet d'une photo passe devant son décor rebouché, avec ou sans titre entre les deux.
 
-use crate::doc::{Doc, Element, covers, luma};
+use crate::doc::{Doc, Element, luma};
 use motion_core::camera::AWAY;
-use motion_core::scene::{content_area, layer_proj};
+use motion_core::scene::{content_area, covers, layer_proj};
 use motion_core::*;
 use std::sync::Arc;
 
