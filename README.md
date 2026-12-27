@@ -31,7 +31,9 @@ Logiciel de motion design écrit en Rust, pour Windows et Mac, entièrement hors
 14. Ajoute une musique en bas de la timeline : clique, ou glisse un fichier MP3, WAV, M4A, OGG, FLAC ou AIFF depuis l'Explorateur. Le son joue sur toute la vidéo ; volume, fondus et boucle se règlent à droite.
 15. Choisis la musique, puis **Caler sur le rythme** : les scènes et l'arrivée des calques vont sur le temps le plus proche. Un titre qui porte un bruitage frappe sur le temps. Les temps sont marqués sur l'onde et aimantent ce que tu glisses ; Maj libère. Si le tempo est faux, double-le, divise-le par deux ou tape-le en rythme.
 16. Clique sur **Sous-titres automatiques**, en haut de la timeline : le logiciel écoute la voix d'une vidéo ou d'un son et écrit ce qu'elle dit, en français ou en anglais, sans Internet. Chaque sous-titre est un bloc de la timeline à tirer, glisser, couper ou fusionner ; les textes se corrigent dans l'onglet **Sous-titres**, sans changer le moment des mots. Cinq styles, pour tous ou pour un seul. Les sous-titres suivent la vidéo quand elle est déplacée, coupée ou ralentie. Relis avant de publier : les noms propres, le bruit et les voix qui se mêlent donnent des erreurs.
-17. **Exporter** : MP4 avec le son jusqu'en 4K, de 24 à 60 images par seconde, ou images PNG accompagnées d'un `son.wav`.
+17. **Améliorer la voix**, sur un son ou une vidéo : bruit de fond, écho, clarté, sifflantes et volume égal, avec « Avant / Après » pour comparer pendant la lecture. Tout se calcule hors ligne, sur une copie : le fichier d'origine reste intact.
+18. Prends seulement le son d'une vidéo : glisse-la sur la ligne des sons, en bas de la timeline. **Séparer le son** (clic droit) garde la vidéo et met son son à part.
+19. **Exporter** : MP4 avec le son jusqu'en 4K, de 24 à 60 images par seconde, ou images PNG accompagnées d'un `son.wav`.
 
 Pour un mouvement libre, active « Enregistrer un mouvement », avance dans le temps, puis déplace le calque. Le bouton « ? » rappelle les gestes et les raccourcis.
 

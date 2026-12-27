@@ -28,7 +28,8 @@ POUR COMMENCER
 6. Glisse une transition entre deux scènes, puis un bruitage de l'onglet « Sons » sur un titre.
 7. Ajoute ta musique : clique tout en bas de la timeline, ou glisse le fichier depuis l'Explorateur.
 8. Clique sur « Sous-titres automatiques », en haut de la timeline : le logiciel écrit ce que dit la voix.
-9. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
+9. Clique sur une vidéo ou un son où quelqu'un parle, puis sur « Améliorer la voix ».
+10. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
 
 TU CONNAIS PREMIERE PRO OU AFTER EFFECTS ?
 Les touches que tu connais marchent ici : C et V pour la lame et la sélection, Ctrl+K pour couper, Q et W pour rogner,
@@ -278,6 +279,26 @@ Tu peux glisser un dossier entier de l'Explorateur sur le panneau. Le logiciel t
 Clic droit sur un son pour le retirer de la liste ; ton fichier d'origine n'est pas touché.
 Un fichier de plus de 10 secondes, lâché sur la ligne du bas, devient une musique.
 Si tu utilises des sons trouvés sur Internet, vérifie que leur licence te permet de publier ta vidéo.
+
+AMÉLIORER UNE VOIX
+Choisis un son ou une vidéo où quelqu'un parle, puis clique à droite sur « Améliorer la voix »
+(ou clic droit dessus, dans la timeline). Quelques secondes suffisent, sans Internet :
+- « Bruit de fond » retire le souffle, le ventilateur, la circulation ;
+- « Écho » assèche une pièce qui résonne ;
+- « Clarté » rend nette une voix étouffée ou qui bourdonne ;
+- « Sifflantes » adoucit les « s » qui percent ;
+- « Volume égal » remonte les phrases dites trop bas et retient les plus fortes.
+« Avant » et « Après » comparent les deux pendant la lecture. Ton fichier d'origine n'est jamais modifié.
+Le réglage vaut pour tous les morceaux coupés dans le même fichier.
+C'est fait pour une voix : une musique y perdrait. Et d'autres personnes qui parlent derrière restent audibles :
+le logiciel ne sait pas quelle voix est la bonne.
+Si le résultat sonne étouffé ou artificiel, baisse « Bruit de fond » : un peu d'ambiance est plus naturel.
+
+PRENDRE SEULEMENT LE SON D'UNE VIDÉO
+Glisse le fichier vidéo sur la ligne des sons, tout en bas : ses images ne sont pas gardées.
+Ou clique sur cette ligne et choisis une vidéo, comme tu choisirais une musique.
+Une vidéo déjà posée : glisse-la sur la ligne des sons, ou clic droit, « Garder seulement le son ».
+« Séparer le son » garde la vidéo, et met son son à part, en bas, pour le couper ou le déplacer sans elle.
 
 LE SON
 Formats lus : MP3, WAV, M4A, OGG, FLAC, AIFF, jusqu'à 20 minutes par fichier.

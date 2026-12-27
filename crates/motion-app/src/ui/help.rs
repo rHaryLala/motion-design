@@ -13,13 +13,15 @@ pub enum Page {
     After,
 }
 
-const HINTS: [&str; 18] = [
+const HINTS: [&str; 20] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
     "Double-clique sur un texte pour l'écrire.",
     "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
     "« Sous-titres automatiques » : le logiciel écoute la voix et écrit ce qu'elle dit. Clique sur un texte pour le corriger, tire les blocs de la timeline pour changer leur moment.",
+    "« Améliorer la voix », sur un son ou une vidéo : le bruit et l'écho s'en vont, le volume devient égal. « Avant » et « Après » comparent pendant la lecture.",
+    "Glisse une vidéo sur la ligne des sons, en bas : seul son son est gardé. « Séparer le son », d'un clic droit, garde les deux.",
     "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action.",
     "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
     "« Garder au centre » : une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran. Une vidéo large posée en vertical suit alors son sujet.",
@@ -70,6 +72,8 @@ const PREMIERE: &[Row] = &[
     ("Transitions vidéo", "Onglet « Transitions », ou la pastille au bout d'une scène, sur la ligne « Fond »."),
     ("Vitesse/Durée, remappage temporel", "« Vitesse » et « Mouvement », dans les réglages de la vidéo."),
     ("Recadrage automatique", "L'effet « Garder au centre »."),
+    ("Audio essentiel : dialogue, réduire le bruit", "« Améliorer la voix », à droite, sur un son ou une vidéo."),
+    ("Dissocier l'audio et la vidéo", "Clic droit sur la vidéo, « Séparer le son »."),
     ("Transcrire, créer des sous-titres", "Onglet « Sous-titres ». Leur piste est en haut de la timeline."),
     ("Objets graphiques essentiels", "Onglets « Éléments » pour les titres, « Modèles » pour les modèles prêts."),
     ("Proxies, rendu de la séquence", "Tout seul. Le trait vert de la règle montre ce qui est prêt."),
