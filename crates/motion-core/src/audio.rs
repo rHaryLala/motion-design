@@ -7,6 +7,7 @@ use crate::pace::Paced;
 use crate::ramp::Pace;
 use crate::cue::Cue;
 use crate::rhythm::{Beat, Rhythm};
+use crate::studio::{Care, Shelf};
 use crate::video::Video;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -36,6 +37,7 @@ pub struct Audio {
     pub(crate) pcm: Arc<Vec<[i16; 2]>>,
     peaks: Vec<u8>,
     pub rhythm: Rhythm,
+    pub(crate) shelf: Shelf,
 }
 
 impl std::fmt::Debug for Audio {
@@ -58,7 +60,7 @@ impl Audio {
         let peaks = peaks(&pcm);
         let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|b| b.to_vec());
         let rhythm = Rhythm::listen(&pcm);
-        Ok(Audio { name: name.into(), bytes, pcm: Arc::new(pcm), peaks, rhythm })
+        Ok(Audio { name: name.into(), bytes, pcm: Arc::new(pcm), peaks, rhythm, shelf: Shelf::default() })
     }
 
     /// Son d'un fichier vidéo, calé sur ses images : il commence et finit avec elles.
@@ -87,13 +89,13 @@ impl Audio {
     /// Son déjà à la bonne cadence, sans nom ni fichier.
     pub(crate) fn made(pcm: Vec<[i16; 2]>) -> Audio {
         let peaks = peaks(&pcm);
-        Audio { name: String::new(), bytes: Vec::new(), pcm: Arc::new(pcm), peaks, rhythm: Rhythm::default() }
+        Audio { name: String::new(), bytes: Vec::new(), pcm: Arc::new(pcm), peaks, rhythm: Rhythm::default(), shelf: Shelf::default() }
     }
 
     /// Le même, sans nom ni fichier, sans recopier ses échantillons.
     pub(crate) fn bare(&self) -> Audio {
         let (pcm, peaks) = (self.pcm.clone(), self.peaks.clone());
-        Audio { name: String::new(), bytes: Vec::new(), pcm, peaks, rhythm: Rhythm::default() }
+        Audio { name: String::new(), bytes: Vec::new(), pcm, peaks, rhythm: Rhythm::default(), shelf: Shelf::default() }
     }
 
     pub fn duration(&self) -> f64 {
@@ -469,24 +471,37 @@ fn join(voices: &mut [Voice]) {
 impl Mix {
     /// Tous les sons, en attendant que ceux des vidéos soient lus.
     pub fn new(p: &Project) -> Mix {
-        Mix::with(p, |v| v.sound().cloned(), Video::paced)
+        Mix::with(p, None, |v| v.sound().cloned(), |a, c| a.cared(c), Video::paced_on)
     }
 
     /// Les sons déjà lus : pendant la préparation d'une vidéo, elle est muette.
     pub fn ready(p: &Project) -> Mix {
-        Mix::with(p, |v| v.sound_ready().cloned(), Video::paced_ready)
+        Mix::preview(p, None)
+    }
+
+    /// Les sons déjà lus. Celui du fichier `raw` s'entend sans ses améliorations, pour comparer.
+    pub fn preview(p: &Project, raw: Option<u64>) -> Mix {
+        Mix::with(p, raw, |v| v.sound_ready().cloned(), |a, c| a.cared_near(c), Video::paced_near)
+    }
+
+    /// Vrai si rien ne s'entendra dans la vidéo.
+    pub fn is_mute(p: &Project) -> bool {
+        Mix::with(p, None, |v| v.sound().cloned(), |a, _| a.clone(), Video::paced_on).is_silent()
     }
 
     fn with(
         p: &Project,
+        raw: Option<u64>,
         sound: impl Fn(&Video) -> Option<Arc<Audio>>,
-        paced: impl Fn(&Video, Pace) -> Option<Arc<Paced>>,
+        care: impl Fn(&Arc<Audio>, &Care) -> Arc<Audio>,
+        paced: impl Fn(&Video, Pace, &Arc<Audio>) -> Option<Arc<Paced>>,
     ) -> Mix {
+        let better = |id: u64, a: &Arc<Audio>| p.care_of(id).filter(|_| raw != Some(id)).map_or_else(|| a.clone(), |c| care(a, c));
         let at = place;
         let total = at(p.duration());
         let mut voices = Vec::new();
         for s in p.sounds.iter().filter(|s| !s.muted && s.volume > 0.0 && !p.unheard(s)) {
-            let Some(audio) = p.audios.get(&s.audio).cloned() else { continue };
+            let Some(audio) = p.audios.get(&s.audio).map(|a| better(s.audio, a)) else { continue };
             // Un bruitage pris en cours de route ne doit pas claquer.
             let (cut_in, cut_out) = s.cue.map_or((0.0, 0.0), |_| {
                 let short = s.offset + s.len < audio.duration() - 0.001;
@@ -511,9 +526,9 @@ impl Mix {
             for l in s.layers.iter().filter(|l| l.visible) {
                 let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { continue };
                 let video = p.videos.get(asset).filter(|_| !t.muted && t.volume > 0.0);
-                let Some((video, audio)) = video.and_then(|v| Some((v, sound(v)?))) else { continue };
+                let Some((video, audio)) = video.and_then(|v| Some((v, better(*asset, &sound(v)?)))) else { continue };
                 let pace = t.pace();
-                let paced = if pace.is_plain() { None } else { paced(video, pace) };
+                let paced = if pace.is_plain() { None } else { paced(video, pace, &audio) };
                 if !pace.is_plain() && paced.is_none() {
                     continue;
                 }

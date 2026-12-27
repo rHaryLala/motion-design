@@ -64,9 +64,10 @@ impl Player {
     }
 
     /// À appeler à chaque image de l'interface. `play` : instant de départ et temps de la vidéo.
+    /// `raw` : fichier dont on écoute l'original, sans ses améliorations.
     /// Renvoie un message la première fois que le son ne peut pas être joué.
-    pub fn update(&mut self, p: &Project, play: Option<(Instant, f64)>) -> Option<String> {
-        let mix = Mix::ready(p);
+    pub fn update(&mut self, p: &Project, raw: Option<u64>, play: Option<(Instant, f64)>) -> Option<String> {
+        let mix = Mix::preview(p, raw);
         if mix != *self.mix {
             let was = self.mix.is_silent();
             self.mix = Arc::new(mix);
@@ -432,10 +433,10 @@ mod tests {
         let p = Project::blank(Aspect::Wide);
         pl.listen(a.clone());
         *lock(&pl.shared.trouble) = Some("Aucun haut-parleur".into());
-        assert!(pl.update(&p, None).is_some());
+        assert!(pl.update(&p, None, None).is_some());
         pl.listen(a);
         *lock(&pl.shared.trouble) = Some("Aucun haut-parleur".into());
-        assert!(pl.update(&p, None).is_none());
+        assert!(pl.update(&p, None, None).is_none());
     }
 
     #[test]
@@ -444,10 +445,10 @@ mod tests {
         let (tx, rx) = channel();
         pl.tx = tx;
         let p = Project::blank(Aspect::Wide);
-        assert!(pl.update(&p, Some((Instant::now(), 0.0))).is_none());
+        assert!(pl.update(&p, None, Some((Instant::now(), 0.0))).is_none());
         assert!(rx.try_recv().is_err());
         assert!(lock(&pl.shared.cue).is_none());
-        pl.update(&note(), Some((Instant::now(), 0.0)));
+        pl.update(&note(), None, Some((Instant::now(), 0.0)));
         assert!(rx.try_recv().is_ok());
         assert!(lock(&pl.shared.cue).is_some());
     }

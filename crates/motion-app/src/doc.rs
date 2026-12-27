@@ -2261,9 +2261,17 @@ mod tests {
         d.absorb();
         let (a, offset) = Audio::of_take(&v, &Take { from: 0.25, ..Take::default() }, 0.5, "Vœux").unwrap();
         let a = Arc::new(a);
+        // Sa voix améliorée s'annule comme le reste.
+        let film = d.project.videos.keys().copied().next().unwrap();
+        d.project.care.insert(film, Care::default());
+        assert!(d.commit());
+        d.undo();
+        assert!(d.project.care.is_empty());
+        d.redo();
         // À côté de la vidéo, qui se tait : on entend la même chose qu'avant.
         let s = d.detach(id, a.clone(), offset, true, None).unwrap();
         let s = d.sound_mut(s).unwrap().clone();
+        assert_eq!(d.project.care_of(s.audio), Some(&Care::default()));
         assert_eq!((s.name.as_str(), s.start, s.offset, s.len, s.volume, s.fade_out), ("Vœux", 3.0, 0.25, 0.5, 0.8, 0.0));
         assert!(d.project.layer(id).unwrap().take().unwrap().muted);
         assert_eq!(d.sel, Some(s.id));

@@ -155,7 +155,7 @@ fn settings(app: &mut App, ui: &mut Ui) {
         format!("{w} × {h} pixels")
     } else {
         let n = app.doc.project.frame_count(app.export.settings.fps);
-        let sound = match (Mix::new(&app.doc.project).is_silent(), png) {
+        let sound = match (Mix::is_mute(&app.doc.project), png) {
             (true, _) => "sans son",
             (_, false) => "avec le son",
             _ => "son à part (son.wav)",

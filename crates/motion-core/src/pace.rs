@@ -65,6 +65,11 @@ impl Paced {
         self.pace
     }
 
+    /// Vrai si c'est bien ce son-là, et pas le même avec d'autres améliorations.
+    pub(crate) fn is_of(&self, a: &Arc<Audio>) -> bool {
+        Arc::ptr_eq(&self.audio, a)
+    }
+
     /// Nombre d'échantillons à l'arrivée.
     pub fn len(&self) -> u64 {
         self.len

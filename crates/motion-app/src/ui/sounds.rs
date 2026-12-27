@@ -1,7 +1,7 @@
 //! Les sons : leurs pistes en bas de la timeline, et leurs réglages à droite.
 
 use super::inspector::{num, section, slide64};
-use super::{captions, dropped, hovering, stage};
+use super::{captions, care, dropped, hovering, stage};
 use super::timeline::{Axis, nearest, stick, thinned};
 use crate::app::{App, Then};
 use crate::doc::Drag;
@@ -10,8 +10,9 @@ use crate::keys::say;
 use crate::theme::*;
 use eframe::egui::{self, *};
 use motion_core::cue::{self, arrives};
-use motion_core::{Beat, Hook, Sound, Source};
+use motion_core::{Audio, Beat, Hook, Sound, Source};
 use motion_core::audio::MIN_SOUND;
+use std::sync::Arc;
 
 /// Tempo en train d'être tapé.
 #[derive(Default)]
@@ -151,7 +152,7 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
     let quiet = s.muted || app.doc.project.unheard(s);
     let base = if quiet { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
-    p.add(wave(s, &audio, end, seen, bar, |x| ax.t(x), base));
+    p.add(wave(s, &heard(app, s.audio, &audio), end, seen, bar, |x| ax.t(x), base));
     // Le moment fort.
     let x = x_of(hit);
     let ink = if quiet { WEAK } else { Color32::WHITE };
@@ -437,6 +438,10 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
         app.sync(id);
         ui.close();
     }
+    if cue.is_none() && let Some(of) = app.doc.sound().map(|s| s.audio) && ui.button(care::offer(app, of)).clicked() {
+        care::toggle(app, of);
+        ui.close();
+    }
     if cue.is_some() && ui.button("Écouter").clicked() {
         app.preview_sound(id);
         ui.close();
@@ -490,7 +495,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     }
     let base = if s.muted { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
-    p.add(wave(s, &audio, end, seen, bar, |x| ax.t(x), base));
+    p.add(wave(s, &heard(app, s.audio, &audio), end, seen, bar, |x| ax.t(x), base));
     // Les temps de la musique.
     for t in thinned(&app.doc.project.beats(s, end), ax.px) {
         let x = x_of(t);
@@ -594,8 +599,13 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     body.context_menu(|ui| menu(app, ui, id));
 }
 
+/// Ce qu'on entend vraiment de ce fichier : la voix améliorée, sauf quand on écoute l'original pour comparer.
+fn heard(app: &App, id: u64, audio: &Arc<Audio>) -> Arc<Audio> {
+    app.doc.project.care_of(id).filter(|_| app.raw != Some(id)).map_or(audio.clone(), |c| audio.cared_near(c))
+}
+
 /// Dessin de l'onde, à la hauteur réellement entendue : volume et fondus compris.
-fn wave(s: &Sound, a: &motion_core::Audio, end: f64, seen: Rect, bar: Rect, t_of: impl Fn(f32) -> f64, c: Color32) -> Mesh {
+fn wave(s: &Sound, a: &Audio, end: f64, seen: Rect, bar: Rect, t_of: impl Fn(f32) -> f64, c: Color32) -> Mesh {
     let mut m = Mesh::default();
     let (total, mid, half) = (a.duration(), bar.center().y, bar.height() / 2.0 - 2.0);
     let step = 2.0;
@@ -712,6 +722,8 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     });
     let mut words = false;
     section(ui, "Voix", |ui| {
+        care::tools(app, ui, s.audio);
+        ui.add_space(4.0);
         captions::button(app, ui, Source::Sound(s.audio));
         ui.label(weak(if s.voice {
             "Les mots de la vidéo sont calés sur cette voix."

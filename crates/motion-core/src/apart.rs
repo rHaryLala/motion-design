@@ -90,8 +90,18 @@ fn plain(t: &Take) -> bool {
 }
 
 impl Project {
-    /// Le son `s` remplace la voix du clip `clip`, au même endroit : les sous-titres de ce clip passent au son.
+    /// Le son `s` prend la voix du clip `clip`, avec ses améliorations et ses sous-titres.
     pub fn give_voice(&mut self, clip: u64, s: &Sound) {
+        if let Some(Kind::Image(i)) = self.layer(clip).map(|l| &l.kind)
+            && let Some(c) = self.care.get(&i.asset).copied()
+        {
+            self.care.entry(s.audio).or_insert(c);
+        }
+        self.give_words(clip, s);
+    }
+
+    /// Le son `s` remplace la voix du clip `clip`, au même endroit : les sous-titres de ce clip passent au son.
+    fn give_words(&mut self, clip: u64, s: &Sound) {
         let Some((i, l)) = self.parts().find_map(|(i, x)| Some((i, x.layer(clip)?))) else { return };
         let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { return };
         let (from, to, whole) = (Source::Video(*asset), Source::Sound(s.audio), plain(t));
@@ -206,6 +216,7 @@ mod tests {
         };
         track.items.push(one);
         p.captions = Some(track);
+        p.care.insert(asset, crate::Care::default());
         let times = |p: &Project| p.subtitles().iter().map(|s| (s.start * 100.0).round() / 100.0).collect::<Vec<_>>();
         assert_eq!(times(&p), [1.2, 5.1]);
         // Le premier clip donne sa voix et se tait ; le second garde la sienne.
@@ -222,6 +233,8 @@ mod tests {
         detach(&mut p, a, 1.0, 0.0, total);
         assert_eq!(times(&p), [1.2, 5.1]);
         assert_eq!(p.captions.as_ref().unwrap().items.len(), 2);
+        // La voix reste améliorée.
+        assert!(p.care_of(p.sounds[0].audio).is_some());
         // Le second, deux fois plus vite, donne un son déjà accéléré.
         detach(&mut p, b, 5.0, 0.0, total / 2.0);
         assert_eq!(times(&p), [1.2, 5.1]);

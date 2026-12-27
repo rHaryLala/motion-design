@@ -194,6 +194,8 @@ pub struct App {
     pub captions: captions::State,
     /// Voix qu'on est en train d'écouter pour la sous-titrer.
     pub listening: Option<Listening>,
+    /// Fichier dont on écoute l'original, pour comparer avec la voix améliorée.
+    pub raw: Option<u64>,
     pub mine: mine::State,
     pub export: export::State,
     pub home: home::State,
@@ -263,6 +265,7 @@ impl App {
             show: None,
             captions: Default::default(),
             listening: None,
+            raw: None,
             mine: Default::default(),
             export: Default::default(),
             home: home::State::new(),
@@ -423,9 +426,13 @@ impl App {
         });
     }
 
-    /// Prépare le son des vidéos ralenties ou accélérées, une fois la souris relâchée : pendant qu'on tire
-    /// le curseur, la vitesse change à chaque instant.
-    fn tune_videos(&self) {
+    /// Prépare les voix améliorées et le son des vidéos ralenties ou accélérées, une fois la souris relâchée :
+    /// pendant qu'on tire un curseur, le réglage change à chaque instant.
+    fn tend_sounds(&mut self) {
+        // Comparer avec l'original ne dure que le temps du panneau.
+        if self.raw.is_some() && self.raw != self.voice_at_hand() {
+            self.raw = None;
+        }
         if self.ctx.input(|i| i.pointer.any_down()) {
             return;
         }
@@ -435,8 +442,23 @@ impl App {
                 Kind::Image(i) if i.asset == *id => i.video,
                 _ => None,
             });
-            v.tune(&takes.map(|t| t.pace()).collect::<Vec<_>>());
+            v.tune(&takes.map(|t| t.pace()).collect::<Vec<_>>(), p.care_of(*id));
         }
+        for (id, a) in &p.audios {
+            a.tend(p.care_of(*id));
+        }
+        if p.care.keys().filter_map(|id| p.sound_of(*id)).any(|a| a.tending().is_some()) {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+    }
+
+    /// Fichier dont le panneau de droite montre la voix : le son choisi, ou la vidéo choisie.
+    fn voice_at_hand(&self) -> Option<u64> {
+        let film = || match &self.doc.layer()?.kind {
+            Kind::Image(i) if i.video.is_some() => Some(i.asset),
+            _ => None,
+        };
+        self.doc.sound().map(|s| s.audio).or_else(film)
     }
 
     pub fn load(&mut self, path: &Path) {
@@ -2119,8 +2141,8 @@ impl eframe::App for App {
         }
         // Le simple aperçu d'une animation reste muet : on ne veut pas un bout de musique à chaque essai.
         let play = self.play.as_ref().filter(|p| self.open && p.loud).map(|p| (p.since, p.from));
-        self.tune_videos();
-        if let Some(e) = self.player.update(&self.doc.project, play) {
+        self.tend_sounds();
+        if let Some(e) = self.player.update(&self.doc.project, self.raw, play) {
             self.fail(e);
         }
         self.export.poll(&self.engine, &ctx);

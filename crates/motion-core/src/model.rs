@@ -15,6 +15,7 @@ use crate::presets::{LoopMotion, Motion, Preset};
 use crate::ramp::{Pace, Ramp};
 use crate::relief::{Relief, Slopes};
 use crate::sfx::Sfx;
+use crate::studio::Care;
 use crate::video::{Shot, Video};
 use crate::want::{Want, wish};
 use crate::wipe::Wipe;
@@ -27,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 17;
+pub const FORMAT_VERSION: u32 = 18;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -2153,6 +2154,9 @@ pub struct Project {
     /// Vidéos des calques. Le fichier projet n'en garde que l'emplacement.
     #[serde(default, serialize_with = "save_videos", deserialize_with = "load_videos")]
     pub videos: BTreeMap<u64, Arc<Video>>,
+    /// Voix améliorées : le réglage de chaque fichier son ou vidéo. Il vaut pour tous ses morceaux.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub care: BTreeMap<u64, Care>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captions: Option<Track>,
     /// Couleur donnée au modèle entier.
@@ -2169,6 +2173,7 @@ impl PartialEq for Project {
             && self.tint == o.tint
             && self.sounds == o.sounds
             && self.audios.keys().eq(o.audios.keys())
+            && self.care == o.care
     }
 }
 
@@ -2210,10 +2215,21 @@ impl Project {
             sounds: Vec::new(),
             audios: BTreeMap::new(),
             videos: BTreeMap::new(),
+            care: BTreeMap::new(),
             captions: None,
             tint: None,
             next_id: 1,
         }
+    }
+
+    /// Améliorations demandées pour la voix de ce fichier son ou vidéo.
+    pub fn care_of(&self, id: u64) -> Option<&Care> {
+        self.care.get(&id).filter(|c| !c.is_idle())
+    }
+
+    /// Son d'origine de ce fichier son ou vidéo, s'il est lu.
+    pub fn sound_of(&self, id: u64) -> Option<&Arc<Audio>> {
+        self.audios.get(&id).or_else(|| self.videos.get(&id)?.sound_ready())
     }
 
     /// Une page blanche prête à l'emploi : une scène de cinq secondes.
@@ -2402,6 +2418,9 @@ impl Project {
         for (id, v) in std::mem::take(&mut other.videos) {
             let new = self.keep_video(v);
             asset_ids.insert(id, new);
+            if let Some(c) = other.care.get(&id) {
+                self.care.entry(new).or_insert(*c);
+            }
         }
         let n = other.scenes.len();
         let start = self.scene_start(at.min(self.scenes.len()));
@@ -2432,7 +2451,9 @@ impl Project {
             let Some(on) = c.on.and_then(|h| h.moved(&pairs)) else { continue };
             c.on = Some(on);
             s.id = self.new_id();
+            let care = other.care.get(&s.audio).copied();
             s.audio = self.keep_audio(other.audios[&s.audio].clone());
+            care.into_iter().for_each(|c| _ = self.care.entry(s.audio).or_insert(c));
             self.sounds.push(s);
         }
         if let Some(t) = captions {
@@ -2672,6 +2693,8 @@ impl Project {
             }
             follow::sanitize(s, size);
         }
+        self.care.retain(|id, _| self.audios.contains_key(id) || self.videos.contains_key(id));
+        self.care.values_mut().for_each(Care::sanitize);
         self.sounds.retain(|s| self.audios.contains_key(&s.audio));
         self.sounds.iter_mut().for_each(Sound::sanitize);
         self.captions.iter_mut().for_each(Track::sanitize);

@@ -1215,6 +1215,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     let (shown, locked) = app.doc.layer().map_or((true, false), |l| (l.visible, l.locked));
     let fits = app.doc.film_end().is_some();
     let asset = app.doc.layer().and_then(|l| if let Kind::Image(i) = &l.kind { Some(i.asset) } else { None });
+    let better = super::care::offer(app, asset.unwrap_or(0));
     let speaks = app.doc.video().is_some_and(|v| v.has_sound());
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
@@ -1236,6 +1237,8 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
             }
         });
         if speaks {
+            let voice = asset.unwrap_or(0);
+            item(better, &mut |a| super::care::toggle(a, voice));
             item("Séparer le son", &mut |a| a.take_sound(id, true, None));
             item("Garder seulement le son", &mut |a| a.take_sound(id, false, None));
         }

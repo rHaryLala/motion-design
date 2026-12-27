@@ -27,6 +27,7 @@ use crate::center::Figure;
 use crate::model::Asset;
 use crate::pace::Paced;
 use crate::ramp::Pace;
+use crate::studio::Care;
 use decode::{Planes, Reader};
 use index::{Index, SoundOnly, Tint};
 use crate::cut::{self, Cut, CutMode, Paint, Touch};
@@ -598,31 +599,52 @@ impl Video {
     /// Son de la vidéo à une autre vitesse, s'il est prêt.
     pub fn paced_ready(&self, pace: Pace) -> Option<Arc<Paced>> {
         let paces = lock(&self.file.as_ref()?.paces);
-        paces.iter().find(|p| p.pace() == pace).cloned()
+        let raw = self.sound_ready()?;
+        paces.iter().find(|p| p.pace() == pace && p.is_of(raw)).cloned()
+    }
+
+    /// `audio`, son de cette vidéo ou sa version améliorée, à une autre vitesse. En attendant, la version d'avant.
+    pub(crate) fn paced_near(&self, pace: Pace, audio: &Arc<Audio>) -> Option<Arc<Paced>> {
+        let paces = lock(&self.file.as_ref()?.paces);
+        let mut same = paces.iter().filter(|p| p.pace() == pace);
+        same.clone().find(|p| p.is_of(audio)).or(same.next_back()).cloned()
     }
 
     /// Son de la vidéo à une autre vitesse, préparé maintenant s'il ne l'est pas encore.
     pub fn paced(&self, pace: Pace) -> Option<Arc<Paced>> {
-        if let Some(p) = self.paced_ready(pace) {
-            return Some(p);
-        }
-        let p = Arc::new(Paced::new(self.sound()?.clone(), pace));
-        lock(&self.file.as_ref()?.paces).push(p.clone());
-        Some(p)
+        self.paced_on(pace, &self.sound()?.clone())
     }
 
-    /// Prépare en tâche de fond le son aux allures `paces`, et oublie les autres.
+    pub(crate) fn paced_on(&self, pace: Pace, audio: &Arc<Audio>) -> Option<Arc<Paced>> {
+        let paces = &self.file.as_ref()?.paces;
+        let ready = lock(paces).iter().find(|p| p.pace() == pace && p.is_of(audio)).cloned();
+        Some(ready.unwrap_or_else(|| {
+            let p = Arc::new(Paced::new(audio.clone(), pace));
+            lock(paces).push(p.clone());
+            p
+        }))
+    }
+
+    /// Prépare en tâche de fond le son aux allures `paces`, avec les améliorations `care`, et oublie les autres.
     /// Une seule préparation à la fois : la suivante part au prochain appel.
-    pub fn tune(self: &Arc<Self>, paces: &[Pace]) {
-        let Some(f) = self.file.as_ref().filter(|_| self.sound_ready().is_some()) else { return };
-        lock(&f.paces).retain(|p| paces.contains(&p.pace()));
-        let next = paces.iter().find(|p| !p.is_plain() && self.paced_ready(**p).is_none());
-        if let Some(pace) = next.copied()
+    pub fn tune(self: &Arc<Self>, paces: &[Pace], care: Option<&Care>) {
+        let (Some(f), Some(raw)) = (&self.file, self.sound_ready()) else { return };
+        raw.tend(care);
+        // Le son d'origine reste prêt lui aussi : on peut comparer.
+        let mut sounds = vec![raw.clone()];
+        sounds.extend(care.map(|c| raw.cared_near(c)).filter(|a| !Arc::ptr_eq(a, raw)));
+        let ready = |p: Pace, a: &Arc<Audio>| lock(&f.paces).iter().any(|q| q.pace() == p && q.is_of(a));
+        let mut next = None;
+        for p in paces.iter().filter(|p| !p.is_plain()) {
+            next = next.or(sounds.iter().rev().find(|a| !ready(*p, a)).map(|a| (*p, a.clone())));
+        }
+        lock(&f.paces).retain(|q| paces.contains(&q.pace()) && (next.is_some() || sounds.iter().any(|a| q.is_of(a))));
+        if let Some((pace, audio)) = next
             && !f.pacing.swap(true, Relaxed)
         {
             let me = self.clone();
             std::thread::spawn(move || {
-                _ = guarded(|| Ok(me.paced(pace)));
+                _ = guarded(|| Ok(me.paced_on(pace, &audio)));
                 me.file.iter().for_each(|f| f.pacing.store(false, Relaxed));
             });
         }

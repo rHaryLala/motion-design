@@ -1,6 +1,6 @@
 //! Vidéos dans l'interface : bande d'images et réglages du calque.
 
-use super::captions;
+use super::{captions, care};
 use super::inspector::{num, section};
 use crate::app::App;
 use crate::doc::{Drag, Effect};
@@ -133,6 +133,8 @@ pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
             num(ui, "Volume", &mut t.volume, 0.0..=200.0, 100.0, " %");
             t.volume = t.volume.clamp(0.0, 4.0);
             switch(ui, "Couper le son", &mut t.muted);
+            care::tools(app, ui, asset);
+            ui.add_space(4.0);
             captions::button(app, ui, Source::Video(asset));
             let b = Button::new("Séparer le son").min_size(vec2(ui.available_width(), 30.0));
             if ui.add(b).on_hover_text("Le son descend sur sa piste, en bas : il se coupe et se déplace sans la vidéo").clicked() {

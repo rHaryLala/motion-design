@@ -810,9 +810,9 @@ fn the_sound_follows_the_speed() {
 
     // La lecture attend que le son soit prêt, puis garde le même : il ne repart pas à chaque image.
     let v = p.videos[&50].clone();
-    v.tune(&[]);
+    v.tune(&[], None);
     assert!(Mix::ready(&p).is_silent());
-    v.tune(&[2.0.into(), 1.0.into()]);
+    v.tune(&[2.0.into(), 1.0.into()], None);
     let end = Instant::now() + Duration::from_secs(5);
     while v.paced_ready(2.0.into()).is_none() {
         assert!(Instant::now() < end);
@@ -820,6 +820,24 @@ fn the_sound_follows_the_speed() {
     }
     let mix = Mix::ready(&p);
     assert!(mix == Mix::new(&p) && !mix.is_silent());
-    v.tune(&[2.0.into()]);
+    v.tune(&[2.0.into()], None);
     assert!(mix == Mix::ready(&p));
+
+    // La voix améliorée prend le relais une fois prête à cette vitesse ; d'ici là, l'original continue.
+    let care = motion_core::Care::default();
+    let mut q = p.clone();
+    q.care.insert(50, care);
+    let heard = |m: &Mix| {
+        let mut out = vec![[0.0; 2]; 96_000];
+        m.read(0, &mut out);
+        assert!(!m.is_silent());
+        out
+    };
+    while heard(&Mix::ready(&q)) == heard(&mix) {
+        assert!(Instant::now() < end);
+        v.tune(&[2.0.into()], q.care_of(50));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(Mix::ready(&q) == Mix::new(&q) && Mix::ready(&q) != mix);
+    assert!(Mix::preview(&q, Some(50)) == mix);
 }
