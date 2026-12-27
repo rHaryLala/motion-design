@@ -318,12 +318,17 @@ const POSTER: f32 = 640.0;
 /// Le sujet d'un plan, à la taille de `full`. Déjà détouré, il est redessiné seul ; sinon on le cherche dans l'image,
 /// ce qui prend quelques secondes : l'aperçu revient quand c'est fait, et l'export attend.
 fn star(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, full: &Pixmap, o: &Options) -> Option<Arc<Pixmap>> {
-    if let Some(l) = lead(p, s, upto, lt).filter(|l| bare(p, l)) {
+    let ready = leads(p, s, upto, lt);
+    if !ready.is_empty() {
         let mut b = Pixmap::new(full.width(), full.height())?;
         let k = o.width as f32 / p.width as f32;
         let pictures = if o.quality == Quality::Full { Pictures::Exact } else { Pictures::Light };
         let view = View { pictures, zoom: 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32, ..View::new(p, k) };
-        layer(&mut b, p, s, l, lt - l.start, view, s.lens(l, lt, view.w, view.h)?, o);
+        for l in ready {
+            if let Some(lens) = s.lens(l, lt, view.w, view.h) {
+                layer(&mut b, p, s, l, lt - l.start, view, lens, o);
+            }
+        }
         return Some(Arc::new(b));
     }
     let (key, asset) = poster(p, s, upto, lt, o)?;
@@ -335,14 +340,19 @@ fn star(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, full: &Pixmap, o: &O
     pass::star(key, &asset, full)
 }
 
-/// La plus grande image d'un plan.
-fn lead<'a>(p: &Project, s: &'a Scene, upto: Option<u64>, lt: f64) -> Option<&'a Layer> {
+/// Les images déjà sans décor qui font le sujet d'un plan : assez grandes, et déjà là.
+/// Vide quand il faut chercher le sujet dans l'image.
+fn leads<'a>(p: &Project, s: &'a Scene, upto: Option<u64>, lt: f64) -> Vec<&'a Layer> {
     let under = s.order().into_iter().map(|i| &s.layers[i]).take_while(|l| Some(l.id) != upto);
-    let size = |l: &&Layer| {
+    let size = |l: &Layer| {
         let z = scene::place(p, l, lt - l.start, View::new(p, 1.0));
         z.w() * z.h()
     };
-    under.filter(|l| matches!(l.kind, Kind::Image(_)) && l.active_at(lt)).max_by(|a, b| size(a).total_cmp(&size(b)))
+    let all: Vec<&Layer> = under.filter(|l| matches!(l.kind, Kind::Image(_)) && l.active_at(lt)).collect();
+    let here = |l: &Layer| l.enter.as_ref().is_none_or(|m| lt - l.start >= (m.delay + m.dur) as f64);
+    let least = p.width as f32 * p.height as f32 * 0.1;
+    let some: Vec<&Layer> = all.iter().copied().filter(|l| bare(p, l) && here(l) && size(l) > least).collect();
+    if some.is_empty() { all.into_iter().max_by(|a, b| size(a).total_cmp(&size(b))).filter(|l| bare(p, l)).into_iter().collect() } else { some }
 }
 
 /// Une image sans son décor : détourée ici, ou venue comme ça.
@@ -394,7 +404,7 @@ pub(crate) fn posters(p: &Project, o: &Options) -> Vec<Arc<Asset>> {
         let pops = s.layers.iter().filter(|l| l.visible && matches!(&l.kind, Kind::Pass(t) if t.kind == TransitionKind::Popup));
         all.extend(pops.map(|l| (s, Some(l.id), (l.start + l.end) / 2.0)));
     }
-    all.retain(|(s, upto, lt)| !lead(p, s, *upto, *lt).is_some_and(|l| bare(p, l)));
+    all.retain(|(s, upto, lt)| leads(p, s, *upto, *lt).is_empty());
     pass::keep_posters(all.len());
     all.into_iter().filter_map(|(s, upto, lt)| poster(p, s, upto, lt, o)).map(|p| p.1).collect()
 }

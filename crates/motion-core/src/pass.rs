@@ -1392,6 +1392,21 @@ mod tests {
     }
 
     #[test]
+    fn a_popup_takes_the_people_already_cut_out_in_front_of_a_photo() {
+        use crate::render::posters;
+        let t = crate::templates::ALL.iter().find(|t| t.name == "Campus en pop-up").unwrap();
+        for (a, _) in crate::Aspect::ALL {
+            let p = (t.build)(a);
+            let o = Options::fit(&p, 200);
+            // Rien à chercher : dès la première image, la personne surgit sans attendre et sans cadre blanc.
+            assert!(posters(&p, &o).is_empty(), "{a:?}");
+            let cut = p.scenes[0].duration;
+            let white = |t: f64| shot(&p, t).pixels().iter().filter(|c| c.red() > 250 && c.green() > 250 && c.blue() > 250).count();
+            assert!(white(cut - 0.15) < 160, "{a:?} : {}", white(cut - 0.15));
+        }
+    }
+
+    #[test]
     fn an_export_looks_for_the_subject_of_every_popup_first() {
         use crate::render::posters;
         let mut p = between(Transition::of(TransitionKind::Popup));
