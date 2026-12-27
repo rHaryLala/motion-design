@@ -22,7 +22,8 @@ pub enum Cure {
     /// À protéger.
     Keep,
     /// Une ombre : de combien elle assombrit, vers telles et telles images.
-    Light(Vec<(usize, Shade)>),
+    /// Et ce qu'il y a d'elle sur chaque image.
+    Light(Vec<(usize, Shade)>, Vec<f32>),
     /// Un objet : ses morceaux sont dans le fichier.
     Fill,
 }
@@ -125,9 +126,9 @@ impl Done {
 
     /// Rend la lumière. `k` : points des petites images pour un point de celle-ci.
     fn light(&self, pm: &mut Pixmap, i: usize, k: f32) {
-        let on = |s: &&Spot| matches!(s.cure, Cure::Light(_));
-        let all: Vec<(&[(usize, Shade)], Place)> = self.spots.iter().filter(on).filter_map(|s| match (&s.cure, s.places[i]) {
-            (Cure::Light(m), Some(p)) => Some((m.as_slice(), p)),
+        let on = |s: &&Spot| matches!(s.cure, Cure::Light(..));
+        let all: Vec<(&[(usize, Shade)], f32, Place)> = self.spots.iter().filter(on).filter_map(|s| match (&s.cure, s.places[i]) {
+            (Cure::Light(m, force), Some(p)) if force[i] > 0.0 => Some((m.as_slice(), force[i], p)),
             _ => None,
         }).collect();
         if all.is_empty() {
@@ -145,9 +146,9 @@ impl Done {
                 let (px, py) = ((x as f32 + 0.5) * k, (y as f32 + 0.5) * k);
                 // Peinte deux fois, une ombre ne s'efface qu'une.
                 let mut l = [0.0f32; 3];
-                for (maps, p) in &all {
+                for (maps, force, p) in &all {
                     let (u, v) = p.inside(px, py);
-                    let d = Spot::look(maps, i, u, v);
+                    let d = Spot::look(maps, i, u, v).map(|v| v * force);
                     (0..3).for_each(|c| if d[c].abs() > l[c].abs() { l[c] = d[c] });
                 }
                 if l == [0.0; 3] {
@@ -283,10 +284,10 @@ fn fold(first: usize, len: usize, (w, h, unit): (usize, usize, f32), spots: &[Sp
     let mut add = |v: u32| out.extend(v.to_be_bytes());
     [first as u32, len as u32, w as u32, h as u32, unit.to_bits(), spots.len() as u32].into_iter().for_each(&mut add);
     for s in spots {
-        let maps: &[(usize, Shade)] = if let Cure::Light(m) = &s.cure { m } else { &[] };
+        let (maps, forces): (&[(usize, Shade)], &[f32]) = if let Cure::Light(m, f) = &s.cure { (m, f) } else { (&[], &[]) };
         let kind = match s.cure {
             Cure::Keep => 0,
-            Cure::Light(_) => 1,
+            Cure::Light(..) => 1,
             Cure::Fill => 2,
         };
         add(kind);
@@ -301,6 +302,7 @@ fn fold(first: usize, len: usize, (w, h, unit): (usize, usize, f32), spots: &[Sp
             add(*at as u32);
             m.fold(&mut add);
         }
+        forces.iter().for_each(|f| add(f.to_bits()));
     }
     let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
     _ = z.write_all(&out);
@@ -327,7 +329,8 @@ fn unfold(b: &[u8], store: Store) -> Option<Done> {
         for _ in 0..r.u32()? {
             maps.push((r.u32()? as usize, Shade::unfold(&mut r)?));
         }
-        let cure = [Cure::Keep, Cure::Light(maps), Cure::Fill].into_iter().nth(kind as usize)?;
+        let forces: Option<Vec<f32>> = (0..if kind == 1 { len } else { 0 }).map(|_| r.u32().map(f32::from_bits)).collect();
+        let cure = [Cure::Keep, Cure::Light(maps, forces?), Cure::Fill].into_iter().nth(kind as usize)?;
         spots.push(Spot { cure, cover, places });
     }
     (w > 0 && h > 0 && unit >= 1.0).then_some(Done { first, len, w, h, unit, spots, store })

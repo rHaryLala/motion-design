@@ -1,5 +1,5 @@
 //! Effacer au pinceau. Les vidéos d'essai survolent un sol tacheté : nu, traversé d'une ombre, traversé d'un damier
-//! (voir `tools/videos.py`). On sait donc ce qu'il y avait dessous.
+//! (voir `tools/videos.py`). Une autre suit la petite ombre d'un drone. On sait donc ce qu'il y avait dessous.
 
 use motion_core::cut::{Mask, Touch, When};
 use motion_core::export::{self, Format, Progress, Settings};
@@ -85,6 +85,36 @@ fn gap(v: &Video, w: Option<&Wipe>, n: usize) -> (f32, f32) {
     (sums[0].0 / sums[0].1, sums[1].0 / sums[1].1)
 }
 
+/// Milieu et taille de la petite ombre de `drone.mp4`, à l'image `n`.
+fn drone(n: usize) -> (f32, f32, f32) {
+    let t = n as f32;
+    (250.0 + 26.0 * (t / 23.0).sin(), 150.0 + 14.0 * (t / 17.0).cos(), 1.0 - t / 400.0)
+}
+
+/// Un trait de `size` points sur la petite ombre, à l'image `n`, posé un peu de travers.
+fn dab(n: usize, size: f32, kind: WipeKind) -> Wipe {
+    let (x, y, _) = drone(n);
+    let at = |dx: f32| vec2((x + size * 0.08 + dx) / 480.0, (y - size * 0.06) / 270.0);
+    let touch = Touch { keep: false, size: size / 480.0, points: vec![at(-1.0), at(1.0)], when: Some(When::new(n as f64 / 30.0)) };
+    Wipe { touches: vec![touch], kind, ..Wipe::default() }
+}
+
+/// Écart avec le chemin nu là où passe la petite ombre : en moyenne, puis ce qui est trop clair.
+fn trace(v: &Video, w: Option<&Wipe>, n: usize) -> (f32, f32) {
+    let t = n as f64 / 30.0;
+    let a = v.picture_cut(t, 1.0, &Cut::default(), w).unwrap();
+    let b = open("chemin.mp4").picture(t, 1.0).unwrap();
+    let (cx, cy, k) = drone(n);
+    let (mut sum, mut up, mut all) = (0.0f32, 0.0f32, 0.0f32);
+    for (i, (p, q)) in a.image.pixels().iter().zip(b.image.pixels()).enumerate() {
+        if ((i % 480) as f32 - cx).abs() < 12.0 * k && ((i / 480) as f32 - cy).abs() < 7.0 * k {
+            let d = p.green() as f32 - q.green() as f32;
+            (sum, up, all) = (sum + d.abs(), up.max(d), all + 1.0);
+        }
+    }
+    (sum / all, up)
+}
+
 fn project(v: Arc<Video>, w: Wipe) -> Project {
     let mut p = Project::empty("essai", 240, 136);
     p.next_id = 100;
@@ -126,6 +156,37 @@ fn an_object_is_replaced_by_what_it_hid() {
         assert!(before.0 > 60.0, "{n} : {before:?}");
         assert!(after.0 < 14.0, "{n} : {after:?}");
         assert!(after.1 < before.1 + 0.6, "{n} : {after:?} au lieu de {before:?}");
+    }
+}
+
+/// L'ombre d'un drone : un trait bien plus large qu'elle, et un moment où elle se perd dans celle d'un arbre.
+#[test]
+fn a_tiny_shadow_goes_from_start_to_end() {
+    let v = open("drone.mp4");
+    assert!([5, 40, 125, 140].iter().all(|n| trace(&v, None, *n).0 > 60.0), "l'ombre se voit bien");
+    for (at, size) in [(20, 70.0), (125, 50.0)] {
+        let w = dab(at, size, WipeKind::Auto);
+        ready(&v, &w, None);
+        for n in [1, 20, 40, 55, 62, 80, 100, 108, 125, 148] {
+            let (gap, _) = trace(&v, Some(&w), n);
+            assert!(gap < 4.0, "peinte à {at}, image {n} : {gap}");
+        }
+        // Le sol que le trait débordait n'a pas bougé.
+        let (a, b) = (v.picture_cut(at as f64 / 30.0, 1.0, &Cut::default(), Some(&w)).unwrap(), v.picture(at as f64 / 30.0, 1.0).unwrap());
+        let (x, y, _) = drone(at);
+        let far = (0..480 * 270).filter(|i| ((i % 480) as f32 - x).abs() > 24.0 || ((i / 480) as f32 - y).abs() > 20.0);
+        assert!(far.into_iter().all(|i| a.image.pixels()[i] == b.image.pixels()[i]), "peinte à {at}");
+    }
+}
+
+/// Rendre la lumière d'une petite ombre ne laisse ni tache noire, ni tache blanche, même près de celle d'un arbre.
+#[test]
+fn giving_light_back_never_burns() {
+    let (v, w) = (open("drone.mp4"), dab(20, 60.0, WipeKind::Shade));
+    ready(&v, &w, None);
+    for n in [2, 20, 40, 56, 66, 80, 95, 110, 125, 145] {
+        let (gap, up) = trace(&v, Some(&w), n);
+        assert!(gap < 24.0 && up < 85.0, "image {n} : {gap}, {up}");
     }
 }
 

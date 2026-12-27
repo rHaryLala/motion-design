@@ -191,9 +191,11 @@ EFFACER UNE OMBRE, UN MICRO, UNE DATE
 Onglet « Effets » : glisse « Effacer au pinceau » sur une vidéo ou une photo.
 1. Arrête-toi sur une image où l'ombre du drone, ou l'objet, se voit en entier.
 2. Peins dessus, un peu plus large que lui. Un seul coup de pinceau suffit pour toute la vidéo.
-3. Attends un peu, environ 30 secondes pour une vidéo de 6 secondes : l'ombre s'éclaircit et le décor revient.
-   L'objet est remplacé par ce qu'il cachait, vu sur les autres images, ou par le décor autour.
-« Une ombre » ou « Un objet » : à choisir si le logiciel n'a pas bien deviné.
+3. Attends un peu, environ 30 secondes pour une vidéo de 6 secondes, et quelques minutes pour une vidéo de 2 minutes.
+   Une petite ombre ou un objet est remplacé par ce qu'il cachait, vu sur les autres images, ou par le décor autour.
+   Une grande ombre s'éclaircit. Si l'ombre se perd un moment sous un arbre, le logiciel la retrouve plus loin.
+Laisse « À deviner » : le logiciel prend la méthode qui laisse le moins de traces, même pour une ombre. « Une ombre »
+sert surtout quand quelqu'un marche dedans : elle est éclaircie, et ce qui y passe reste.
 « Fixe à l'écran » : pour un logo, une date ou une poussière qui ne bouge pas quand la caméra bouge.
 « Protéger » : peins ce qui ne doit pas changer, juste à côté. « Voir la zone » montre ce qui est couvert, en rouge.
 S'il reste une trace, repeins-la : les traits s'ajoutent. Sous la vidéo, la barre d'un trait dit quand il agit.

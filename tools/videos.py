@@ -6,6 +6,9 @@ gauche. Le coin haut gauche est rouge, pour reconnaître le sens. Un claquement 
 
 `suivi.mp4` montre un carré qui traverse un décor immobile, puis à une seconde un tout autre plan.
 
+`drone.mp4` montre la petite ombre d'un drone, qui se perd un moment dans celle d'un arbre ; `chemin.mp4`, le même sol
+sans elle.
+
 `sol.mp4` survole un sol tacheté ; `ombre.mp4` y ajoute une ombre douce, et `objet.mp4` un damier opaque, tous deux
 sur le chemin que donne `path`.
 """
@@ -131,6 +134,41 @@ def flight(what, count=60):
         yield bytes(out)
 
 
+def shadow(n):
+    """Milieu et taille de la petite ombre de `drone.mp4`, à l'image `n`."""
+    return 250 + 26 * math.sin(n / 23), 150 + 14 * math.cos(n / 17), 1 - n / 400
+
+
+def drone(small, count=150):
+    """Un chemin vu d'un drone : sa petite ombre glisse sur le sol, et se perd un moment dans celle d'un arbre."""
+    w, h, pace = 480, 270, 3
+    rng = random.Random(11)
+    grids = [(step, k, [[rng.random() for _ in range(w * 2 // step + 3)] for _ in range(h // step + 3)]) for step, k in ((5, 26), (17, 34))]
+
+    def spot(x, y):
+        v = 125
+        for step, k, g in grids:
+            i, j, a, b = x // step, y // step, x % step / step, y % step / step
+            v += k * ((g[j][i] * (1 - a) + g[j][i + 1] * a) * (1 - b) + (g[j + 1][i] * (1 - a) + g[j + 1][i + 1] * a) * b)
+        return v
+
+    wide = w + pace * count
+    ground = [[spot(x, y) for x in range(wide)] for y in range(h)]
+    # Ce qui passe du soleil à travers l'arbre : un bord doux, un peu dentelé.
+    tree = [[min(1, max(0, (abs(x - 505 - 9 * math.sin(y / 13)) - 48) / 12)) for x in range(wide)] for y in range(h)]
+    for n in range(count):
+        cx, cy, k = shadow(n)
+        out = bytearray()
+        for y in range(h):
+            row, sun = ground[y][pace * n:pace * n + w], tree[y][pace * n:pace * n + w]
+            if small and abs(y - cy) < 16:
+                for x in range(int(cx) - 22, int(cx) + 23):
+                    dx, dy = abs(x - cx) / k, abs(y - cy) / k
+                    sun[x] *= 1 - min(1, max(0, (max(dx - 13, dy - 8, dx + dy - 17) - 2) / -4))
+            out += bytes(int(v * (0.32 + 0.68 * s) + 0.5) for v, s in zip(row, sun))
+        yield bytes(out)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -170,6 +208,11 @@ def main():
             raw(t / name, flight(name))
             make(f"{name}.mp4", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "240x136", "-r", 30, "-i", t / name, "-c:v", "libx264", "-preset", "slow",
                  "-crf", 22, "-pix_fmt", "yuv420p", *exact)
+        # La petite ombre d'un drone sur un chemin, et le même chemin sans elle.
+        for name in ("drone", "chemin"):
+            raw(t / name, drone(name == "drone"))
+            make(f"{name}.mp4", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "480x270", "-r", 30, "-i", t / name, "-c:v", "libx264", "-preset", "slow",
+                 "-crf", 24, "-pix_fmt", "yuv420p", *exact)
         # Refusées, en nommant leur format.
         make("vp9.webm", *flat, "-frames:v", 2, "-c:v", "libvpx-vp9", "-crf", 50, "-b:v", 0, *exact)
         make("prores.mov", *flat, "-frames:v", 1, "-c:v", "prores_ks", "-profile:v", 0, *exact)

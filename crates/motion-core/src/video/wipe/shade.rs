@@ -18,6 +18,10 @@ const KEYS: usize = 40;
 const GAPS: [usize; 5] = [1, 3, 7, 13, 21];
 /// Le noir n'est jamais tout à fait noir : ce qu'on ajoute avant de comparer des rapports.
 pub const FLOOR: f32 = 2.0;
+/// Une ombre n'éclaircit jamais, et ne va pas jusqu'au noir complet.
+const DEEP: f32 = -2.6;
+/// En dessous de cette part de sa force habituelle, l'ombre est trop mêlée à une autre pour apprendre d'elle.
+const WEAK: f32 = 0.75;
 
 /// L'ombre dans ses propres repères.
 const CENTER: Place = Place { x: 0.0, y: 0.0, k: 1.0, turn: 0.0 };
@@ -88,6 +92,8 @@ struct Key {
     still: Arc<Still>,
     /// L'ombre y est bien placée.
     ready: bool,
+    /// Elle y est mêlée à une autre ombre.
+    weak: bool,
 }
 
 /// « Cet endroit de l'ombre assombrit de tant de plus que celui-là. »
@@ -121,6 +127,10 @@ pub struct Study<'a> {
     pub shade: Shade,
     /// Place de l'ombre sur chaque image, affinée.
     pub places: Vec<Option<Place>>,
+    /// Ce qu'il y a d'elle sur chaque image, de 0 à 1 : sous un arbre, elle disparaît dans une ombre plus grande.
+    pub forces: Vec<f32>,
+    /// Vrai quand on la connaît assez pour en juger.
+    sure: bool,
     keys: Vec<Key>,
     /// Image d'où l'on part.
     at: usize,
@@ -155,7 +165,8 @@ impl<'a> Study<'a> {
         let places = track.stands.iter().map(|s| s.map(|s| s.at)).collect();
         let at = track.blob.at;
         let keys = Self::open_keys(film, track, &span, at);
-        (keys.len() > 2).then_some(Study { film, zones, track, free, shade, places, keys, at, span, known: at..at + 1, go })
+        let forces = vec![1.0; film.len()];
+        (keys.len() > 2).then_some(Study { film, zones, track, free, shade, places, forces, sure: false, keys, at, span, known: at..at + 1, go })
     }
 
     /// La suite de cette étude sur un autre passage, qui partage quelques images avec elle.
@@ -166,8 +177,8 @@ impl<'a> Study<'a> {
         let keys = Self::open_keys(self.film, self.track, &span, at);
         let (rough, free) = Self::grid(self.track, ROUGH);
         let v = (0..rough.v.len()).map(|n| rough.node(n)).map(|(x, y)| self.shade.look(x, y)).collect();
-        let places = self.places.clone();
-        (keys.len() > 2).then_some(Study { free, shade: Shade { v, ..rough }, places, keys, at, span, known, ..*self })
+        let (places, forces) = (self.places.clone(), self.forces.clone());
+        (keys.len() > 2).then_some(Study { free, shade: Shade { v, ..rough }, places, forces, sure: true, keys, at, span, known, ..*self })
     }
 
     fn open_keys(film: &Film, track: &Track, span: &Range<usize>, at: usize) -> Vec<Key> {
@@ -185,7 +196,7 @@ impl<'a> Study<'a> {
                 s.spawn(|| {
                     while let Some(i) = picks.get(next.fetch_add(1, Relaxed)) {
                         if let Some(p) = film.still(*i) {
-                            super::super::lock(&keys).push(Key { frame: *i, still: Arc::new(p), ready: true });
+                            super::super::lock(&keys).push(Key { frame: *i, still: Arc::new(p), ready: true, weak: false });
                         }
                     }
                 });
@@ -245,7 +256,7 @@ impl<'a> Study<'a> {
     }
 
     fn links(&self) -> Vec<Vec<Link>> {
-        let keys: Vec<&Key> = self.keys.iter().filter(|k| k.ready).collect();
+        let keys: Vec<&Key> = self.keys.iter().filter(|k| k.ready && !k.weak).collect();
         let n = keys.len();
         let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| GAPS.iter().filter(move |g| i + **g < n).flat_map(move |g| [(i, i + g), (i + g, i)])).collect();
         let next = AtomicUsize::new(0);
@@ -267,6 +278,10 @@ impl<'a> Study<'a> {
 
     /// Trouve l'assombrissement qui contente au mieux toutes les comparaisons. `soft` : à quel point le lisser.
     fn solve(&mut self, links: &[Vec<Link>], soft: f32) {
+        if self.sure && self.keys.iter().filter(|k| k.ready && !k.weak).count() < 8 {
+            // Elle ne se montre presque pas ici : on garde ce qu'on savait d'elle.
+            return;
+        }
         let free: Vec<Option<f32>> = self.free.clone();
         let (w, h) = (self.shade.w, self.shade.h);
         let now = &self.shade.v;
@@ -278,6 +293,7 @@ impl<'a> Study<'a> {
                         let mut x: Vec<f32> = now.iter().map(|v| v[c]).collect();
                         for _ in 0..3 {
                             relax(&mut x, links, c, free, w, h, soft);
+                            x.iter_mut().for_each(|v| *v = v.clamp(DEEP, 0.0));
                         }
                         x
                     })
@@ -338,42 +354,9 @@ impl<'a> Study<'a> {
     /// Recale l'ombre sur l'image `i` d'après ce qu'on sait d'elle et du sol, à partir de ces places possibles.
     /// `wide` : chercher tout autour, au lieu de seulement affiner.
     fn settle(&self, i: usize, still: &Still, guesses: &[Place], wide: bool) -> Option<Place> {
-        let (mut p, si) = (*guesses.first()?, self.track.stands[i]?);
+        let mut p = *guesses.first()?;
         let s = &self.shade;
-        let r = s.cell * 0.25;
-        // Le sol sans ombre, vu par quelques autres images, proches et lointaines.
-        let keys: Vec<&Key> = self.keys.iter().filter(|k| k.ready && k.frame != i).collect();
-        let near = keys.partition_point(|k| k.frame < i) as i32;
-        let picks = [-15, -8, -4, -2, -1, 0, 1, 3, 7, 14].iter().filter_map(|d| keys.get(usize::try_from(near + d).ok()?));
-        let others: Vec<_> = picks.filter_map(|k| Some((k, self.places[k.frame]?, self.track.stands[k.frame]?.ground.back().after(&si.ground)))).collect();
-        let mut pts = Vec::new();
-        let stride = 1 + (s.w * s.h / 9000);
-        for n in (0..s.v.len()).step_by(stride) {
-            let (u, v) = s.node(n);
-            let (x, y) = p.outside(u, v);
-            if !self.open(i, x, y) {
-                continue;
-            }
-            let (mut sum, mut all) = ([0.0f32; 3], 0.0f32);
-            for (k, pk, way) in &others {
-                let (a, b) = way.map(x as f64, y as f64);
-                let (a, b) = (a as f32, b as f32);
-                if !self.open(k.frame, a, b) {
-                    continue;
-                }
-                let (c, slack) = taste(&k.still, a, b, r * pk.k);
-                let q = pk.inside(a, b);
-                let l = s.look(q.0, q.1);
-                // Un endroit clair en dit plus long qu'un endroit rendu à la lumière.
-                let w = (0.05 / slack).powi(2) * (0.6 + 2.0 * l[1]).exp().min(1.0);
-                (0..3).for_each(|m| sum[m] += w * (c[m] - l[m]));
-                all += w;
-            }
-            if all > 0.0 {
-                let (c, slack) = taste(still, x, y, r * p.k);
-                pts.push((x, y, [0, 1, 2].map(|m| c[m] - sum[m] / all), slack));
-            }
-        }
+        let pts = self.bare(i, still, &p)?;
         if pts.len() < 60 {
             return Some(p);
         }
@@ -419,6 +402,81 @@ impl<'a> Study<'a> {
         }
         let old = start;
         ((p.x - old.x).hypot(p.y - old.y) < size * p.k * 0.6 && (0.4..2.5).contains(&(p.k / old.k))).then_some(p).or(Some(old))
+    }
+
+    /// Autour de cette place : chaque point, de combien il diffère du sol sans ombre, et le flou de cette mesure.
+    fn bare(&self, i: usize, still: &Still, p: &Place) -> Option<Vec<(f32, f32, Rgb, f32)>> {
+        let si = self.track.stands[i]?;
+        let s = &self.shade;
+        let r = s.cell * 0.25;
+        // Le sol sans ombre, vu par quelques autres images, proches et lointaines.
+        let keys: Vec<&Key> = self.keys.iter().filter(|k| k.ready && k.frame != i).collect();
+        let near = keys.partition_point(|k| k.frame < i) as i32;
+        let picks = [-15, -8, -4, -2, -1, 0, 1, 3, 7, 14].iter().filter_map(|d| keys.get(usize::try_from(near + d).ok()?));
+        let others: Vec<_> = picks.filter_map(|k| Some((k, self.places[k.frame]?, self.track.stands[k.frame]?.ground.back().after(&si.ground)))).collect();
+        let mut pts = Vec::new();
+        let stride = 1 + (s.w * s.h / 9000);
+        for n in (0..s.v.len()).step_by(stride) {
+            let (u, v) = s.node(n);
+            let (x, y) = p.outside(u, v);
+            if !self.open(i, x, y) {
+                continue;
+            }
+            let (mut sum, mut all) = ([0.0f32; 3], 0.0f32);
+            for (k, pk, way) in &others {
+                let (a, b) = way.map(x as f64, y as f64);
+                let (a, b) = (a as f32, b as f32);
+                if !self.open(k.frame, a, b) {
+                    continue;
+                }
+                let (c, slack) = taste(&k.still, a, b, r * pk.k);
+                let q = pk.inside(a, b);
+                let l = s.look(q.0, q.1);
+                if k.weak && l[1] < -0.02 {
+                    continue;
+                }
+                // Un endroit clair en dit plus long qu'un endroit rendu à la lumière.
+                let w = (0.05 / slack).powi(2) * (0.6 + 2.0 * l[1]).exp().min(1.0);
+                (0..3).for_each(|m| sum[m] += w * (c[m] - l[m]));
+                all += w;
+            }
+            if all > 0.0 {
+                let (c, slack) = taste(still, x, y, r * p.k);
+                pts.push((x, y, [0, 1, 2].map(|m| c[m] - sum[m] / all), slack));
+            }
+        }
+        Some(pts)
+    }
+
+    /// Ce qu'il y a de l'ombre sur cette image, à cette place : 1 quand elle y est entière, 0 quand on ne la voit pas.
+    fn force(&self, i: usize, still: &Still, p: &Place) -> f32 {
+        let Some(pts) = self.bare(i, still, p).filter(|v| v.len() >= 60) else { return self.forces[i] };
+        let (mut force, mut base) = (1.0f64, [0.0f64; 3]);
+        for _ in 0..6 {
+            // Une force, et un éclairage d'ensemble pour chaque couleur.
+            let (mut ll, mut ld) = (1e-6f64, 0.0f64);
+            let (mut n, mut sl, mut sd) = ([1e-9f64; 3], [0.0f64; 3], [0.0f64; 3]);
+            let mut rows = Vec::with_capacity(pts.len());
+            for (x, y, d, slack) in &pts {
+                let (u, v) = p.inside(*x, *y);
+                let l = self.shade.look(u, v);
+                for c in 0..3 {
+                    let (l, d) = (l[c] as f64, d[c] as f64);
+                    let off = d - force * l - base[c];
+                    let w = 1.0 / ((slack * slack) as f64 + off * off * 0.5);
+                    (n[c], sl[c], sd[c]) = (n[c] + w, sl[c] + w * l, sd[c] + w * d);
+                    rows.push((c, l, d, w));
+                }
+            }
+            for (c, l, d, w) in rows {
+                let l0 = l - sl[c] / n[c];
+                ll += w * l0 * l0;
+                ld += w * l0 * (d - sd[c] / n[c]);
+            }
+            force = (ld / ll).clamp(0.0, 1.5);
+            base = std::array::from_fn(|c| (sd[c] - force * sl[c]) / n[c]);
+        }
+        force as f32
     }
 
     /// La meilleure place parmi celles-ci, ou tout autour.
@@ -488,7 +546,7 @@ impl<'a> Study<'a> {
                                 let at = me.keys.partition_point(|k| k.frame < *i);
                                 let near = [at.checked_sub(1), Some(at + 1)].map(|k| beside(k.and_then(|k| me.keys.get(k)).map(|k| k.frame)));
                                 let guesses: Vec<Place> = me.places[*i].into_iter().chain(near.into_iter().flatten().filter(|_| wide)).chain(also.iter().filter(|a| a.0 == *i).map(|a| a.1)).collect();
-                                out.push((*i, me.settle(*i, &still, &guesses, wide)));
+                                out.push((*i, me.settle(*i, &still, &guesses, wide).map(|p| me.track.hold(*i, p, 1.0))));
                             }
                         }
                         out
@@ -593,7 +651,11 @@ impl<'a> Study<'a> {
         let fix = beside.and_then(|f| Some((self.places[f]?, self.track.stands[f]?.at)));
         let guess = fix.map_or(seen, |(p, s)| Place { x: seen.x + p.x - s.x, y: seen.y + p.y - s.y, k: seen.k * p.k / s.k, turn: p.turn });
         let calm = fix.map_or(seen, |(p, _)| p);
-        self.places[i] = self.settle(i, &self.keys[order[n]].still, &[guess, seen, calm], true);
+        let still = self.keys[order[n]].still.clone();
+        self.places[i] = self.settle(i, &still, &[guess, seen, calm], true).map(|p| self.track.hold(i, p, 1.0));
+        if self.sure {
+            self.keys[order[n]].weak = self.places[i].is_some_and(|p| self.force(i, &still, &p) < WEAK);
+        }
         self.keys[order[n]].ready = true;
     }
 
@@ -665,6 +727,7 @@ impl<'a> Study<'a> {
         // Maintenant qu'on la connaît, on refait le chemin : ce qui s'était égaré en route retrouve sa place.
         let links = self.links();
         self.solve(&links, 12.0);
+        self.sure = true;
         let known = self.known.clone();
         self.keys.iter_mut().for_each(|k| k.ready = known.contains(&k.frame));
         for n in self.keys.iter().filter(|k| k.ready).count()..order.len() {
@@ -720,8 +783,39 @@ impl<'a> Study<'a> {
                 return false;
             }
         }
-        true
+        self.weigh(&all);
+        (self.go)()
     }
+
+    /// Mesure ce qu'il y a de l'ombre sur chacune de ces images.
+    fn weigh(&mut self, frames: &[usize]) {
+        let next = AtomicUsize::new(0);
+        let me = &*self;
+        let done: Vec<(usize, f32)> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (0..threads())
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut out = Vec::new();
+                        while let Some(i) = frames.get(next.fetch_add(1, Relaxed)).filter(|_| (me.go)()) {
+                            if let (Some(p), Some(still)) = (me.places[*i], me.film.still(*i)) {
+                                out.push((*i, me.force(*i, &still, &p)));
+                            }
+                        }
+                        out
+                    })
+                })
+                .collect();
+            jobs.into_iter().filter_map(|j| j.join().ok()).flatten().collect()
+        });
+        done.into_iter().for_each(|(i, f)| self.forces[i] = f);
+    }
+}
+
+/// Ce qu'il faut rendre de lumière sur chaque image, sans sursaut d'une image à l'autre. Presque rien : rien.
+pub fn calm(forces: &[f32]) -> Vec<f32> {
+    let near = |i: usize, r: usize, v: &[f32]| v[i.saturating_sub(r)..(i + r + 1).min(v.len())].to_vec();
+    let mid: Vec<f32> = (0..forces.len()).map(|i| { let mut v = near(i, 2, forces); let half = v.len() / 2; *v.select_nth_unstable_by(half, f32::total_cmp).1 }).collect();
+    (0..mid.len()).map(|i| { let v = near(i, 1, &mid); v.iter().sum::<f32>() / v.len() as f32 }).map(|f| if (0.93..1.07).contains(&f) { 1.0 } else { f.min(1.2) * ((f - 0.08) / 0.12).clamp(0.0, 1.0) }).collect()
 }
 
 /// Gradient conjugué sur les cases libres, chaque comparaison comptant d'autant moins qu'elle est contredite.

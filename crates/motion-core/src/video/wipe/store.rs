@@ -9,7 +9,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
-const MAGIC: &[u8; 8] = b"MDWIPE01";
+const MAGIC: &[u8; 8] = b"MDWIPE02";
 /// Ce que porte le premier morceau, et celui qui dit que tout y est.
 const HEAD: u32 = u32::MAX;
 const END: u32 = u32::MAX - 1;

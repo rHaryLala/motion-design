@@ -34,19 +34,23 @@ const MARGIN: f64 = 2.0;
 const LONG: f64 = 180.0;
 /// Passage étudié d'un coup pour connaître une ombre, en secondes.
 const STUDY: f64 = 7.0;
-/// Images peintes d'un coup, et place que peuvent prendre celles où l'on prend le décor.
+/// Images peintes d'un coup : celles qu'on regarde d'abord, puis les autres, à lire d'une traite si la tache est
+/// petite. Et place que peuvent prendre celles où l'on prend le décor.
 const BATCH: usize = 240;
+const LOT: usize = 960;
 const ROOM: usize = 900 << 20;
 /// Réglages gardés sans être demandés, pour qu'annuler un trait ne refasse pas le calcul.
 const SPARE: usize = 6;
 /// Images gardées en petit d'un réglage à l'autre.
-const FILM: usize = 200 << 20;
+const FILM: usize = 420 << 20;
 
 const QUIT: &str = "abandon";
 /// Un passage occupe tous les cœurs, et beaucoup de mémoire : jamais deux à la fois.
 static ONE: Mutex<()> = Mutex::new(());
 
 type Span = (u32, u32);
+/// Ce qu'un passage étudié apprend : l'ombre vers telle image, puis sa place et sa force sur les images nouvelles.
+type Lit = ((usize, shade::Shade), Vec<(usize, Option<Place>, f32)>);
 
 /// Ce qu'on efface d'une vidéo avec un même réglage.
 pub struct Wiper {
@@ -301,14 +305,15 @@ impl Wiper {
             self.reach(0.2 + 0.25 * (1.0 - (-n * 1.5).exp()));
             self.go()
         };
-        let mut zones = Zones::follow(film, &self.wipe.touches, self.wipe.still, at, &step)?;
+        let mut zones = Zones::follow(film, &self.wipe.touches, (self.wipe.still, self.wipe.kind != WipeKind::Thing), at, &step)?;
         zones.share();
         zones.0.truncate(lay::MOST);
         let mut spots = Vec::new();
         for k in 0..zones.0.len() {
-            let (cure, places) = self.judge(film, &zones, k)?;
+            let (cure, mut places) = self.judge(film, &zones, k)?;
             let t = &mut zones.0[k];
-            if !matches!(cure, Cure::Light(_)) {
+            if !matches!(cure, Cure::Light(..)) {
+                t.widen(&mut places);
                 t.stands.iter_mut().zip(&places).for_each(|(s, p)| if let (Some(s), Some(p)) = (s, p) { s.at = *p; });
                 let spare = matches!(cure, Cure::Fill).then(|| thing::spare(film, &zones, &zones.0[k])).flatten();
                 if let Some(spare) = spare {
@@ -340,53 +345,63 @@ impl Wiper {
         // Jusqu'au verdict, puis un passage après l'autre.
         let goal = AtomicU32::new(600);
         let step = || self.creep(goal.load(Relaxed) as f32 / 1000.0);
-        let thing = thing::refine(film, t, &step).ok_or(QUIT)?;
+        let thing = |span: Range<usize>| thing::refine(film, t, span, &step).ok_or(QUIT);
+        // Serrée de près, elle est déjà placée au plus juste.
+        let object = || if t.cored() { Ok(rough.clone()) } else { thing(0..film.len()) };
         if keep {
-            return Ok((Cure::Keep, thing));
-        }
-        if kind == WipeKind::Thing {
-            return Ok((Cure::Fill, thing));
+            return Ok((Cure::Keep, object()?));
         }
         let seen = |i: &usize| t.stands[*i].is_some();
-        let (Some(a), Some(b)) = ((0..film.len()).find(seen), (0..film.len()).rfind(seen)) else { return Ok((Cure::Fill, thing)) };
+        let (Some(a), Some(b), true) = ((0..film.len()).find(seen), (0..film.len()).rfind(seen), kind != WipeKind::Thing) else { return Ok((Cure::Fill, object()?)) };
+        // Une petite ombre qui glisse sur le sol : le vrai sol se voit ailleurs, et rien ne vaut le vrai sol.
+        if kind == WipeKind::Auto && t.blob.across() < film.w as f32 * 0.1 && t.slides(film, fill::REACH) > 0.85 {
+            return Ok((Cure::Fill, object()?));
+        }
         let all = a..b + 1;
         let wide = ((STUDY / self.index.usual) as usize).clamp(60, 420).min(all.len());
         let from = t.blob.at.saturating_sub(wide / 2).clamp(all.start, all.end - wide);
-        let Some(mut first) = Study::new(film, zones, t, from..from + wide, &step) else { return Ok((Cure::Fill, thing)) };
+        let Some(mut first) = Study::new(film, zones, t, from..from + wide, &step) else { return Ok((Cure::Fill, object()?)) };
         if !first.run() {
             return Err(QUIT.into());
         }
         if kind == WipeKind::Auto {
-            let (dark, other) = first.trial(&thing);
+            let (dark, other) = first.trial(&thing(from..from + wide)?);
             // Une ombre laisse voir le décor, et l'explique au moins aussi bien qu'un objet opaque.
             if other < dark * 0.8 || first.glass() < 0.22 {
-                return Ok((Cure::Fill, thing));
+                return Ok((Cure::Fill, object()?));
             }
         }
-        let mut places = first.places.clone();
-        let mut maps = vec![(from + wide / 2, first.shade.clone())];
+        // De proche en proche vers la fin, et vers le début en même temps.
         let left = ((all.len() - wide) * 10).div_ceil(wide * 7) as f32 + 1.0;
-        for right in [true, false] {
-            let mut last: Option<Study> = None;
+        let made = AtomicUsize::new(1);
+        let side = |right: bool| -> Result<Vec<Lit>, String> {
+            let (mut out, mut last): (Vec<Lit>, Option<Study>) = (Vec::new(), None);
             loop {
                 let s = last.as_ref().unwrap_or(&first);
                 let (old, hop) = (s.span.clone(), wide * 7 / 10);
                 let from = if right { (old.start + hop).min(all.end - wide) } else { old.start.saturating_sub(hop).max(all.start) };
-                if from == old.start {
-                    break;
-                }
-                let Some(mut n) = s.next(from..from + wide) else { break };
-                goal.store(600 + (380.0 * (maps.len() as f32 / left).min(1.0)) as u32, Relaxed);
+                let Some(mut n) = Some(from).filter(|f| *f != old.start).and_then(|f| s.next(f..f + wide)) else { return Ok(out) };
+                goal.store(600 + (380.0 * (made.fetch_add(1, Relaxed) as f32 / left).min(1.0)) as u32, Relaxed);
                 if !n.run_on() {
                     return Err(QUIT.into());
                 }
-                (from..from + wide).filter(|i| !old.contains(i)).for_each(|i| places[i] = n.places[i]);
-                maps.push((from + wide / 2, n.shade.clone()));
+                let new: Vec<_> = (from..from + wide).filter(|i| !old.contains(i)).map(|i| (i, n.places[i], n.forces[i])).collect();
+                out.push(((from + wide / 2, n.shade.clone()), new));
                 last = Some(n);
             }
+        };
+        let (right, left) = std::thread::scope(|s| {
+            let job = s.spawn(|| side(false));
+            (side(true), job.join().unwrap_or_else(|_| Err("une image est illisible".into())))
+        });
+        let (mut places, mut forces) = (first.places.clone(), first.forces.clone());
+        let mut maps = vec![(from + wide / 2, first.shade.clone())];
+        for (map, new) in right?.into_iter().chain(left?) {
+            maps.push(map);
+            new.into_iter().for_each(|(i, p, f)| (places[i], forces[i]) = (p, f));
         }
         maps.sort_by_key(|m| m.0);
-        Ok((Cure::Light(maps), places))
+        Ok((Cure::Light(maps, shade::calm(&forces)), places))
     }
 
     /// Peint tous les morceaux d'une tache, en commençant par l'image qu'on regarde.
@@ -396,7 +411,12 @@ impl Wiper {
         (0..film.len()).filter(|i| track.stands[*i].is_none()).for_each(|i| done.put(k, i, None));
         let start = (self.start.load(Relaxed) as usize).saturating_sub(film.first).min(film.len() - 1);
         // Ce qu'on invente pour un paquet d'images sert aux suivants : le décor ne change pas en route.
-        let mut todo: Vec<Vec<usize>> = seen.chunks(BATCH).map(<[usize]>::to_vec).collect();
+        let (bw, bh) = track.blob.size;
+        let lot = (ROOM / 4 / ((bw * bh * film.unit * film.unit) as usize * 3).max(1)).clamp(BATCH, LOT);
+        let near = seen.partition_point(|i| *i < start).saturating_sub(BATCH / 2);
+        let (low, high) = seen.split_at(near);
+        let (now, high) = high.split_at(BATCH.min(high.len()));
+        let mut todo: Vec<Vec<usize>> = low.rchunks(lot).chain([now]).chain(high.chunks(lot)).filter(|c| !c.is_empty()).map(<[usize]>::to_vec).collect();
         todo.sort_by_key(|c| std::cmp::Reverse(if c[0] <= start && start <= c[c.len() - 1] { 0 } else { c[0].abs_diff(start).min(c[c.len() - 1].abs_diff(start)) + 1 }));
         let (mut made, mut count) = (Vec::new(), 0);
         while let Some(mut c) = todo.pop() {

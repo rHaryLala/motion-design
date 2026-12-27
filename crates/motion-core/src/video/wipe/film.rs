@@ -11,10 +11,12 @@ use std::path::Path;
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 
-/// Plus grand côté d'une petite image, et celui d'un passage si long qu'elles prendraient trop de mémoire.
+/// Plus grand côté d'une petite image. L'ombre d'un drone n'y fait déjà plus qu'une vingtaine de points : on ne le
+/// réduit que si un passage prendrait vraiment trop de mémoire, et l'on commence par comprimer davantage.
 const SIDE: usize = 960;
 const SMALL: usize = 640;
 const LONG: usize = 1500;
+const HUGE: usize = 5600;
 
 pub struct Film {
     /// Rang, dans la vidéo, de la première image.
@@ -56,7 +58,7 @@ impl Film {
     /// Lit les images `ranks` de la vidéo. `step` est appelé à chaque image, et répond faux pour abandonner.
     pub fn shoot(path: &Path, index: &Arc<Index>, tint: Tint, ranks: Range<usize>, mut step: impl FnMut() -> bool) -> Result<Film, String> {
         let n = ranks.len();
-        let side = if n > LONG { SMALL } else { SIDE };
+        let (side, quality) = if n <= LONG { (SIDE, 92) } else if n <= HUGE { (SIDE, 82) } else { (SMALL, 92) };
         let done: Mutex<Vec<Option<Arc<[u8]>>>> = Mutex::new(vec![None; n]);
         let mut size = None;
         let mut reader = Reader::new(path, index.clone(), threads())?;
@@ -68,7 +70,7 @@ impl Film {
                     let done = &done;
                     sc.spawn(move || {
                         for (i, p) in jobs {
-                            if let Some(b) = squeeze(&p, tint, index.track.turn, side, 92) {
+                            if let Some(b) = squeeze(&p, tint, index.track.turn, side, quality) {
                                 lock(done)[i] = Some(b.into());
                             }
                         }

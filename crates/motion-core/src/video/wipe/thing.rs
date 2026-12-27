@@ -6,6 +6,7 @@ use super::film::{Film, Still};
 use super::shade::taste;
 use super::zone::{Place, Track, Zones, strays};
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// Points comparés sur la taille d'un objet.
@@ -35,8 +36,8 @@ struct Study<'a> {
     size: f32,
 }
 
-/// La place de l'objet sur chaque image, affinée. Rien si l'on a abandonné.
-pub fn refine(film: &Film, track: &Track, go: &(dyn Fn() -> bool + Sync)) -> Option<Vec<Option<Place>>> {
+/// La place de l'objet sur chaque image de `span`, affinée. Rien si l'on a abandonné.
+pub fn refine(film: &Film, track: &Track, span: Range<usize>, go: &(dyn Fn() -> bool + Sync)) -> Option<Vec<Option<Place>>> {
     let b = &track.blob;
     let size = b.across();
     let cell = (size / CELLS).max(1.0);
@@ -44,7 +45,7 @@ pub fn refine(film: &Film, track: &Track, go: &(dyn Fn() -> bool + Sync)) -> Opt
     let home = Place { x: 0.0, y: 0.0, k: 1.0, turn: 0.0 };
     let nodes = (-h..=h).flat_map(|j| (-w..=w).map(move |i| (i as f32 * cell, j as f32 * cell)));
     let nodes: Vec<(f32, f32)> = nodes.filter(|(u, v)| b.depth(&home, *u, *v) < 0.0).collect();
-    let mut out: Vec<Option<Place>> = track.stands.iter().map(|s| s.map(|s| s.at)).collect();
+    let mut out: Vec<Option<Place>> = track.stands.iter().enumerate().map(|(i, s)| s.filter(|_| span.contains(&i)).map(|s| s.at)).collect();
     let me = Study { film, track, nodes, r: cell * 0.3, size };
     let rough = out.clone();
     let own = film.still(b.at)?;
@@ -68,7 +69,7 @@ pub fn refine(film: &Film, track: &Track, go: &(dyn Fn() -> bool + Sync)) -> Opt
                 let model = me.model(&seen, i);
                 let guess = Place { x: s.x + p.x - q.x, y: s.y + p.y - q.y, k: s.k * p.k / q.k, turn: 0.0 };
                 let guesses = if round == 0 { vec![guess, p, s] } else { vec![out[i]?, guess, p] };
-                let place = me.seek(&still, &model, &guesses, true);
+                let place = me.track.hold(i, me.seek(&still, &model, &guesses, true), f32::MAX);
                 out[i] = Some(place);
                 seen.retain(|k| k.frame != i);
                 let at = seen.partition_point(|k| k.frame < i);
@@ -96,7 +97,7 @@ pub fn refine(film: &Film, track: &Track, go: &(dyn Fn() -> bool + Sync)) -> Opt
                         let mix = |a: f32, b: f32| a + (b - a) * u;
                         let guess = Place { x: s.x + mix(p.x - q.x, p2.x - q2.x), y: s.y + mix(p.y - q.y, p2.y - q2.y), k: s.k * mix(p.k / q.k, p2.k / q2.k), turn: 0.0 };
                         let Some(still) = me.film.still(i) else { continue };
-                        found.push((i, me.seek(&still, &me.model(&seen, i), &[guess], false)));
+                        found.push((i, me.track.hold(i, me.seek(&still, &me.model(&seen, i), &[guess], false), f32::MAX)));
                     }
                     found
                 })
@@ -107,7 +108,7 @@ pub fn refine(film: &Film, track: &Track, go: &(dyn Fn() -> bool + Sync)) -> Opt
     done.into_iter().flatten().for_each(|(i, p)| out[i] = Some(p));
     for (i, calm) in strays(&out, size) {
         if let (Some(p), Some(still), true) = (out[i], film.still(i), go()) {
-            out[i] = Some(me.seek(&still, &me.model(&seen, i), &[calm, p], false));
+            out[i] = Some(me.track.hold(i, me.seek(&still, &me.model(&seen, i), &[calm, p], false), f32::MAX));
         }
     }
     go().then_some(out)
