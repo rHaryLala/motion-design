@@ -5,6 +5,7 @@ use crate::audio::{Audio, Sound};
 use crate::banner::BannerProps;
 use crate::camera::Camera;
 use crate::captions::{Source, Track};
+use crate::center::Center;
 use crate::cut::{Brain, Cut, CutMode, Mask, Net};
 use crate::follow::{self, Follow};
 use crate::label::LabelProps;
@@ -25,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 15;
+pub const FORMAT_VERSION: u32 = 16;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -549,6 +550,12 @@ pub struct ImageProps {
     /// Décor rebouché d'une photo, qui se montre derrière son sujet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_of: Option<BackOf>,
+    /// Son sujet reste au milieu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<Center>,
+    /// Partie montrée, une fois le sujet ramené au milieu. Calculée à chaque image.
+    #[serde(skip)]
+    pub view: Option<[f32; 4]>,
 }
 
 /// Le calque du sujet, et la photo dont ce décor a été tiré.
@@ -561,7 +568,7 @@ pub struct BackOf {
 impl ImageProps {
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, center: None, view: None }
     }
 }
 
@@ -2170,11 +2177,15 @@ impl Project {
     /// Images de chaque vidéo où il faut détourer des personnes pour montrer ces instants.
     pub fn people(&self, times: impl Iterator<Item = f64>) -> BTreeMap<u64, BTreeSet<u32>> {
         let mut out: BTreeMap<u64, BTreeSet<u32>> = self.videos.keys().map(|id| (*id, BTreeSet::new())).collect();
-        self.each_shot(times, |_, p, v, shot| {
+        let times: Vec<f64> = times.collect();
+        self.each_shot(times.iter().copied(), |_, p, v, shot| {
             if p.cut.mode == CutMode::Auto {
                 out.entry(p.asset).or_default().extend(v.ranks(shot));
             }
         });
+        for (id, ranks) in self.watched(times.into_iter()) {
+            out.entry(id).or_default().extend(ranks);
+        }
         out
     }
 
@@ -2208,7 +2219,7 @@ impl Project {
         let layers = self.scenes.iter().flat_map(|s| &s.layers).filter(|l| l.visible);
         let ids: BTreeSet<u64> = layers
             .filter_map(|l| match &l.kind {
-                Kind::Image(i) if i.video.is_none() && i.cut.mode == CutMode::Auto => Some(i.asset),
+                Kind::Image(i) if i.video.is_none() && (i.cut.mode == CutMode::Auto || i.center.as_ref().is_some_and(|c| c.marks.is_empty())) => Some(i.asset),
                 _ => None,
             })
             .collect();
@@ -2534,6 +2545,7 @@ impl Project {
                 match &mut l.kind {
                     Kind::Label(p) => p.sanitize(),
                     Kind::Banner(p) => p.sanitize(),
+                    Kind::Image(i) => i.center.iter_mut().for_each(Center::sanitize),
                     // Il ne bouge ni avec la caméra, ni avec un objet suivi.
                     Kind::Pass(t) => {
                         (l.still, l.follow, l.depth) = (true, None, None);

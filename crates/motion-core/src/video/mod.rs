@@ -21,6 +21,7 @@ pub use path::{Held, Mark, Paths, Quest};
 pub use trail::{Place, Reach, Trail};
 
 use crate::audio::Audio;
+use crate::center::Figure;
 use crate::model::Asset;
 use crate::pace::Paced;
 use crate::ramp::Pace;
@@ -43,6 +44,8 @@ pub const EXTENSIONS: [&str; 5] = ["mp4", "mov", "m4v", "mkv", "webm"];
 const READERS: usize = 3;
 /// Images décodées en trop qu'on accepte plutôt que de repartir ailleurs dans le fichier.
 const SLACK: usize = 12;
+/// Images par seconde où l'on cherche les personnes, pour savoir où elles sont.
+const GLANCES: f64 = 5.0;
 /// Images gardées hors export.
 const KEEP: usize = 3;
 
@@ -73,6 +76,15 @@ struct Opened {
     /// Le son aux vitesses utilisées dans le projet.
     paces: Mutex<Vec<Arc<Paced>>>,
     pacing: AtomicBool,
+}
+
+/// Ce qu'on sait des personnes d'une image.
+pub(crate) enum Look {
+    /// Où elles sont, s'il y en a.
+    Seen(Arc<[Figure]>),
+    Later,
+    /// On ne le saura pas.
+    Never,
 }
 
 /// Instant à montrer dans une vidéo.
@@ -300,6 +312,35 @@ impl Video {
         self.file.as_ref()?.matte.get()?.error()
     }
 
+    /// Images où chercher les personnes pour savoir où elles sont de `from` à `to` : quelques-unes par seconde suffisent.
+    pub(crate) fn glances(&self, from: f64, to: f64) -> BTreeSet<u32> {
+        let Some(f) = &self.file else { return BTreeSet::new() };
+        let (a, b) = ((from * GLANCES).floor() as i64, (to * GLANCES).ceil() as i64);
+        (a.max(0)..=b.max(0)).map(|k| f.index.at((k as f64 / GLANCES).min(self.duration)) as u32).collect()
+    }
+
+    /// Instant de l'image de rang `n`.
+    pub(crate) fn moment(&self, n: u32) -> f64 {
+        self.file.as_ref().map_or(0.0, |f| f.index.pts(n as usize))
+    }
+
+    /// Où sont les personnes sur l'image de rang `n`.
+    pub(crate) fn figures(&self, n: u32) -> Look {
+        let Some(m) = self.file.as_ref().and_then(|f| f.matte.get()) else { return Look::Later };
+        match m.figures(n as usize) {
+            Some(f) => Look::Seen(f),
+            None if m.error().is_some() => Look::Never,
+            None => Look::Later,
+        }
+    }
+
+    /// Note qu'on attend de savoir où sont les personnes sur cette image.
+    pub(crate) fn await_figure(&self, n: u32) {
+        if let Some(m) = self.file.as_ref().and_then(|f| f.matte.get()) {
+            wish(Want::Matte(Arc::clone(m), n as usize));
+        }
+    }
+
     /// Prépare en tâche de fond ce qui permet aux coups de pinceau de suivre, sur ces passages du fichier.
     pub fn find_trail(&self, who: For, spans: &[(f64, f64)], start: Option<f64>, dir: Option<&Path>) {
         let Some(f) = &self.file else { return };
@@ -369,17 +410,21 @@ impl Video {
 
     /// Où est, à cet instant, l'objet désigné par ces points. Entre deux images d'un ralenti, entre les deux.
     pub fn held(&self, marks: &[Mark], shot: impl Into<Shot>) -> Option<Held> {
+        let (shot, p) = (shot.into(), self.paths()?);
+        let h = self.peek(marks, shot)?;
+        if !h.sure && p.error().is_none() {
+            let late = self.ranks(shot).map(|n| n as usize).filter(|n| p.at(marks, *n).is_some_and(|h| !h.sure));
+            late.for_each(|n| wish(Want::Path(Arc::clone(p), marks.into(), n)));
+        }
+        Some(h)
+    }
+
+    /// La même chose, sans demander la suite du calcul.
+    pub(crate) fn peek(&self, marks: &[Mark], shot: Shot) -> Option<Held> {
         let (f, p) = (self.file.as_ref()?, self.paths()?);
-        let one = |n: usize| {
-            let h = p.at(marks, n)?;
-            if !h.sure && p.error().is_none() {
-                wish(Want::Path(Arc::clone(p), marks.into(), n));
-            }
-            Some(h)
-        };
-        match f.ranks(shot.into()) {
-            (a, None) => one(a),
-            (a, Some((b, k))) => Some(one(a)?.mix(&one(b)?, k)),
+        match f.ranks(shot) {
+            (a, None) => p.at(marks, a),
+            (a, Some((b, k))) => Some(p.at(marks, a)?.mix(&p.at(marks, b)?, k)),
         }
     }
 

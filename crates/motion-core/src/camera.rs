@@ -7,6 +7,7 @@ use crate::anim::{Anim, Ease, KEY_EPS, Key, Lerp};
 use crate::cloud::Lens;
 use crate::geom::{Box2, M3, Proj};
 use crate::model::*;
+use crate::center::trimmed;
 use crate::scene::{content_area, layer_matrix};
 use serde::{Deserialize, Serialize};
 
@@ -526,7 +527,7 @@ impl Scene {
 
     /// Comment la caméra montre un calque. Rien : il est derrière elle.
     pub(crate) fn seen(&self, c: &Camera, l: &Layer, lt: f64, w: f32, h: f32) -> Option<Lens> {
-        let on = self.ground(l);
+        let on = &*trimmed(self.ground(l), (lt - l.start).max(0.0), w, h);
         let p = c.at(lt, self.duration);
         if on.still || c.idle(&p) && c.trembling() == 0.0 && c.keys(self.duration).iter().all(|k| k.v == Pose::default()) {
             return Some(Lens::FLAT);

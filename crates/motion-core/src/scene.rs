@@ -164,6 +164,7 @@ pub fn layer_proj(p: &Project, l: &Layer, t: f64) -> Proj {
 /// Place de l'image de `size` pixels que montre un calque : dans son plan, la partie visible, et ce plan dans le
 /// projet, animations comprises.
 pub fn picture_place(p: &Project, l: &Layer, t: f64, size: (f32, f32)) -> (Box2, [f32; 4], Proj) {
+    let l = &*follow::resolve(p, l, t);
     let Kind::Image(i) = &l.kind else { return (Box2::centered(1.0, 1.0), [0.0, 0.0, 1.0, 1.0], layer_proj(p, l, t)) };
     let (b, part) = framed(i, content_area(l, t), size.0, size.1);
     let items = build(p, l, t, View { pictures: Pictures::Skip, ..View::new(p, 1.0) });
@@ -358,10 +359,10 @@ pub fn place(p: &Project, l: &Layer, t: f64, view: View) -> Box2 {
 }
 
 /// Place d'une image de `w` × `h` dans son calque, et la partie qu'on en montre.
-fn framed(i: &ImageProps, area: Box2, w: f32, h: f32) -> (Box2, [f32; 4]) {
-    let Some(m) = &i.mount else { return (area, [0.0, 0.0, 1.0, 1.0]) };
-    let b = m.window(area);
-    (b, m.part(b, w.max(1.0), h.max(1.0)))
+pub(crate) fn framed(i: &ImageProps, area: Box2, w: f32, h: f32) -> (Box2, [f32; 4]) {
+    let b = i.mount.as_ref().map_or(area, |m| m.window(area));
+    let part = i.mount.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |m| m.part(b, w.max(1.0), h.max(1.0)));
+    (b, i.view.unwrap_or(part))
 }
 
 /// Point d'une image de taille `size`, entre 0 et 1, montré à l'endroit `p` du plan de son calque.

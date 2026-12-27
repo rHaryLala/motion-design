@@ -1,6 +1,7 @@
 //! Accrocher un calque à un objet d'une vidéo ou d'une photo : il garde sa place par rapport à lui,
 //! quoi qu'on fasse à l'image qui le porte.
 
+use crate::center;
 use crate::geom::{Box2, Proj};
 use crate::label::LabelProps;
 use crate::model::*;
@@ -146,8 +147,12 @@ pub fn trace(p: &Project, l: &Layer) -> Trace {
     out
 }
 
-/// Le calque tel qu'il se montre `t` secondes après son début, une fois rendu à l'objet qu'il suit.
+/// Le calque tel qu'il se montre `t` secondes après son début : rendu à l'objet qu'il suit, son sujet au milieu.
 pub fn resolve<'a>(p: &Project, l: &'a Layer, t: f64) -> Cow<'a, Layer> {
+    center::settle(p, tied(p, l, t), t)
+}
+
+fn tied<'a>(p: &Project, l: &'a Layer, t: f64) -> Cow<'a, Layer> {
     let Some(f) = &l.follow else { return Cow::Borrowed(l) };
     let Some(a) = anchor(p, l, t) else { return Cow::Borrowed(l) };
     let mut out = l.clone();
@@ -242,6 +247,10 @@ impl Project {
     /// Objets à suivre dans chaque vidéo pour montrer ces instants, chacun sur le passage où il sert.
     pub fn quests(&self, times: impl Iterator<Item = f64>) -> BTreeMap<u64, Vec<Quest>> {
         let mut out: BTreeMap<u64, Vec<Quest>> = self.videos.keys().map(|id| (*id, Vec::new())).collect();
+        let times: Vec<f64> = times.collect();
+        for (id, q) in self.chased(times.iter().copied()) {
+            out.entry(id).or_default().push(q);
+        }
         if self.scenes.iter().flat_map(|s| &s.layers).all(|l| l.follow.is_none()) {
             return out;
         }

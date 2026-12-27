@@ -7,12 +7,13 @@ use super::decode::{Planes, Reader};
 use super::index::{Bytes, Index, Tint};
 use super::light::key;
 use super::{SLACK, book, guarded, lock, threads};
+use crate::center::{self, Figure};
 use crate::cut::{Brain, Mask, Net};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use rten::ThreadPool;
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
@@ -41,6 +42,8 @@ pub struct Matte {
     sight: Sight,
     book: Book,
     recent: Mutex<Vec<(u32, Arc<Mask>)>>,
+    /// Place des personnes, image par image.
+    figures: Mutex<HashMap<u32, Arc<[Figure]>>>,
 }
 
 impl Task for Matte {
@@ -59,7 +62,7 @@ impl Matte {
     pub fn new(path: &Path, index: Arc<Index>, tint: Tint, sight: Sight, dir: Option<&Path>) -> Handle<Matte> {
         let file = dir.map(|d| d.join(format!("{:016x}.decoupe", key(path))));
         let book = Book::new(MAGIC, index.len(), file);
-        Handle(Arc::new(Matte { path: path.into(), index, tint, sight, book, recent: Mutex::default() }))
+        Handle(Arc::new(Matte { path: path.into(), index, tint, sight, book, recent: Mutex::default(), figures: Mutex::default() }))
     }
 
     pub fn need(self: &Arc<Self>, who: For, ranks: BTreeSet<u32>, start: Option<u32>) {
@@ -110,6 +113,18 @@ impl Matte {
             recent.remove(0);
         }
         Some(m)
+    }
+
+    /// Où sont les personnes sur l'image de rang `n`, si elle est déjà étudiée.
+    pub fn figures(&self, n: usize) -> Option<Arc<[Figure]>> {
+        let n = self.near(n)?;
+        if let Some(f) = lock(&self.figures).get(&n) {
+            return Some(f.clone());
+        }
+        let m = unfold(&self.book.known().get(&n)?.clone())?;
+        let f: Arc<[Figure]> = center::figures(&m).into();
+        lock(&self.figures).insert(n, f.clone());
+        Some(f)
     }
 
     fn look(&self) -> Result<(), String> {
@@ -599,6 +614,79 @@ mod tests {
         assert!(want[0].ready());
         assert_eq!(v.picture_cut(1.9, 1.0, &cut).unwrap().image.pixel(80, 12).unwrap().alpha(), 0);
         assert!(crate::want::wanted().is_empty());
+    }
+
+    /// Une personne qui traverse l'image de gauche à droite, sauf un passage où l'on ne voit personne.
+    fn walker(p: &Pixmap) -> Mask {
+        let n = number(p) as usize;
+        let from = 20 + n * 2;
+        let on = |i: usize| (from..from + 16).contains(&(i % 200)) && (30..110).contains(&(i / 200));
+        let data = (0..200 * 120).map(|i| if on(i) && !(24..30).contains(&n) { 255 } else { 0 }).collect();
+        Mask { w: 200, h: 120, data }
+    }
+
+    fn kept(v: Video, center: crate::Center) -> Project {
+        let mut p = project(v, 2.0);
+        (p.width, p.height) = (540, 960);
+        let l = &mut p.scenes[0].layers[0];
+        l.pos = vec2(270.0, 480.0).into();
+        let Kind::Image(i) = &mut l.kind else { unreachable!() };
+        (i.cut, i.size, i.center) = (Cut::default(), vec2(1600.0, 960.0).into(), Some(center));
+        p
+    }
+
+    #[test]
+    fn people_are_kept_in_the_middle() {
+        let p = kept(open("images-b.mp4", walker), crate::Center { calm: 0.0, ..Default::default() });
+        let l = &p.scenes[0].layers[0];
+        // Tout le clip est étudié, même si l'on n'en regarde qu'un instant ; quelques images par seconde suffisent.
+        let asked = p.people([0.3].into_iter())[&50].clone();
+        assert!(asked.len() >= 10 && asked.len() <= 12 && asked.contains(&0) && *asked.last().unwrap() >= 54, "{asked:?}");
+        _ = crate::want::wanted();
+        crate::render::render(&p, 0.3, &crate::render::Options::fit(&p, 90));
+        assert!(!crate::center::plan(&p, l).unwrap().done);
+        p.videos[&50].find_people(For::Preview, asked, None, None);
+        crate::render::render(&p, 0.3, &crate::render::Options::fit(&p, 90));
+        assert!(!crate::want::wanted().is_empty());
+        finish(&p.videos[&50]);
+        let plan = crate::center::plan(&p, l).unwrap();
+        assert!(plan.done && plan.found && plan.zoom == 1.0, "{}", plan.zoom);
+        for n in [6.0, 18.0, 27.0, 40.0, 54.0] {
+            let want = (20.0 + n * 2.0 + 8.0) / 200.0;
+            let half = 540.0 / 1600.0 / 2.0;
+            let (x, _) = plan.look(n / 30.0);
+            assert!((x - (want as f32).max(half)).abs() < 0.012, "image {n} : {x} au lieu de {want}");
+        }
+        // Plus rien à attendre, et le même cadrage sert à toutes les images.
+        crate::render::render(&p, 0.3, &crate::render::Options::fit(&p, 90));
+        assert!(crate::want::wanted().is_empty());
+        assert!(Arc::ptr_eq(&plan, &crate::center::plan(&p, l).unwrap()));
+    }
+
+    #[test]
+    fn without_anybody_the_picture_stays_as_it_was() {
+        fn nobody(_: &Pixmap) -> Mask {
+            Mask { w: 40, h: 24, data: vec![3; 960] }
+        }
+        let p = kept(open("images-b.mp4", nobody), Default::default());
+        p.videos[&50].find_people(For::Preview, p.people([0.0].into_iter())[&50].clone(), None, None);
+        finish(&p.videos[&50]);
+        let plan = crate::center::plan(&p, &p.scenes[0].layers[0]).unwrap();
+        assert!(plan.done && !plan.found && plan.zoom == 1.0 && plan.look(1.0) == (0.5, 0.5));
+    }
+
+    #[test]
+    fn a_head_is_never_cut_to_center_a_body() {
+        // Une personne en pied, plus haute que la fenêtre une fois grossie : le cadre garde sa tête.
+        fn tall(_: &Pixmap) -> Mask {
+            let on = |i: usize| (90..110).contains(&(i % 200)) && (12..118).contains(&(i / 200));
+            Mask { w: 200, h: 120, data: (0..200 * 120).map(|i| if on(i) { 255 } else { 0 }).collect() }
+        }
+        let p = kept(open("images-b.mp4", tall), crate::Center { zoom: Some(2.0), ..Default::default() });
+        p.videos[&50].find_people(For::Preview, p.people([0.0].into_iter())[&50].clone(), None, None);
+        finish(&p.videos[&50]);
+        let (x, y) = crate::center::plan(&p, &p.scenes[0].layers[0]).unwrap().look(1.0);
+        assert!((x - 0.5).abs() < 0.01 && y - 0.25 < 0.1 && y - 0.25 > 0.04, "{x} {y}");
     }
 
     #[test]
