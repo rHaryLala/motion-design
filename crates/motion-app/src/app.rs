@@ -11,7 +11,7 @@ use crate::ui::{captions, export, help, home, inspector, library, retouch, sound
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
-use motion_core::{Aspect, Asset, Audio, CutMode, Hook, Kind, Layer, Move, Pose, Project, Scene, TransitionKind, Video, cue};
+use motion_core::{Aspect, Asset, Audio, CutMode, Hook, ImageProps, Kind, Layer, Move, Pose, Project, Scene, TransitionKind, Video, cue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -319,16 +319,22 @@ impl App {
         let p = &self.doc.project;
         let photos = p.subjects();
         photos.iter().for_each(|a| a.seek_mask());
+        // Pendant un geste, les images à faire changent à chaque instant.
+        let down = self.ctx.input(|i| i.pointer.any_down());
+        let smudged = p.smudged();
+        if !down {
+            smudged.iter().for_each(|(a, w)| a.seek_wipe(w));
+        }
         // Une couleur unie ne demande rien d'avance, sauf si des coups de pinceau doivent suivre.
         let slow = |c: &motion_core::Cut| c.mode == CutMode::Auto || c.mode == CutMode::Key && !c.touches.is_empty();
         let slow = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && slow(&i.cut));
         let films = p.scenes.iter().flat_map(|s| &s.layers).any(slow);
-        // Pendant un geste, les images à faire changent à chaque instant.
-        let down = self.ctx.input(|i| i.pointer.any_down());
         // La fenêtre de retouche demande elle-même tout le passage qu'elle montre.
         let free = !down && self.retouch.is_none();
-        let ties = p.scenes.iter().flat_map(|s| &s.layers).any(|l| l.follow.is_some());
-        if free && (films || ties || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
+        let film = |l: &Layer, f: fn(&ImageProps) -> bool| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && f(i));
+        let ties = p.scenes.iter().flat_map(|s| &s.layers).any(|l| l.follow.is_some() || film(l, |i| i.center.is_some()));
+        let wipes = p.scenes.iter().flat_map(|s| &s.layers).any(|l| film(l, |i| i.wipe.as_ref().is_some_and(|w| !w.is_idle())));
+        if free && (films || ties || wipes || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
             let fps = preview_fps(p);
             let times = (0..p.frame_count(fps)).map(|i| i as f64 / fps as f64);
             for (id, ranks) in p.people(times.clone()) {
@@ -337,20 +343,27 @@ impl App {
             for (id, spans) in p.brushed(times.clone()) {
                 p.videos[&id].find_trail(For::Preview, &spans, None, Some(&light_dir()));
             }
-            for (id, quests) in p.quests(times) {
+            for (id, quests) in p.quests(times.clone()) {
                 p.videos[&id].find_paths(For::Preview, quests, Some(&light_dir()));
             }
-            self.cut_for = (films || ties).then(|| p.clone());
+            let watched = p.wiped(std::iter::once(self.time));
+            for (id, list) in p.wiped(times) {
+                let start = watched[&id].first().map(|w| w.1.0);
+                p.videos[&id].find_wipes(For::Preview, list, start, Some(&light_dir()));
+            }
+            self.cut_for = (films || ties || wipes).then(|| p.clone());
         }
         let late = |v: &Arc<Video>| v.people_progress(For::Preview).or(v.trail_progress(For::Preview)).is_some();
-        let busy = films && p.videos.values().any(late) || ties && p.videos.values().any(|v| v.paths_progress(For::Preview).is_some());
+        let busy = (films || ties) && p.videos.values().any(late)
+            || ties && p.videos.values().any(|v| v.paths_progress(For::Preview).is_some())
+            || wipes && p.videos.values().any(|v| v.wipe_progress(For::Preview).is_some());
         if busy && self.play.is_none() && self.retouch.is_none() {
             // Ce qu'on regarde passe en premier.
             for (id, ranks) in p.people(std::iter::once(self.time)) {
                 ranks.first().into_iter().for_each(|n| p.videos[&id].people_first(*n));
             }
         }
-        busy || photos.iter().any(|a| !a.mask_done())
+        busy || photos.iter().any(|a| !a.mask_done()) || smudged.iter().any(|(a, w)| !a.wipe_done(w))
     }
 
     /// Ouvre la retouche au pinceau d'une photo ou d'une vidéo.

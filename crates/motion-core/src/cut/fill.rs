@@ -11,6 +11,9 @@ const WORK: usize = 900;
 /// Bandes cherchées en même temps : toujours autant, pour un même résultat sur toutes les machines.
 const BANDS: usize = 8;
 
+/// Ce qui est bon à garder, mais pas à recopier ailleurs.
+pub const BAR: u8 = 128;
+
 type Px = [f32; 4];
 
 /// Une taille de l'image. `hole` : à inventer. `src` : centre d'un morceau entièrement connu.
@@ -19,17 +22,33 @@ struct Level {
     h: usize,
     img: Vec<Px>,
     hole: Vec<bool>,
+    /// Connu, mais à ne pas recopier ailleurs. Vide : rien de tel.
+    bar: Vec<bool>,
 }
 
 /// La photo sans son sujet. `None` si presque rien ne reste pour deviner le décor.
 pub fn behind(img: &Pixmap, mask: &Mask) -> Option<Pixmap> {
+    invent(img, mask, false)
+}
+
+/// La photo sans ce que couvre le masque, pour un trou qui restera sous les yeux : ce qu'on invente est aussi chargé
+/// que ce qui l'entoure, et vient plutôt d'à côté. Le masque est déjà assez large ; à moitié plein (`BAR`), un point
+/// est bon à garder mais pas à recopier.
+pub fn erase(img: &Pixmap, mask: &Mask) -> Option<Pixmap> {
+    invent(img, mask, true)
+}
+
+fn invent(img: &Pixmap, mask: &Mask, rich: bool) -> Option<Pixmap> {
     let (fw, fh) = (img.width() as usize, img.height() as usize);
     let k = (WORK as f32 / fw.max(fh) as f32).min(1.0);
     let (w, h) = (((fw as f32 * k).round() as usize).max(1), ((fh as f32 * k).round() as usize).max(1));
     // Le bord du sujet déteint sur le décor : on creuse un peu plus large que lui.
-    let grow = (w.max(h) as f32 * 0.012).ceil() as usize + 1;
-    let hole = dilate(&(0..w * h).map(|i| look(mask, (i % w) as f32 / w as f32, (i / w) as f32 / h as f32, w, h) > 0.08).collect::<Vec<_>>(), w, h, grow);
+    let grow = if rich { 1 } else { (w.max(h) as f32 * 0.012).ceil() as usize + 1 };
+    let hole = dilate(&(0..w * h).map(|i| look(mask, (i % w) as f32 / w as f32, (i / w) as f32 / h as f32, w, h) > if rich { 0.6 } else { 0.08 }).collect::<Vec<_>>(), w, h, grow);
     let mut levels = vec![shrink(img, w, h, hole)];
+    if rich {
+        levels[0].bar = (0..w * h).map(|i| look(mask, (i % w) as f32 / w as f32, (i / w) as f32 / h as f32, w, h) > 0.4).collect();
+    }
     while levels.last().is_some_and(|l| l.w.min(l.h) > 2 * (8 * R + 4)) {
         let next = halve(levels.last()?);
         levels.push(next);
@@ -45,7 +64,7 @@ pub fn behind(img: &Pixmap, mask: &Mask) -> Option<Pixmap> {
             }
             continue;
         }
-        let mut s = Search::new(l, src, field.take(), (n - i) as u32);
+        let mut s = Search::new(l, src, field.take(), (n - i) as u32, rich);
         let rounds = if i == 0 { 2 } else if i + 1 == n { 14 } else { 5 };
         for r in 0..rounds {
             s.seek(if i == 0 { 3 } else { 4 });
@@ -165,7 +184,7 @@ fn dilate(m: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
 }
 
 /// Distance au point vrai le plus proche.
-fn far(m: &[bool], w: usize, h: usize) -> Vec<f32> {
+pub(crate) fn far(m: &[bool], w: usize, h: usize) -> Vec<f32> {
     const D: f32 = std::f32::consts::SQRT_2;
     let mut d: Vec<f32> = m.iter().map(|m| if *m { 0.0 } else { 1e9 }).collect();
     let mut pass = |order: &mut dyn Iterator<Item = usize>, s: isize| {
@@ -200,7 +219,7 @@ fn shrink(img: &Pixmap, w: usize, h: usize, hole: Vec<bool>) -> Level {
         let n = ((x1 - x0) * (y1 - y0)) as f32;
         [s[0] as f32 / n, s[1] as f32 / n, s[2] as f32 / n, 0.0]
     };
-    Level { w, h, img: (0..w * h).map(|i| px(i % w, i / w)).collect(), hole }
+    Level { w, h, img: (0..w * h).map(|i| px(i % w, i / w)).collect(), hole, bar: Vec::new() }
 }
 
 /// Deux fois plus petit. Le sujet ne déteint pas : seuls les points connus comptent.
@@ -221,12 +240,16 @@ fn halve(l: &Level) -> Level {
             img.push(s.map(|v| v / f32::max(n, 1.0)));
         }
     }
-    Level { w, h, img, hole }
+    let bar = |i: usize| [(0, 0), (1, 0), (0, 1), (1, 1)].iter().any(|(dx, dy)| l.bar[(i / w * 2 + dy).min(l.h - 1) * l.w + (i % w * 2 + dx).min(l.w - 1)]);
+    let bar = if l.bar.is_empty() { Vec::new() } else { (0..w * h).map(bar).collect() };
+    Level { w, h, img, hole, bar }
 }
 
 /// Centres des morceaux entièrement connus.
 fn sources(l: &Level) -> Vec<bool> {
-    let near = dilate_square(&l.hole, l.w, l.h, R);
+    let shut: Vec<bool>;
+    let shut = if l.bar.is_empty() { &l.hole } else { shut = l.hole.iter().zip(&l.bar).map(|(a, b)| *a || *b).collect(); &shut };
+    let near = dilate_square(shut, l.w, l.h, R);
     let inside = |i: usize| i % l.w >= R && i % l.w + R < l.w && i / l.w >= R && i / l.w + R < l.h;
     let list: Vec<bool> = near.iter().enumerate().map(|(i, n)| !n && inside(i)).collect();
     if list.iter().filter(|s| **s).count() < 60 { Vec::new() } else { list }
@@ -265,10 +288,12 @@ struct Search<'a> {
     to: Vec<[i32; 2]>,
     cost: Vec<f32>,
     seed: u32,
+    /// À quel point chaque point est chargé, et ce qu'on attend dans le trou. Vide : on n'y regarde pas.
+    busy: Vec<f32>,
 }
 
 impl Search<'_> {
-    fn new(l: &mut Level, src: Vec<bool>, from: Option<(usize, usize, Vec<[i32; 2]>)>, seed: u32) -> Search<'_> {
+    fn new(l: &mut Level, src: Vec<bool>, from: Option<(usize, usize, Vec<[i32; 2]>)>, seed: u32, rich: bool) -> Search<'_> {
         let (w, h) = (l.w, l.h);
         let around = dilate_square(&l.hole, w, h, R);
         let list: Vec<u32> = (0..w * h).filter(|i| around[*i]).map(|i| i as u32).collect();
@@ -298,7 +323,8 @@ impl Search<'_> {
         if from.is_none() {
             melt(l);
         }
-        let mut s = Search { pw: w + 2 * R, pad: Vec::new(), cost: vec![f32::MAX; w * h], l, src, list, to, seed };
+        let busy = if rich { bustle(l) } else { Vec::new() };
+        let mut s = Search { pw: w + 2 * R, pad: Vec::new(), cost: vec![f32::MAX; w * h], l, src, list, to, seed, busy };
         s.bord();
         if from.is_some() {
             s.vote(false);
@@ -316,7 +342,7 @@ impl Search<'_> {
     fn seek(&mut self, passes: u32) {
         let (w, h) = (self.l.w, self.l.h);
         let rows = h.div_ceil(BANDS);
-        let (pad, pw, src, list) = (&self.pad, self.pw, &self.src, &self.list);
+        let (pad, pw, src, list, busy) = (&self.pad, self.pw, &self.src, &self.list, &self.busy);
         self.seed = self.seed.wrapping_mul(31).wrapping_add(7);
         let seed = self.seed;
         std::thread::scope(|s| {
@@ -327,7 +353,16 @@ impl Search<'_> {
                 let mine = &list[lo..hi];
                 s.spawn(move || {
                     let mut rng = Rng(seed ^ (b as u32 + 1).wrapping_mul(0x85EB_CA6B));
-                    let d = |i: usize, t: [i32; 2], most: f32| compare(pad, pw, i % w, i / w, t, most);
+                    let d = |i: usize, t: [i32; 2], most: f32| {
+                        let c = compare(pad, pw, i % w, i / w, t, most);
+                        if busy.is_empty() || c >= most {
+                            return c;
+                        }
+                        const N: f32 = ((2 * R + 1) * (2 * R + 1) * 3) as f32;
+                        let far = ((t[1] - (i / w) as i32) as f32 / h as f32 * 40.0).powi(2) + ((t[0] - (i % w) as i32) as f32 / w as f32 * 20.0).powi(2);
+                        let calm = busy[i] - busy[t[1] as usize * w + t[0] as usize];
+                        c + N * pad[(i / w + R) * pw + i % w + R][3] * (far + calm * calm * 2.0)
+                    };
                     for i in mine {
                         let i = *i as usize;
                         cost[i - base] = d(i, to[i - base], f32::MAX);
@@ -421,6 +456,56 @@ impl Search<'_> {
         self.l.img = out;
         self.bord();
     }
+}
+
+/// Écart moyen entre chaque point et ses alentours. Dans le trou, ce qu'en dit le bord, de proche en proche.
+fn bustle(l: &Level) -> Vec<f32> {
+    let (w, h) = (l.w, l.h);
+    let gray: Vec<f32> = l.img.iter().map(|p| p[0] * 0.3 + p[1] * 0.6 + p[2] * 0.1).collect();
+    // Sommes glissantes : poids, valeur, carré.
+    let mut sums = vec![[0.0f64; 3]; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut line = [0.0f64; 3];
+        for x in 0..w {
+            let i = y * w + x;
+            if !l.hole[i] {
+                let v = gray[i] as f64;
+                line = [line[0] + 1.0, line[1] + v, line[2] + v * v];
+            }
+            let up = sums[y * (w + 1) + x + 1];
+            sums[(y + 1) * (w + 1) + x + 1] = [up[0] + line[0], up[1] + line[1], up[2] + line[2]];
+        }
+    }
+    let around = |x: usize, y: usize, r: usize| {
+        let (x0, y0, x1, y1) = (x.saturating_sub(r), y.saturating_sub(r), (x + r + 1).min(w), (y + r + 1).min(h));
+        let at = |x: usize, y: usize| sums[y * (w + 1) + x];
+        let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+        let s: [f64; 3] = std::array::from_fn(|k| d[k] - b[k] - c[k] + a[k]);
+        (s[0] > 6.0).then(|| ((s[2] / s[0] - (s[1] / s[0]).powi(2)).max(0.0).sqrt()) as f32)
+    };
+    // Le plus calme des quatre coins : une bande lisse bordée d'un trait sombre n'est pas un feuillage.
+    let around = |x: usize, y: usize| {
+        let corner = |dx: usize, dy: usize| around((x + dx).saturating_sub(R).min(w - 1), (y + dy).saturating_sub(R).min(h - 1), R);
+        [corner(0, 0), corner(2 * R, 0), corner(0, 2 * R), corner(2 * R, 2 * R)].into_iter().flatten().reduce(f32::min)
+    };
+    let mut out: Vec<f32> = (0..w * h).map(|i| if l.hole[i] { -1.0 } else { around(i % w, i / w).unwrap_or(0.0) }).collect();
+    // Le trou, en fondant depuis ses bords.
+    let deep = far(&l.hole.iter().map(|h| !h).collect::<Vec<_>>(), w, h);
+    let mut order: Vec<usize> = (0..w * h).filter(|i| l.hole[*i]).collect();
+    order.sort_by(|a, b| deep[*a].total_cmp(&deep[*b]));
+    for i in order {
+        let (x, y) = ((i % w) as i32, (i / w) as i32);
+        let (mut s, mut n) = (0.0, 0.0);
+        for (dx, dy) in (-2..=2).flat_map(|dy| (-2..=2).map(move |dx| (dx, dy))) {
+            let (x, y) = (x + dx, y + dy);
+            if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 && out[y as usize * w + x as usize] >= 0.0 {
+                s += out[y as usize * w + x as usize];
+                n += 1.0;
+            }
+        }
+        out[i] = if n > 0.0 { s / n } else { 0.0 };
+    }
+    out
 }
 
 fn known(src: &[bool], w: usize, h: usize, t: [i32; 2]) -> bool {
@@ -608,6 +693,25 @@ mod tests {
         // Loin du sujet, rien n'a bougé.
         assert!((0..W * H).filter(|i| (i % W).abs_diff(240) > 90).all(|i| out.pixels()[i] == img.pixels()[i]));
         assert_eq!(out, behind(&img, &mask).unwrap(), "le même résultat à chaque fois");
+    }
+
+    #[test]
+    fn an_erased_spot_is_as_busy_as_what_surrounds_it() {
+        // Un champ moucheté, sous un ciel uni : le trou est tout en haut du champ.
+        let mut rng = Rng(7);
+        let mut img = Pixmap::new(W as u32, H as u32).unwrap();
+        for (i, p) in img.pixels_mut().iter_mut().enumerate() {
+            let v = if i / W < 100 { 190 } else { 110 + rng.below(140) as u8 };
+            *p = PremultipliedColorU8::from_rgba(v, v, 40, 255).unwrap();
+        }
+        let mut mask = Mask { w: W, h: H, data: vec![0; W * H] };
+        let hole: Vec<usize> = (0..W * H).filter(|i| (200..280).contains(&(i % W)) && (112..180).contains(&(i / W))).collect();
+        hole.iter().for_each(|i| mask.data[*i] = 255);
+        let out = erase(&img, &mask).unwrap();
+        let v: Vec<f32> = hole.iter().map(|i| out.pixels()[*i].red() as f32).collect();
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        let dev = (v.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt();
+        assert!(dev > 28.0, "trop lisse : {dev}");
     }
 
     #[test]

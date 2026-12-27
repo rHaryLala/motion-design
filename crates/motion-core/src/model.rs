@@ -6,7 +6,7 @@ use crate::banner::BannerProps;
 use crate::camera::Camera;
 use crate::captions::{Source, Track};
 use crate::center::Center;
-use crate::cut::{Brain, Cut, CutMode, Mask, Net};
+use crate::cut::{Brain, Cut, CutMode, Mask, Net, Touch};
 use crate::follow::{self, Follow};
 use crate::label::LabelProps;
 use crate::outline::{self, Outline};
@@ -17,13 +17,14 @@ use crate::relief::{Relief, Slopes};
 use crate::sfx::Sfx;
 use crate::video::{Shot, Video};
 use crate::want::{Want, wish};
+use crate::wipe::Wipe;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
 pub const FORMAT_VERSION: u32 = 16;
@@ -550,6 +551,9 @@ pub struct ImageProps {
     /// Décor rebouché d'une photo, qui se montre derrière son sujet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_of: Option<BackOf>,
+    /// Ce qui en est effacé au pinceau, et remplacé par le décor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wipe: Option<Wipe>,
     /// Son sujet reste au milieu.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center: Option<Center>,
@@ -568,7 +572,7 @@ pub struct BackOf {
 impl ImageProps {
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, center: None, view: None }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, view: None }
     }
 }
 
@@ -1313,6 +1317,8 @@ pub struct Asset {
     /// Sujet reconnu, ou pourquoi il ne l'a pas été.
     mask: OnceLock<Result<Mask, String>>,
     seeking: AtomicBool,
+    /// Dernières versions nettoyées, par coups de pinceau, ou pourquoi il n'y en a pas.
+    wiped: Mutex<Vec<Cleaned>>,
     /// Dernières découpes, par réglage et largeur.
     cuts: Mutex<Vec<(Cut, u32, Arc<Asset>)>>,
     outline: OnceLock<Outline>,
@@ -1321,6 +1327,9 @@ pub struct Asset {
     slopes: Mutex<BTreeMap<u32, Arc<Slopes>>>,
     bright: OnceLock<Option<Arc<Asset>>>,
 }
+
+/// Coups de pinceau, et la photo sans ce qu'ils couvrent, ou pourquoi il n'y en a pas. Rien : c'est en route.
+type Cleaned = (Vec<Touch>, Option<Result<Arc<Asset>, String>>);
 
 /// Une découpe de photo occupe plus d'un gigaoctet pendant son calcul : jamais deux à la fois.
 static CUTTING: Mutex<()> = Mutex::new(());
@@ -1432,6 +1441,7 @@ impl Asset {
             mips: OnceLock::new(),
             mask: OnceLock::new(),
             seeking: AtomicBool::new(false),
+            wiped: Mutex::default(),
             cuts: Mutex::default(),
             outline: OnceLock::new(),
             shape: OnceLock::new(),
@@ -1527,17 +1537,73 @@ impl Asset {
         }
     }
 
-    /// Photo telle qu'elle se montre. Tant que son sujet n'est pas reconnu, elle reste entière.
-    pub fn shown(self: &Arc<Self>, cut: &Cut, scale: f32) -> Arc<Asset> {
+    /// Photo telle qu'elle se montre. Tant que son sujet n'est pas reconnu, elle reste entière ; tant que ce qu'on en
+    /// efface n'est pas prêt, il se voit.
+    pub fn shown(self: &Arc<Self>, cut: &Cut, wipe: Option<&Wipe>, scale: f32) -> Arc<Asset> {
+        let bare = wipe.filter(|w| !w.is_idle()).map(|w| (w, self.wiped(w)));
+        let bare = match bare {
+            Some((_, Some(a))) => a,
+            Some((w, None)) => {
+                if !self.wipe_done(w) {
+                    wish(Want::Clean(self.clone(), Box::new(w.clone())));
+                }
+                self.clone()
+            }
+            None => self.clone(),
+        };
         if cut.is_none() {
-            return self.clone();
+            return bare;
         }
-        self.cut(cut, scale).unwrap_or_else(|| {
+        // Le sujet se reconnaît sur la photo d'origine.
+        if cut.mode == CutMode::Auto && self.mask_ready().is_none() {
             if !self.mask_done() {
                 wish(Want::Mask(self.clone()));
             }
-            self.clone()
-        })
+            return bare;
+        }
+        bare.cut_by(self.mask_ready(), cut, scale)
+    }
+
+    fn wipes(&self) -> MutexGuard<'_, Vec<Cleaned>> {
+        self.wiped.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// La photo sans ce que `wipe` en efface, si elle est prête.
+    pub fn wiped(&self, wipe: &Wipe) -> Option<Arc<Asset>> {
+        self.wipes().iter().find(|w| w.0 == wipe.touches)?.1.as_ref()?.as_ref().ok().cloned()
+    }
+
+    /// Vrai s'il n'y a plus rien à attendre.
+    pub fn wipe_done(&self, wipe: &Wipe) -> bool {
+        wipe.is_idle() || self.wipes().iter().any(|w| w.0 == wipe.touches && w.1.is_some())
+    }
+
+    /// Pourquoi rien n'a pu être effacé.
+    pub fn wipe_error(&self, wipe: &Wipe) -> Option<String> {
+        self.wipes().iter().find(|w| w.0 == wipe.touches)?.1.as_ref()?.as_ref().err().cloned()
+    }
+
+    /// Nettoie la photo en tâche de fond, une seule fois par réglage.
+    pub fn seek_wipe(self: &Arc<Self>, wipe: &Wipe) {
+        let mut all = self.wipes();
+        if wipe.is_idle() || all.iter().any(|w| w.0 == wipe.touches) {
+            return;
+        }
+        // Une photo nettoyée pèse autant que l'original : on n'en garde que quelques-unes.
+        if all.len() >= CUTS
+            && let Some(i) = all.iter().position(|w| w.1.is_some())
+        {
+            all.remove(i);
+        }
+        all.push((wipe.touches.clone(), None));
+        let (me, touches) = (self.clone(), wipe.touches.clone());
+        std::thread::spawn(move || {
+            let _one = CUTTING.lock().unwrap_or_else(|e| e.into_inner());
+            let work = || crate::wipe::clean(&me.image, &touches).map(|p| Arc::new(Asset::plain(p)));
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok().flatten();
+            let made = made.ok_or_else(|| "Impossible d'effacer : il ne reste pas assez d'image autour".to_string());
+            me.wipes().iter_mut().filter(|w| w.0 == touches).for_each(|w| w.1 = Some(made.clone()));
+        });
     }
 
     /// Photo découpée, à la taille où elle s'affiche. `None` tant que le sujet n'est pas reconnu.
@@ -1546,10 +1612,15 @@ impl Asset {
             CutMode::Auto => Some(self.mask_ready()?),
             _ => None,
         };
+        Some(self.cut_by(mask, cut, scale))
+    }
+
+    fn cut_by(&self, mask: Option<&Mask>, cut: &Cut, scale: f32) -> Arc<Asset> {
+        let mask = mask.filter(|_| cut.mode == CutMode::Auto);
         let img = self.level(scale);
         let cuts = || self.cuts.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = cuts().iter().find(|c| c.1 == img.width() && c.0 == *cut) {
-            return Some(c.2.clone());
+            return c.2.clone();
         }
         let out = Arc::new(Asset::plain(crate::cut::apply(img, mask, cut)));
         let mut cuts = cuts();
@@ -1557,7 +1628,7 @@ impl Asset {
         if cuts.len() > CUTS {
             cuts.remove(0);
         }
-        Some(out)
+        out
     }
 
     /// Niveau le plus réduit qui garde au moins un pixel source par pixel affiché.
@@ -2214,6 +2285,35 @@ impl Project {
         out
     }
 
+    /// Ce qu'il faut effacer de chaque vidéo pour montrer ces instants, et de quelle à quelle image.
+    pub fn wiped(&self, times: impl Iterator<Item = f64>) -> BTreeMap<u64, Vec<(Wipe, (u32, u32))>> {
+        let mut out: BTreeMap<u64, Vec<(Wipe, (u32, u32))>> = self.videos.keys().map(|id| (*id, Vec::new())).collect();
+        self.each_shot(times, |_, p, v, shot| {
+            let Some(w) = p.wipe.as_ref().filter(|w| !w.is_idle()) else { return };
+            let list = out.entry(p.asset).or_default();
+            for n in v.ranks(shot) {
+                match list.iter_mut().find(|l| l.0 == *w) {
+                    Some(l) => l.1 = (l.1.0.min(n), l.1.1.max(n)),
+                    None => list.push((w.clone(), (n, n))),
+                }
+            }
+        });
+        out
+    }
+
+    /// Photos dont il faut effacer quelque chose.
+    pub fn smudged(&self) -> Vec<(&Arc<Asset>, &Wipe)> {
+        let mut out = Vec::new();
+        for l in self.scenes.iter().flat_map(|s| &s.layers).filter(|l| l.visible) {
+            if let Kind::Image(i) = &l.kind
+                && let (None, Some(w), Some(a)) = (&i.video, i.wipe.as_ref().filter(|w| !w.is_idle()), self.assets.get(&i.asset))
+            {
+                out.push((a, w));
+            }
+        }
+        out
+    }
+
     /// Photos dont il faut reconnaître le sujet.
     pub fn subjects(&self) -> Vec<&Arc<Asset>> {
         let layers = self.scenes.iter().flat_map(|s| &s.layers).filter(|l| l.visible);
@@ -2545,7 +2645,10 @@ impl Project {
                 match &mut l.kind {
                     Kind::Label(p) => p.sanitize(),
                     Kind::Banner(p) => p.sanitize(),
-                    Kind::Image(i) => i.center.iter_mut().for_each(Center::sanitize),
+                    Kind::Image(i) => {
+                        i.center.iter_mut().for_each(Center::sanitize);
+                        i.wipe.iter_mut().for_each(Wipe::sanitize);
+                    }
                     // Il ne bouge ni avec la caméra, ni avec un objet suivi.
                     Kind::Pass(t) => {
                         (l.still, l.follow, l.depth) = (true, None, None);
@@ -2683,19 +2786,19 @@ mod tests {
         let cut = Cut { mode: CutMode::Auto, ..Cut::default() };
         _ = crate::want::wanted();
         // Pas encore reconnue : entière, et attendue.
-        assert!(Arc::ptr_eq(&a.shown(&cut, 1.0), &a));
+        assert!(Arc::ptr_eq(&a.shown(&cut, None, 1.0), &a));
         assert_eq!(crate::want::wanted().len(), 1);
         let data = (0..64).map(|i| if i % 8 < 4 { 255 } else { 0 }).collect();
         a.mask.set(Ok(Mask { w: 8, h: 8, data })).unwrap();
         for (scale, w) in [(1.0, 800), (0.6, 800), (0.5, 400), (0.1, 100)] {
-            let c = a.shown(&cut, scale);
+            let c = a.shown(&cut, None, scale);
             assert_eq!(c.image.width(), w);
             let at = |x: u32| c.image.pixel(x, w / 4).unwrap().alpha();
             assert_eq!((at(w / 8), at(w * 7 / 8)), (255, 0));
             // La même demande ne refait rien.
-            assert!(Arc::ptr_eq(&a.shown(&cut, scale), &c));
+            assert!(Arc::ptr_eq(&a.shown(&cut, None, scale), &c));
         }
-        assert!(Arc::ptr_eq(&a.shown(&Cut::default(), 1.0), &a) && crate::want::wanted().is_empty());
+        assert!(Arc::ptr_eq(&a.shown(&Cut::default(), None, 1.0), &a) && crate::want::wanted().is_empty());
     }
 
     #[test]

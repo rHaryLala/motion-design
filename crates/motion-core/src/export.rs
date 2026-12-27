@@ -7,6 +7,7 @@ mod mp4;
 use crate::audio::{Mix, RATE, to_i16, wav};
 use crate::model::{Asset, Project};
 use crate::render::{Options, Quality, render};
+use crate::wipe::Wipe;
 use crate::video::{For, Shot, Video};
 use openh264::OpenH264API;
 use openh264::encoder::{
@@ -198,19 +199,21 @@ fn find_all(p: &Project) -> Result<(), String> {
 /// Termine tous les détourages et tous les suivis : aucune image ne doit partir avec son fond, sans ses retouches,
 /// ou avec un calque à côté de son objet.
 fn cut_all(p: &Project, times: impl Iterator<Item = f64> + Clone, prog: &Progress) -> Result<(), String> {
-    let photos = p.subjects();
-    let (people, brushed, mut quests) = (p.people(times.clone()), p.brushed(times.clone()), p.quests(times));
-    let used = |id: &u64| !people[id].is_empty() || !brushed[id].is_empty() || !quests[id].is_empty();
+    let (photos, smudged) = (p.subjects(), p.smudged());
+    let (people, brushed, mut quests, mut wiped) = (p.people(times.clone()), p.brushed(times.clone()), p.quests(times.clone()), p.wiped(times));
+    let used = |id: &u64| !people[id].is_empty() || !brushed[id].is_empty() || !quests[id].is_empty() || !wiped[id].is_empty();
     let films: Vec<_> = p.videos.iter().filter(|(id, _)| used(id)).collect();
     photos.iter().for_each(|a| a.seek_mask());
+    smudged.iter().for_each(|(a, w)| a.seek_wipe(w));
     for (id, v) in &films {
         v.find_people(For::Export, people[id].clone(), None, None);
         v.find_trail(For::Export, &brushed[id], None, None);
         v.find_paths(For::Export, quests.remove(id).unwrap_or_default(), None);
+        v.find_wipes(For::Export, wiped.remove(id).unwrap_or_default(), None, None);
     }
     let films: Vec<_> = films.into_iter().map(|f| f.1).collect();
     // Un pop-up cherche son sujet dans une image finie : ses photos et ses vidéos d'abord.
-    let end = wait(&photos, &films, prog).and_then(|()| {
+    let end = wait(&photos, &smudged, &films, prog).and_then(|()| {
         let posters = crate::render::posters(p, &Options { quality: Quality::Full, ..Options::fit(p, p.width) });
         posters.iter().for_each(|a| a.seek_mask());
         while !posters.iter().all(|a| a.mask_done()) {
@@ -227,23 +230,26 @@ fn cut_all(p: &Project, times: impl Iterator<Item = f64> + Clone, prog: &Progres
         v.find_people(For::Export, Default::default(), None, None);
         v.find_trail(For::Export, &[], None, None);
         v.find_paths(For::Export, Vec::new(), None);
+        v.find_wipes(For::Export, Vec::new(), None, None);
     }
     prog.cutting.store(0, Ordering::Relaxed);
     end
 }
 
-fn wait(photos: &[&Arc<Asset>], films: &[&Arc<Video>], prog: &Progress) -> Result<(), String> {
-    let parts = (photos.len() + films.len() * 3).max(1) as f32;
+fn wait(photos: &[&Arc<Asset>], smudged: &[(&Arc<Asset>, &Wipe)], films: &[&Arc<Video>], prog: &Progress) -> Result<(), String> {
+    let parts = (photos.len() + smudged.len() + films.len() * 4).max(1) as f32;
     loop {
         let fault = photos.iter().find_map(|a| a.mask_error());
-        if let Some(e) = fault.or_else(|| films.iter().find_map(|v| v.people_error().or(v.trail_error()).or(v.paths_error()))) {
-            return Err(e.into());
+        let fault = fault.or_else(|| films.iter().find_map(|v| v.people_error().or(v.trail_error()).or(v.paths_error())));
+        let wiped = || smudged.iter().find_map(|(a, w)| a.wipe_error(w)).or_else(|| films.iter().find_map(|v| v.wipe_error()));
+        if let Some(e) = fault.map(str::to_string).or_else(wiped) {
+            return Err(e);
         }
-        let found = photos.iter().filter(|a| a.mask_done()).count();
-        let of = |v: &&Arc<Video>| [v.people_progress(For::Export), v.trail_progress(For::Export), v.paths_progress(For::Export)];
+        let found = photos.iter().filter(|a| a.mask_done()).count() + smudged.iter().filter(|(a, w)| a.wipe_done(w)).count();
+        let of = |v: &&Arc<Video>| [v.people_progress(For::Export), v.trail_progress(For::Export), v.paths_progress(For::Export), v.wipe_progress(For::Export)];
         let left = films.iter().flat_map(of);
         let left: Vec<_> = left.collect();
-        if found == photos.len() && left.iter().all(Option::is_none) {
+        if found == photos.len() + smudged.len() && left.iter().all(Option::is_none) {
             return Ok(());
         }
         if prog.cancel.load(Ordering::Relaxed) {

@@ -591,7 +591,7 @@ mod tests {
         let cut = Cut { mode: CutMode::Key, key: Color::hex(0xE61E1E), ..Cut::default() };
         for t in [0.0, 1.0] {
             let whole = v.picture(t, 1.0).unwrap();
-            let a = v.picture_cut(t, 1.0, &cut).unwrap();
+            let a = v.picture_cut(t, 1.0, &cut, None).unwrap();
             // Le coin rouge part, les bandes grises restent telles quelles.
             assert_eq!(a.image.pixel(8, 8).unwrap().alpha(), 0, "{:?}", whole.image.pixel(8, 8));
             assert_eq!(number(&a.image), number(&whole.image));
@@ -606,13 +606,13 @@ mod tests {
         let cut = Cut { mode: CutMode::Auto, ..Cut::default() };
         _ = crate::want::wanted();
         v.find_people(For::Preview, (0..60).collect(), None, None);
-        let a = v.picture_cut(1.9, 1.0, &cut).unwrap();
+        let a = v.picture_cut(1.9, 1.0, &cut, None).unwrap();
         assert_eq!(a.image.pixel(80, 12).unwrap().alpha(), 255);
         let want = crate::want::wanted();
         assert!(want.len() == 1 && !want[0].ready());
         finish(&v);
         assert!(want[0].ready());
-        assert_eq!(v.picture_cut(1.9, 1.0, &cut).unwrap().image.pixel(80, 12).unwrap().alpha(), 0);
+        assert_eq!(v.picture_cut(1.9, 1.0, &cut, None).unwrap().image.pixel(80, 12).unwrap().alpha(), 0);
         assert!(crate::want::wanted().is_empty());
     }
 
@@ -701,6 +701,6 @@ mod tests {
         // L'image reste entière plutôt que d'attendre pour rien.
         let cut = Cut { mode: CutMode::Auto, ..Cut::default() };
         _ = crate::want::wanted();
-        assert!(p.videos[&50].picture_cut(0.0, 1.0, &cut).is_some() && crate::want::wanted().is_empty());
+        assert!(p.videos[&50].picture_cut(0.0, 1.0, &cut, None).is_some() && crate::want::wanted().is_empty());
     }
 }

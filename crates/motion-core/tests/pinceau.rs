@@ -53,7 +53,7 @@ fn a_correction_follows_on_every_picture() {
         v.find_trail(For::Preview, &[(0.0, 1.5)], None, None);
         finish(&v);
         for n in (0..90).step_by(7) {
-            let img = &v.picture_cut(n as f64 / 60.0, 1.0, &cut).unwrap().image;
+            let img = &v.picture_cut(n as f64 / 60.0, 1.0, &cut, None).unwrap().image;
             let (x, y) = square(n);
             let cleared = img.pixels().iter().filter(|p| p.alpha() < 128).count();
             if n < 60 {
@@ -77,7 +77,7 @@ fn the_last_stroke_wins_wherever_it_was_painted() {
     v.find_trail(For::Preview, &[(0.0, 1.0)], None, None);
     finish(&v);
     for n in [0, 11, 25, 40, 55] {
-        let img = &v.picture_cut(n as f64 / 60.0, 1.0, &cut).unwrap().image;
+        let img = &v.picture_cut(n as f64 / 60.0, 1.0, &cut, None).unwrap().image;
         let (x, y) = square(n);
         let (inside, around) = (alpha(img, x, y), alpha(img, x + 15.0 / 240.0, y));
         assert!(inside == 255 && around < 10, "{n} : {inside} {around}");
@@ -92,10 +92,10 @@ fn the_preview_is_redone_when_the_stroke_arrives() {
     v.find_trail(For::Preview, &[(0.0, 1.0)], None, None);
     // L'image peinte n'attend rien.
     let (x, y) = square(20);
-    assert_eq!(alpha(&v.picture_cut(20.0 / 60.0, 1.0, &cut).unwrap().image, x, y), 0);
+    assert_eq!(alpha(&v.picture_cut(20.0 / 60.0, 1.0, &cut, None).unwrap().image, x, y), 0);
     assert!(wanted().is_empty());
     let (x, y) = square(50);
-    let look = || alpha(&v.picture_cut(50.0 / 60.0, 1.0, &cut).unwrap().image, x, y);
+    let look = || alpha(&v.picture_cut(50.0 / 60.0, 1.0, &cut, None).unwrap().image, x, y);
     if look() == 255 {
         let want = wanted();
         assert_eq!(want.len(), 1);
@@ -214,7 +214,7 @@ fn the_brush_window_gets_the_picture_and_its_strokes_apart() {
     assert!(v.lay(&mut paint, &c.touches, 40.0 / 60.0));
     let mut out = bare.clone();
     paint.over(&mut out, &photo);
-    assert_eq!(out, v.picture_cut(40.0 / 60.0, 1.0, &c).unwrap().image);
+    assert_eq!(out, v.picture_cut(40.0 / 60.0, 1.0, &c, None).unwrap().image);
     let (x, y) = square(40);
     let mark = paint.tint(Color::hex(0xFF0000), 0.5);
     assert_eq!((alpha(&mark, x, y), alpha(&mark, 0.02, 0.05)), (128, 0));

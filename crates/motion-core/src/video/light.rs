@@ -196,7 +196,7 @@ impl Light {
                 take.push(rx);
                 sc.spawn(move || {
                     for (rank, p) in jobs {
-                        let Some(b) = squeeze(&p, tint, index.track.turn, side) else { return };
+                        let Some(b) = squeeze(&p, tint, index.track.turn, side, QUALITY) else { return };
                         if done.send((rank, b)).is_err() {
                             return;
                         }
@@ -259,12 +259,12 @@ impl Light {
 }
 
 /// Réduit et compresse une image.
-fn squeeze(p: &Planes, tint: Tint, turn: u8, side: usize) -> Option<Vec<u8>> {
+pub fn squeeze(p: &Planes, tint: Tint, turn: u8, side: usize, quality: u8) -> Option<Vec<u8>> {
     let shrink = (0..8).find(|s| p.w.max(p.h) >> s <= side)?;
     let pm = color::to_rgba(p, tint, turn, shrink)?;
     let (w, h) = (u16::try_from(pm.width()).ok()?, u16::try_from(pm.height()).ok()?);
     let mut out = Vec::new();
-    let mut enc = Encoder::new(&mut out, QUALITY);
+    let mut enc = Encoder::new(&mut out, quality);
     enc.set_sampling_factor(SamplingFactor::F_2_2);
     enc.encode(pm.data(), w, h, ColorType::Rgba).ok()?;
     Some(out)
@@ -287,7 +287,7 @@ fn tidy(dir: &Path, room: u64) {
         let (path, time) = (e.path(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH));
         match path.extension().and_then(|e| e.to_str()) {
             Some("part") if time.elapsed().is_ok_and(|t| t > Duration::from_secs(86_400)) => _ = fs::remove_file(path),
-            Some("apercu" | "decoupe" | "suivi" | "point") => all.push((time, m.len(), path)),
+            Some("apercu" | "decoupe" | "suivi" | "point" | "efface") => all.push((time, m.len(), path)),
             _ => {}
         }
     }

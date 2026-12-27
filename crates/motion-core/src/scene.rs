@@ -3,7 +3,6 @@
 use crate::banner::{Act, BannerProps, Tone};
 use crate::camera::Eye;
 use crate::cloud::Lens;
-use crate::cut::Cut;
 use crate::detail;
 use crate::follow;
 use crate::geom::{Box2, M3, Proj, polygon, trim};
@@ -276,12 +275,12 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                 view.pen() * x.abs().max(y.abs())
             };
             let asset = match &i.video {
-                None => p.assets.get(&i.asset).map(|a| if i.light { a.bright().unwrap_or(a) } else { a }).map(|a| match view.pictures {
+                None => p.assets.get(&i.asset).map(|a| if i.light && i.wipe.is_none() { a.bright().unwrap_or(a) } else { a }).map(|a| match view.pictures {
                     Pictures::Skip => a.clone(),
-                    _ => a.shown(&i.cut, scale(a.image.width(), a.image.height())),
+                    _ => a.shown(&i.cut, i.wipe.as_ref(), scale(a.image.width(), a.image.height())),
                 }),
                 Some(take) => p.videos.get(&i.asset).map(|v| {
-                    moment(v, take.shot(t, v.duration), scale(v.width, v.height), view.pictures, &i.cut)
+                    moment(v, take.shot(t, v.duration), scale(v.width, v.height), view.pictures, i)
                 }),
             };
             if let Some(asset) = asset {
@@ -375,7 +374,7 @@ pub fn picture_at(l: &Layer, t: f64, size: (f32, f32), p: Pt) -> Option<Pt> {
 }
 
 /// Image d'une vidéo, ou un motif gris quand son fichier manque.
-fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures, cut: &Cut) -> Arc<Asset> {
+fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures, i: &ImageProps) -> Arc<Asset> {
     static GRAY: LazyLock<Arc<Asset>> = LazyLock::new(|| {
         let mut pm = tiny_skia::Pixmap::new(320, 180).unwrap();
         for (i, c) in pm.data_mut().chunks_exact_mut(4).enumerate() {
@@ -385,8 +384,8 @@ fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures, cut: &Cut) -> A
         Arc::new(Asset::plain(pm))
     });
     let found = match pictures {
-        Pictures::Exact => v.picture_cut(shot, scale, cut),
-        Pictures::Light => v.sketch_cut(shot, scale, cut),
+        Pictures::Exact => v.picture_cut(shot, scale, &i.cut, i.wipe.as_ref()),
+        Pictures::Light => v.sketch_cut(shot, scale, &i.cut, i.wipe.as_ref()),
         Pictures::Skip => None,
     };
     found.unwrap_or_else(|| GRAY.clone())

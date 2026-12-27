@@ -5,8 +5,12 @@ Chaque image porte son numéro : huit bandes, claires pour 1 et sombres pour 0, 
 gauche. Le coin haut gauche est rouge, pour reconnaître le sens. Un claquement retentit à une seconde.
 
 `suivi.mp4` montre un carré qui traverse un décor immobile, puis à une seconde un tout autre plan.
+
+`sol.mp4` survole un sol tacheté ; `ombre.mp4` y ajoute une ombre douce, et `objet.mp4` un damier opaque, tous deux
+sur le chemin que donne `path`.
 """
 import math
+import random
 import struct
 import subprocess
 import sys
@@ -92,6 +96,41 @@ def make(name, *args):
     print(f"{name}: {(OUT / name).stat().st_size} octets")
 
 
+def path(n):
+    """Milieu de l'ombre ou de l'objet à l'image `n`, en points."""
+    return 120 + 22 * math.sin(n / 11), 68 + 12 * math.cos(n / 8)
+
+
+def flight(what, count=60):
+    """Un sol tacheté qui défile de deux points par image, avec ou sans ce qui passe dessus."""
+    w, h = 240, 136
+    rng = random.Random(7)
+    grids = [(step, [[rng.random() for _ in range(80)] for _ in range(40)]) for step in (5, 13)]
+
+    def spot(x, y):
+        v = 0
+        for (step, g), k in zip(grids, (70, 90)):
+            a, b = x / step, y / step
+            i, j, a, b = int(a), int(b), a % 1, b % 1
+            v += k * ((g[j][i] * (1 - a) + g[j][i + 1] * a) * (1 - b) + (g[j + 1][i] * (1 - a) + g[j + 1][i + 1] * a) * b)
+        return v + 45
+
+    ground = [[spot(x, y) for x in range(w + 2 * count)] for y in range(h)]
+    for n in range(count):
+        cx, cy = path(n)
+        out = bytearray()
+        for y in range(h):
+            for x in range(w):
+                v = ground[y][x + 2 * n]
+                dx, dy = x - cx, y - cy
+                if what == "ombre":
+                    v *= 1 - 0.5 * min(1, max(0, (21 - math.hypot(dx, dy * 1.3)) / 5))
+                elif what == "objet" and abs(dx) < 19 and abs(dy) < 14:
+                    v = 235 if (int(dx + 40) // 7 + int(dy + 40) // 7) % 2 else 20
+                out.append(int(v + 0.5))
+        yield bytes(out)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -126,6 +165,11 @@ def main():
         make("couche.mp4", *gray, "-vf", "transpose=2", *slim, *exact)
         subprocess.run([*FF, "-display_rotation", "-90", "-i", OUT / "couche.mp4", "-c", "copy", *map(str, exact), OUT / "suivi-telephone.mp4"], check=True)
         (OUT / "couche.mp4").unlink()
+        # Une ombre et un objet à effacer, au-dessus d'un sol qui défile.
+        for name in ("sol", "ombre", "objet"):
+            raw(t / name, flight(name))
+            make(f"{name}.mp4", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "240x136", "-r", 30, "-i", t / name, "-c:v", "libx264", "-preset", "slow",
+                 "-crf", 22, "-pix_fmt", "yuv420p", *exact)
         # Refusées, en nommant leur format.
         make("vp9.webm", *flat, "-frames:v", 2, "-c:v", "libvpx-vp9", "-crf", 50, "-b:v", 0, *exact)
         make("prores.mov", *flat, "-frames:v", 1, "-c:v", "prores_ks", "-profile:v", 0, *exact)

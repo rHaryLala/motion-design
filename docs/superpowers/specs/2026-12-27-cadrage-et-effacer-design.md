@@ -40,15 +40,22 @@ de différence entre le masque et les sujets aux alentours ».
 
 ### Construction
 
-- Réglage sur l'image : `wipe: Vec<Touch>`. Les traits sont ceux du pinceau, avec le même enregistrement.
+- Réglage sur l'image : `wipe: Option<Wipe { touches, still, kind }>`. Les traits sont ceux du pinceau, avec le même
+  enregistrement. `still` : la zone reste au même endroit de l'écran (un logo, une date). `kind` : laisser choisir, ou
+  dire soi-même « ombre » ou « objet ».
 - **La zone** suit ce qui est peint par sa forme et son contraste avec le tour, pas par le dessin du sol : une ombre de
-  drone glisse sur un sol qui défile.
-- **Le remplissage**, dans cet ordre : le vrai décor vu dans une image où la zone n'était pas dessus (avant, sinon après),
-  remis en place d'après le mouvement de la caméra ; sinon, un morceau inventé une seule fois à partir du tour, puis
-  accroché au décor. Un même point du sol a toujours la même source : rien ne scintille.
-- Lumière raccordée au tour, bord fondu.
-- Calculé en tâche de fond, une pièce par image, gardée sur le disque comme les détourages ; l'aperçu et l'export posent la
-  même pièce. L'export attend la fin.
+  drone glisse sur un sol qui défile. Un trait trop large se resserre : ce qui bouge avec le décor n'est pas la tache.
+- **Une ombre est éclairée, pas remplacée.** On compare chaque point du sol dans l'ombre et hors de l'ombre, on en tire
+  ce que l'ombre enlève (une valeur par couleur, un bord flou), et l'on rend cette lumière. Le vrai sol reste donc
+  dessous, net et sans invention.
+- **Un objet est rempli**, dans cet ordre : le vrai décor vu dans une image où la zone n'était pas dessus, remis en place
+  d'après le mouvement de la caméra ; sinon, un morceau inventé une seule fois à partir du tour, puis accroché au décor. Un
+  même point du sol a toujours la même source : rien ne scintille.
+- **Ombre ou objet ?** Une ombre laisse voir le sol au travers, partout pareil. Deux mesures le disent, et l'on ne peint
+  rien de plus.
+- Lumière raccordée au tour, bord fondu ; ce qui est protégé garde un bord net et ne sert jamais de source.
+- Calculé en tâche de fond par passages de 7 s, une pièce par image, gardée sur le disque comme les détourages (même
+  dossier, même ménage) ; l'aperçu et l'export posent la même pièce. L'export attend la fin.
 
 ## Non prévu
 

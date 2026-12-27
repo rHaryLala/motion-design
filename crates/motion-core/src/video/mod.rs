@@ -13,12 +13,14 @@ mod mp4;
 mod path;
 mod spot;
 mod trail;
+mod wipe;
 
 pub use book::For;
 pub use light::Light;
 pub use matte::Matte;
 pub use path::{Held, Mark, Paths, Quest};
 pub use trail::{Place, Reach, Trail};
+pub use wipe::Wiper;
 
 use crate::audio::Audio;
 use crate::center::Figure;
@@ -29,6 +31,7 @@ use decode::{Planes, Reader};
 use index::{Index, SoundOnly, Tint};
 use crate::cut::{self, Cut, CutMode, Paint, Touch};
 use crate::want::{Want, wish};
+use crate::wipe::Wipe;
 use light::Handle;
 use matte::Sight;
 use std::collections::{BTreeSet, HashSet};
@@ -72,6 +75,8 @@ struct Opened {
     trail: OnceLock<book::Handle<Trail>>,
     /// Ce que suivent les calques accrochés à un objet.
     paths: OnceLock<path::Handle>,
+    /// Ce qu'on en efface.
+    wipers: wipe::Wipers,
     sound: OnceLock<Result<Arc<Audio>, String>>,
     /// Le son aux vitesses utilisées dans le projet.
     paces: Mutex<Vec<Arc<Paced>>>,
@@ -183,6 +188,7 @@ impl Video {
             sight: Sight::Net,
             trail: OnceLock::new(),
             paths: OnceLock::new(),
+            wipers: wipe::Wipers::new(path, index.clone(), tint),
             sound: OnceLock::new(),
             paces: Mutex::default(),
             pacing: AtomicBool::new(false),
@@ -243,14 +249,14 @@ impl Video {
     /// Image montrée à cet instant du fichier, prise dans l'original.
     /// `scale` : pixels affichés par pixel de vidéo.
     pub fn picture(&self, shot: impl Into<Shot>, scale: f32) -> Option<Arc<Asset>> {
-        self.picture_cut(shot, scale, &Cut::default())
+        self.picture_cut(shot, scale, &Cut::default(), None)
     }
 
-    /// Même image, sans son fond.
-    pub fn picture_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut) -> Option<Arc<Asset>> {
+    /// Même image, sans ce qu'on y efface ni son fond.
+    pub fn picture_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut, wipe: Option<&Wipe>) -> Option<Arc<Asset>> {
         let f = self.file.as_ref()?;
         let shrink = (1.0 / scale.max(1e-4)).log2().floor().clamp(0.0, 5.0) as u32;
-        let one = |n: usize| Some(f.trim(self.exact(f, n, shrink)?, n, 1.0, cut));
+        let one = |n: usize| Some(f.trim(f.clean(self.exact(f, n, shrink)?, n, wipe), n, 1.0, cut));
         match f.ranks(shot.into()) {
             (a, None) => one(a),
             (a, Some((b, k))) => melt(one(a)?, one(b)?, k),
@@ -259,16 +265,16 @@ impl Video {
 
     /// Même image, prise dans la copie légère si elle est prête ou en préparation.
     pub fn sketch(&self, shot: impl Into<Shot>, scale: f32) -> Option<Arc<Asset>> {
-        self.sketch_cut(shot, scale, &Cut::default())
+        self.sketch_cut(shot, scale, &Cut::default(), None)
     }
 
-    pub fn sketch_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut) -> Option<Arc<Asset>> {
+    pub fn sketch_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut, wipe: Option<&Wipe>) -> Option<Arc<Asset>> {
         let (f, shot) = (self.file.as_ref()?, shot.into());
-        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.picture_cut(shot, scale, cut) };
+        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.picture_cut(shot, scale, cut, wipe) };
         let one = |n: usize| {
             let (n, a) = l.picture(n)?;
             let small = scale * self.width as f32 / a.image.width() as f32;
-            Some(f.trim(a, n, small, cut))
+            Some(f.trim(f.clean(a, n, wipe), n, small, cut))
         };
         let two = shot.soft.and_then(|speed| {
             let (a, b) = l.around(f.index.begun(shot.t))?;
@@ -426,6 +432,29 @@ impl Video {
             (a, None) => p.at(marks, a),
             (a, Some((b, k))) => Some(p.at(marks, a)?.mix(&p.at(marks, b)?, k)),
         }
+    }
+
+    /// Efface en tâche de fond ce qui est peint, avec chacun de ces réglages, de telle à telle image.
+    pub fn find_wipes(&self, who: For, list: Vec<(Wipe, (u32, u32))>, start: Option<u32>, dir: Option<&Path>) {
+        let Some(f) = &self.file else { return };
+        dir.iter().for_each(|d| f.wipers.keep_in(d));
+        f.wipers.need(who, list, start);
+    }
+
+    /// Part déjà effacée. Rien quand il n'y a plus rien à attendre.
+    pub fn wipe_progress(&self, who: For) -> Option<f32> {
+        self.file.as_ref()?.wipers.progress(who)
+    }
+
+    /// Pourquoi quelque chose n'a pas pu être effacé.
+    pub fn wipe_error(&self) -> Option<String> {
+        self.file.as_ref()?.wipers.error()
+    }
+
+    /// Ce que couvrent, à cet instant, les taches une fois suivies : à effacer, puis à protéger.
+    pub fn veil(&self, wipe: &Wipe, t: f64) -> Option<[cut::Mask; 2]> {
+        let f = self.file.as_ref()?;
+        f.wipers.of(wipe).veil(f.index.at(t))
     }
 
     /// Image à retoucher : entière, puis découpée sans les coups de pinceau. Faux si la découpe manque encore.
@@ -599,6 +628,7 @@ impl Video {
         f.matte.get_or_init(|| Matte::new(&self.path, f.index.clone(), f.tint, f.sight, Some(dir)));
         f.trail.get_or_init(|| self.new_trail(f, Some(dir)));
         f.paths.get_or_init(|| Paths::new(&self.path, f.index.clone(), Some(dir)));
+        f.wipers.keep_in(dir);
         let light = Light::start(&self.path, f.index.clone(), f.tint, dir);
         _ = f.light.set(light);
         let me = Arc::downgrade(self);
@@ -629,6 +659,16 @@ fn why(e: &str) -> String {
 const FAINT: f32 = 0.04;
 
 impl Opened {
+    /// Retire de l'image de rang `n` ce qui est à effacer. Tant que ce n'est pas prêt, elle reste telle quelle.
+    fn clean(&self, a: Arc<Asset>, n: usize, wipe: Option<&Wipe>) -> Arc<Asset> {
+        let Some(w) = wipe.filter(|w| !w.is_idle()).map(|w| self.wipers.of(w)) else { return a };
+        let mut pm = a.image.clone();
+        if !w.lay(&mut pm, n) && w.error().is_none() {
+            wish(Want::Wiped(w, n));
+        }
+        Arc::new(Asset::plain(pm))
+    }
+
     /// Retire le fond de l'image de rang `n`. Tant que son masque n'est pas prêt, elle reste entière.
     fn trim(&self, a: Arc<Asset>, n: usize, scale: f32, cut: &Cut) -> Arc<Asset> {
         let mask = match cut.mode {

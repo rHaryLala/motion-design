@@ -30,13 +30,13 @@ const GRAIN: f32 = 9.0;
 
 /// Une image en clarté, puis de moitié en moitié.
 pub struct Gray {
-    levels: Vec<Plane>,
+    pub(super) levels: Vec<Plane>,
 }
 
-struct Plane {
-    w: usize,
-    h: usize,
-    v: Vec<u8>,
+pub(super) struct Plane {
+    pub(super) w: usize,
+    pub(super) h: usize,
+    pub(super) v: Vec<u8>,
 }
 
 /// Place de l'objet, en points de l'image, et ce qu'est devenu son aspect.
@@ -98,7 +98,7 @@ impl Plane {
     }
 
     /// Clarté entre quatre points. Hors de l'image, celle du bord.
-    fn at(&self, x: f32, y: f32) -> f32 {
+    pub(super) fn at(&self, x: f32, y: f32) -> f32 {
         let (x, y) = (x.clamp(0.0, self.w as f32 - 1.001), y.clamp(0.0, self.h as f32 - 1.001));
         let (i, j) = (x as usize, y as usize);
         let (u, v) = (x - i as f32, y - j as f32);
@@ -132,7 +132,7 @@ impl Gray {
     }
 
     /// Réduction dont les points sont espacés d'à peu près `step`, et combien elle en saute.
-    fn level(&self, step: f32) -> (&Plane, f32) {
+    pub(super) fn level(&self, step: f32) -> (&Plane, f32) {
         let k = (step.max(1.0).log2().round() as usize).min(self.levels.len() - 1);
         (&self.levels[k], (1 << k) as f32)
     }

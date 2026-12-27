@@ -37,6 +37,7 @@ pub mod tint;
 pub mod video;
 pub mod voice;
 pub mod want;
+pub mod wipe;
 
 pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
@@ -56,3 +57,4 @@ pub use relief::Relief;
 pub use rhythm::Beat;
 pub use sfx::Sfx;
 pub use video::{Shot, Video};
+pub use wipe::{Wipe, WipeKind};
