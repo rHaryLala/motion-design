@@ -212,6 +212,8 @@ pub struct App {
     pub ppp: f32,
     scene_seen: HashMap<u64, Scene>,
     toast: Option<Toast>,
+    /// La timeline de ce qu'on a quitté en ouvrant un bloc.
+    pub views: Vec<timeline::State>,
     /// Calque dont le décor se rebouche.
     pub splitting: Option<u64>,
     files: (Sender<FileMsg>, Receiver<FileMsg>),
@@ -298,6 +300,7 @@ impl App {
             ppp: 1.0,
             scene_seen: HashMap::new(),
             toast: None,
+            views: Vec::new(),
             splitting: None,
             files: channel(),
             picker: rfd::FileDialog::new().set_parent(cc),
@@ -338,6 +341,7 @@ impl App {
         self.rec = false;
         self.stage = Default::default();
         self.timeline = Default::default();
+        self.views.clear();
         self.export.path = None;
         self.dialog = Dialog::None;
         (self.retouch, self.voice, self.cut_for) = (None, None, None);
@@ -349,6 +353,12 @@ impl App {
         }
     }
 
+    /// Oublie ce qu'on sait de l'image affichée : elle vient de changer du tout au tout.
+    pub fn forget_seen(&mut self) {
+        self.scene_seen.clear();
+        self.cut_for = None;
+    }
+
     /// Lance les copies légères et la lecture des sons qui ne le sont pas encore.
     fn prepare_videos(&self) {
         let dir = light_dir();
@@ -357,7 +367,7 @@ impl App {
 
     /// Lance les détourages qui manquent. Vrai tant qu'il en reste.
     fn prepare_cuts(&mut self) -> bool {
-        let p = &self.doc.project;
+        let p = &*self.doc.project.flat();
         let photos = p.subjects();
         photos.iter().for_each(|a| a.seek_mask());
         // Pendant un geste, les images à faire changent à chaque instant.
@@ -464,7 +474,8 @@ impl App {
         }
         let p = &self.doc.project;
         for (id, v) in &p.videos {
-            let takes = p.layers().filter_map(|l| match &l.kind {
+            let all = p.every();
+            let takes = all.iter().filter_map(|l| match &l.kind {
                 Kind::Image(i) if i.asset == *id => i.video,
                 _ => None,
             });
@@ -764,6 +775,7 @@ impl App {
 
     /// Ajoute un modèle à cet instant : posé sur la vidéo qui passe là, ou au changement de scène le plus proche.
     pub fn template_at(&mut self, i: usize, t: f64) {
+        let t = t + self.outside();
         self.seek(t);
         self.land();
         if self.doc.lands(i, self.scene_time()) {
@@ -866,8 +878,12 @@ impl App {
     }
 
     fn save_to(&mut self, path: PathBuf) {
-        self.doc.project.drop_unused_assets();
-        match self.doc.project.save(&path) {
+        if !self.doc.inside() {
+            self.doc.project.drop_unused_assets();
+        }
+        let mut p = self.doc.full().into_owned();
+        p.drop_unused_assets();
+        match p.save(&path) {
             Ok(()) => {
                 self.home.remember(&path);
                 self.doc.mark_saved(path);
@@ -1445,6 +1461,7 @@ impl App {
 
     /// Pose une caméra dans la scène, ou change son mouvement, et le montre.
     pub fn film(&mut self, kind: Option<Move>) {
+        self.outside();
         self.land();
         match self.doc.film(kind) {
             Err(why) => self.fail(why),
@@ -1465,6 +1482,10 @@ impl App {
     }
 
     pub fn use_item(&mut self, item: Drag) {
+        // Un modèle et une caméra vont dans la vidéo, pas dans un bloc.
+        if matches!(item, Drag::Template(_) | Drag::Camera(_)) {
+            self.outside();
+        }
         if !item.targets_layer() && !item.is_sound() {
             self.land();
         }
@@ -1527,6 +1548,7 @@ impl App {
 
     pub fn open_export(&mut self) {
         if self.open {
+            self.outside();
             self.play = None;
             self.doc.commit();
             // Une scène sans fond est faite pour être posée sur autre chose.
@@ -1719,7 +1741,7 @@ impl App {
             return;
         }
         self.autosave.1 = self.doc.project.clone();
-        let p = self.doc.project.clone();
+        let p = self.doc.full().into_owned();
         if let Some(f) = recovery_file() {
             std::thread::spawn(move || _ = p.save(&f));
         }
@@ -1784,6 +1806,7 @@ impl App {
                 for (a, name) in Aspect::ALL {
                     if ui.selectable_label(a == now, name).clicked() {
                         let (w, h) = a.size();
+                        self.outside();
                         self.doc.project.set_size(w, h);
                         self.scene_seen.clear();
                         ui.close();

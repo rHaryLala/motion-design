@@ -1021,6 +1021,9 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     if let Some(s) = words.filter(|_| resp.double_clicked()) {
         app.edit_caption(&s, None);
     }
+    if let Some(id) = app.doc.layer().filter(|l| resp.double_clicked() && l.block().is_some()).map(|l| l.id) {
+        return app.open_block(id);
+    }
     if resp.double_clicked() && app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_))) {
         app.focus_text = true;
     }
@@ -1249,12 +1252,20 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     let asset = app.doc.layer().and_then(|l| if let Kind::Image(i) = &l.kind { Some(i.asset) } else { None });
     let better = super::care::offer(app, asset.unwrap_or(0));
     let speaks = app.doc.video().is_some_and(|v| v.has_sound());
+    let (block, merge) = (app.doc.layer().is_some_and(|l| l.block().is_some()), app.doc.can_merge());
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
             ui.close();
         }
     };
+    if block {
+        item("Ouvrir le bloc", &mut |a| a.open_block(id));
+        item(&say("Défusionner (Ctrl+Maj+G)"), &mut |a| a.unmerge());
+    }
+    if merge {
+        item(&say("Fusionner en un bloc (Ctrl+G)"), &mut |a| a.merge());
+    }
     item(&say("Dupliquer (Ctrl+D)"), &mut |a| a.doc.duplicate());
     item("Copier", &mut |a| a.copy(&ctx));
     item("Coller", &mut |a| a.paste());

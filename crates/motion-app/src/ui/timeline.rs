@@ -49,6 +49,10 @@ pub struct State {
     pub(super) pulled: bool,
     /// Hauteur des sons, qui attend elle aussi la fin du geste.
     low: f32,
+    /// Bloc à ouvrir une fois la timeline dessinée.
+    opens: Option<u64>,
+    /// Bloc jusqu'auquel revenir, une fois la timeline dessinée : 0 pour la vidéo.
+    pub(super) leaves: Option<usize>,
     /// Où sont les choses à l'écran, pour ce qu'on lâche depuis l'ordinateur.
     pub zones: Option<Zones>,
 }
@@ -171,6 +175,8 @@ impl Default for State {
             high: ROW,
             pulled: false,
             low: 0.0,
+            opens: None,
+            leaves: None,
             zones: None,
         }
     }
@@ -200,14 +206,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     (st.music, st.beats, st.marks) = (music.map(|s| s.id), Arc::new(Beats(beats)), Arc::new(marks));
 
     ruler(app, ui, all, track, ax);
-    let top = Rect::from_min_size(all.min + vec2(0.0, RULER), vec2(all.width(), captions::height(app)));
-    let lens = ROW;
-    let room = all.height() - RULER - top.height() - lens - ground::HEIGHT;
+    // Dans un bloc, ni sous-titres, ni caméra, ni scènes : ils sont ceux de la vidéo.
+    let inside = app.doc.inside();
+    let (head, lens, ground) = if inside { (group::CRUMBS, 0.0, 0.0) } else { (captions::height(app), ROW, ground::HEIGHT) };
+    let top = Rect::from_min_size(all.min + vec2(0.0, RULER), vec2(all.width(), head));
+    let room = all.height() - RULER - top.height() - lens - ground;
     if !down || app.timeline.low <= 0.0 {
         app.timeline.low = sounds::height(app, room);
     }
     let split = all.bottom() - app.timeline.low;
-    let base = Rect::from_min_max(pos2(all.left(), split - ground::HEIGHT), pos2(all.right(), split));
+    let base = Rect::from_min_max(pos2(all.left(), split - ground), pos2(all.right(), split));
     let body = Rect::from_min_max(pos2(all.left(), top.bottom()), pos2(all.right(), base.top() - lens));
     if !down {
         // Peu de pistes : elles sont plus hautes. Une piste vide attend au-dessus de la dernière.
@@ -217,11 +225,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         st.tall = (used + 1).max((body.height() / st.high) as usize).max(3);
     }
     let grid = Grid { tall: app.timeline.tall, high: app.timeline.high };
-    captions::lane(app, ui, top, track, ax);
+    if inside {
+        group::crumbs(app, ui, top);
+    } else {
+        captions::lane(app, ui, top, track, ax);
+    }
     let foot = tracks(app, ui, body, track, ax, grid, &list);
-    let r = Rect::from_min_max(pos2(all.left(), body.bottom()), pos2(all.right(), base.top()));
-    camera::row(app, ui, r, track, ax);
-    ground::show(app, ui, base, track, ax);
+    if !inside {
+        let r = Rect::from_min_max(pos2(all.left(), body.bottom()), pos2(all.right(), base.top()));
+        camera::row(app, ui, r, track, ax);
+        ground::show(app, ui, base, track, ax);
+    }
     let low = Rect::from_min_max(pos2(all.left(), split), all.max);
     sounds::lane(app, ui, low, track, ax);
     app.timeline.zones = Some(Zones { ax, track, tracks: body, foot, grid, ground: base, sounds: low });
@@ -243,6 +257,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     held_file(app, ui);
     ui.allocate_rect(all, Sense::hover());
+    let was = app.doc.trail().len();
+    if let Some(id) = app.timeline.opens.take() {
+        app.open_block(id);
+    } else if let Some(n) = app.timeline.leaves.take() {
+        (n..was).for_each(|_| _ = app.close_block());
+    }
 }
 
 /// Correspondance entre le temps de la scène et les positions à l'écran.
@@ -959,6 +979,10 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     let moved = |resp: &Response| (resp.total_drag_delta().unwrap_or_default().x / ax.px) as f64;
 
     if group::take(app, ui, &body, id) {
+        return;
+    }
+    if body.double_clicked() && l.block().is_some() {
+        app.timeline.opens = Some(id);
         return;
     }
     if body.double_clicked() && matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_)) {

@@ -116,6 +116,7 @@ pub const CANCELLED: &str = "Export annulé";
 /// Lance l'export et ne rend la main qu'à la fin. `path` est le fichier MP4,
 /// ou le dossier qui recevra les images.
 pub fn run(p: &Project, s: &Settings, path: &Path, prog: &Progress) -> Result<(), String> {
+    let p = &*p.flat();
     find_all(p)?;
     let (w, h) = s.size(p);
     let n = p.frame_count(s.fps);
@@ -171,6 +172,7 @@ fn samples(n: u32, fps: u32) -> u64 {
 
 /// Enregistre l'image affichée à l'instant `t`.
 pub fn snapshot(p: &Project, t: f64, s: &Settings, path: &Path) -> Result<(), String> {
+    let p = &*p.flat();
     find_all(p)?;
     let (w, h) = Settings { format: Format::Png, ..s.clone() }.size(p);
     let o = Options {

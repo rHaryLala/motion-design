@@ -170,7 +170,7 @@ impl Doc {
 
     /// Passe ces calques ensemble dans une autre partie, au même instant de la vidéo et devant tout le monde.
     /// Entre eux et les autres, plus rien ne se suit : ce qui était accroché reste où il est.
-    fn shift_parts(&mut self, ids: &[u64], from: usize, to: usize) {
+    pub(crate) fn shift_parts(&mut self, ids: &[u64], from: usize, to: usize) {
         if from == to {
             return;
         }
@@ -264,6 +264,7 @@ impl Doc {
                 Edge::End => l.end = (t - from).max(l.start + 0.1),
             }
         }
+        self.project.fit_blocks();
         !out || free
     }
 

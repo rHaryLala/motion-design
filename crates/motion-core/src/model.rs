@@ -3,6 +3,7 @@
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::banner::BannerProps;
+use crate::block::{Block, Held};
 use crate::camera::Camera;
 use crate::captions::{Source, Track};
 use crate::center::Center;
@@ -844,6 +845,8 @@ pub enum Kind {
     Banner(BannerProps),
     /// Calque de transition : il mélange ce qu'il y a sous lui avant et après son milieu. Sa durée est celle du calque.
     Pass(Transition),
+    /// Plusieurs calques fusionnés en un seul.
+    Block(Block),
 }
 
 // ---------------------------------------------------------------- calque
@@ -913,6 +916,9 @@ pub struct Layer {
     pub exit: Option<Motion>,
     #[serde(default)]
     pub motion_blur: bool,
+    /// Pour un calque sorti d'un bloc le temps du dessin : ce qu'on en voit.
+    #[serde(skip)]
+    pub held: Option<Held>,
 }
 
 fn yes() -> bool {
@@ -1054,6 +1060,7 @@ impl Layer {
             repeat: None,
             exit: None,
             motion_blur: false,
+            held: None,
         }
     }
 
@@ -1062,7 +1069,8 @@ impl Layer {
     }
 
     pub fn active_at(&self, t: f64) -> bool {
-        self.visible && t >= self.start - 1e-9 && t < self.end - 1e-9
+        let inside = |a: f64, b: f64| t >= a - 1e-9 && t < b - 1e-9;
+        self.visible && inside(self.start, self.end) && self.held.is_none_or(|h| inside(h.from, h.to))
     }
 
     /// Instant de la scène où l'entrée est finie : le calque y est au repos.
@@ -1072,6 +1080,7 @@ impl Layer {
             Kind::Banner(b) => b.draw_in as f64,
             // Une transition se voit surtout un peu avant sa coupe.
             Kind::Pass(_) => return self.start + self.len() * 0.45,
+            Kind::Block(b) => b.settled() as f64,
             _ => 0.0,
         };
         let e = self.entrance().map_or(own, |(_, b)| b as f64);
@@ -1232,8 +1241,12 @@ impl Layer {
         if let Some(t) = self.take_mut() {
             t.advance(-dt);
         }
+        if let Kind::Block(b) = &mut self.kind {
+            b.from -= dt;
+        }
         self.start = start;
         self.shift_keys(dt);
+        self.fit_block();
     }
 
     /// Coupe le calque en deux à l'instant `t` de la vidéo ; renvoie la seconde moitié.
@@ -1260,7 +1273,7 @@ impl Layer {
 
     /// Visite toutes les couleurs visibles du calque.
     pub fn for_each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
-        let has_fill = !matches!(self.kind, Kind::Image(_) | Kind::Pass(_)) && self.fill.mode != FillMode::None;
+        let has_fill = !matches!(self.kind, Kind::Image(_) | Kind::Pass(_) | Kind::Block(_)) && self.fill.mode != FillMode::None;
         if has_fill {
             self.fill.c1.map(&mut *f);
             if matches!(self.fill.mode, FillMode::Linear | FillMode::Radial) {
@@ -1292,6 +1305,7 @@ impl Layer {
                 f(&mut b.ink);
             }
             Kind::Pass(t) => t.color.iter_mut().for_each(f),
+            Kind::Block(b) => b.layers.iter_mut().for_each(|l| l.for_each_color(f)),
             Kind::Globe(g) => {
                 f(&mut g.ocean);
                 f(&mut g.grid);
@@ -2207,6 +2221,80 @@ impl Aspect {
     }
 }
 
+fn sane(v: f32, r: std::ops::RangeInclusive<f32>) -> f32 {
+    if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0 }
+}
+
+/// Remet dans leurs bornes les réglages d'un calque venu d'un fichier.
+fn heal(l: &mut Layer) {
+    l.take_mut().into_iter().for_each(Take::sanitize);
+    l.depth = l.depth.map(|d| sane(d, -1.0..=2.0));
+    l.away = sane(l.away, crate::camera::AWAY);
+    match &mut l.kind {
+        Kind::Label(p) => p.sanitize(),
+        Kind::Banner(p) => p.sanitize(),
+        Kind::Image(i) => {
+            i.center.iter_mut().for_each(Center::sanitize);
+            i.steady.iter_mut().for_each(Steady::sanitize);
+            i.wipe.iter_mut().for_each(Wipe::sanitize);
+        }
+        // Il ne bouge ni avec la caméra, ni avec un objet suivi.
+        Kind::Pass(t) => {
+            (l.still, l.follow, l.depth) = (true, None, None);
+            t.dur = sane(t.dur, PASSAGE);
+        }
+        Kind::Text(p) => {
+            if let Some(n) = &mut p.next {
+                (n.at, n.dur) = (sane(n.at, 0.0..=3600.0), sane(n.dur, 0.05..=60.0).max(0.05));
+            }
+        }
+        Kind::Block(b) => b.sanitize(),
+        _ => {}
+    }
+}
+
+/// Adapte un calque à un nouveau format : centré, et entièrement visible.
+fn refit(l: &mut Layer, (ow, oh): (f32, f32), (nw, nh): (f32, f32)) {
+    let k = (nw / ow).min(nh / oh);
+    // Les éléments plein cadre continuent de couvrir tout le cadre.
+    let covers = |z: Vec2| z.x >= ow * 0.98 && z.y >= oh * 0.98;
+    let full = match &l.kind {
+        Kind::Decor(d) => covers(d.size),
+        Kind::Shape(s) => covers(s.size.v),
+        Kind::Image(i) => covers(i.size.v),
+        _ => false,
+    };
+    // Accroché, un calque est placé par rapport à son objet, qui se recentre avec son image.
+    let hooked = l.follow.is_some();
+    l.pos.map(|p| {
+        *p = if hooked { vec2(p.x * k, p.y * k) } else { vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0) }
+    });
+    if let Kind::Block(b) = &mut l.kind {
+        // Chacun de ses calques s'adapte, et le bloc garde sa taille.
+        b.layers.iter_mut().for_each(|l| refit(l, (ow, oh), (nw, nh)));
+        b.pivot = vec2((b.pivot.x - ow / 2.0) * k + nw / 2.0, (b.pivot.y - oh / 2.0) * k + nh / 2.0);
+        b.area = b.area.map(|v| v * k);
+        return;
+    }
+    if let Kind::Label(LabelProps { pin: Some(p), .. }) = &mut l.kind {
+        *p = vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0);
+    }
+    if full {
+        let stretch = |z: Vec2| vec2(z.x * nw / ow, z.y * nh / oh);
+        match &mut l.kind {
+            Kind::Decor(d) => d.size = stretch(d.size),
+            Kind::Shape(s) => s.size.map(|z| *z = stretch(*z)),
+            Kind::Image(i) => {
+                let cover = (nw / ow).max(nh / oh);
+                i.size.map(|z| *z = vec2(z.x * cover, z.y * cover));
+            }
+            _ => {}
+        }
+    } else {
+        l.scale.map(|s| *s = vec2(s.x * k, s.y * k));
+    }
+}
+
 impl Project {
     /// Un projet vide, sans aucune scène.
     pub fn empty(name: &str, width: u32, height: u32) -> Project {
@@ -2405,13 +2493,12 @@ impl Project {
     /// Copie une scène avec de nouveaux identifiants, prête à être insérée.
     pub fn clone_scene(&mut self, i: usize) -> Scene {
         let mut s = self.scenes[i].clone();
-        let old: Vec<u64> = s.layers.iter().map(|l| l.id).chain([s.id]).collect();
+        let old = s.id;
         s.id = self.new_id();
+        let mut pairs = vec![(old, s.id)];
         for l in &mut s.layers {
-            l.id = self.new_id();
+            pairs.extend(l.renumber(&mut || self.new_id()));
         }
-        let new = s.layers.iter().map(|l| l.id).chain([s.id]);
-        let pairs: Vec<_> = old.into_iter().zip(new).collect();
         follow::renumber(&mut s, &pairs);
         self.copy_cues(&pairs);
         s
@@ -2439,9 +2526,8 @@ impl Project {
             let id = self.new_id();
             pairs.push((std::mem::replace(&mut s.id, id), id));
             for l in &mut s.layers {
-                let id = self.new_id();
-                pairs.push((std::mem::replace(&mut l.id, id), id));
-                match &mut l.kind {
+                pairs.extend(l.renumber(&mut || self.new_id()));
+                l.each_deep(&mut |l| match &mut l.kind {
                     Kind::Image(i) => {
                         let new = |id: u64| asset_ids.get(&id).copied().unwrap_or(0);
                         i.asset = new(i.asset);
@@ -2449,7 +2535,7 @@ impl Project {
                     }
                     Kind::Banner(b) => b.logo = b.logo.and_then(|id| asset_ids.get(&id).copied()),
                     _ => {}
-                }
+                });
             }
             follow::renumber(&mut s, &pairs);
             self.scenes.insert((at + k).min(self.scenes.len()), s);
@@ -2554,39 +2640,7 @@ impl Project {
         if (ow, oh) == (nw, nh) {
             return;
         }
-        let k = (nw / ow).min(nh / oh);
-        for l in self.parts_mut().flat_map(|s| &mut s.layers) {
-            // Les éléments plein cadre continuent de couvrir tout le cadre.
-            let covers = |z: Vec2| z.x >= ow * 0.98 && z.y >= oh * 0.98;
-            let full = match &l.kind {
-                Kind::Decor(d) => covers(d.size),
-                Kind::Shape(s) => covers(s.size.v),
-                Kind::Image(i) => covers(i.size.v),
-                _ => false,
-            };
-            // Accroché, un calque est placé par rapport à son objet, qui se recentre avec son image.
-            let hooked = l.follow.is_some();
-            l.pos.map(|p| {
-                *p = if hooked { vec2(p.x * k, p.y * k) } else { vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0) }
-            });
-            if let Kind::Label(LabelProps { pin: Some(p), .. }) = &mut l.kind {
-                *p = vec2((p.x - ow / 2.0) * k + nw / 2.0, (p.y - oh / 2.0) * k + nh / 2.0);
-            }
-            if full {
-                let stretch = |z: Vec2| vec2(z.x * nw / ow, z.y * nh / oh);
-                match &mut l.kind {
-                    Kind::Decor(d) => d.size = stretch(d.size),
-                    Kind::Shape(s) => s.size.map(|z| *z = stretch(*z)),
-                    Kind::Image(i) => {
-                        let cover = (nw / ow).max(nh / oh);
-                        i.size.map(|z| *z = vec2(z.x * cover, z.y * cover));
-                    }
-                    _ => {}
-                }
-            } else {
-                l.scale.map(|s| *s = vec2(s.x * k, s.y * k));
-            }
-        }
+        self.parts_mut().flat_map(|s| &mut s.layers).for_each(|l| refit(l, (ow, oh), (nw, nh)));
         let old = (self.width, self.height);
         (self.width, self.height) = (w, h);
         self.fit_captions(old);
@@ -2595,7 +2649,8 @@ impl Project {
     /// Retire les images et les sons qui ne sont plus utilisés nulle part.
     pub fn drop_unused_assets(&mut self) {
         let used: Vec<u64> = self
-            .layers()
+            .every()
+            .into_iter()
             .filter_map(|l| match &l.kind {
                 Kind::Image(i) => Some(i.asset),
                 Kind::Banner(b) => b.logo,
@@ -2621,8 +2676,9 @@ impl Project {
 
     /// Vidéos montrées quelque part dont le fichier est introuvable.
     pub fn lost_videos(&self) -> Vec<(u64, Arc<Video>)> {
+        let all = self.every();
         let used = |id: u64| {
-            self.layers().any(|l| l.visible && matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.asset == id))
+            all.iter().any(|l| l.visible && matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.asset == id))
         };
         self.videos.iter().filter(|(id, v)| v.is_lost() && used(**id)).map(|(id, v)| (*id, v.clone())).collect()
     }
@@ -2673,34 +2729,9 @@ impl Project {
         let size = (self.width as f32, self.height as f32);
         for s in self.parts_mut() {
             s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
-            s.layers.iter_mut().filter_map(Layer::take_mut).for_each(Take::sanitize);
-            let sane = |v: f32, r: std::ops::RangeInclusive<f32>| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0 };
             s.travel = sane(s.travel, crate::cloud::TRAVELS);
             s.camera.iter_mut().for_each(Camera::sanitize);
-            for l in &mut s.layers {
-                l.depth = l.depth.map(|d| sane(d, -1.0..=2.0));
-                l.away = sane(l.away, crate::camera::AWAY);
-                match &mut l.kind {
-                    Kind::Label(p) => p.sanitize(),
-                    Kind::Banner(p) => p.sanitize(),
-                    Kind::Image(i) => {
-                        i.center.iter_mut().for_each(Center::sanitize);
-                        i.steady.iter_mut().for_each(Steady::sanitize);
-                        i.wipe.iter_mut().for_each(Wipe::sanitize);
-                    }
-                    // Il ne bouge ni avec la caméra, ni avec un objet suivi.
-                    Kind::Pass(t) => {
-                        (l.still, l.follow, l.depth) = (true, None, None);
-                        t.dur = sane(t.dur, PASSAGE);
-                    }
-                    Kind::Text(p) => {
-                        if let Some(n) = &mut p.next {
-                            (n.at, n.dur) = (sane(n.at, 0.0..=3600.0), sane(n.dur, 0.05..=60.0).max(0.05));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            s.layers.iter_mut().for_each(|l| l.each_deep(&mut heal));
             follow::sanitize(s, size);
         }
         self.care.retain(|id, _| self.audios.contains_key(id) || self.videos.contains_key(id));
@@ -2708,7 +2739,7 @@ impl Project {
         self.sounds.retain(|s| self.audios.contains_key(&s.audio));
         self.sounds.iter_mut().for_each(Sound::sanitize);
         self.captions.iter_mut().for_each(Track::sanitize);
-        let ids = self.parts().flat_map(|(_, s)| s.layers.iter().map(|l| l.id).chain([s.id]));
+        let ids = self.every().into_iter().map(|l| l.id).chain(self.parts().map(|(_, s)| s.id));
         let ids = ids.chain(self.captions.iter().flat_map(|t| t.items.iter().map(|c| c.id)));
         let ids = ids.chain(self.sounds.iter().map(|s| s.id)).chain(self.audios.keys().copied());
         let max = ids.chain(self.assets.keys().chain(self.videos.keys()).copied()).max();
@@ -2717,6 +2748,7 @@ impl Project {
         self.place_whole();
         self.place_cues();
         self.tidy_links();
+        self.fit_blocks();
     }
 
     /// Écrit d'abord à côté puis renomme : une coupure ne détruit jamais l'ancien fichier.

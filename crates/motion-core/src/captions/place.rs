@@ -77,7 +77,8 @@ impl Project {
         let mut out = vec![Passage { of: None, start: 0.0, end: total, tail: total, from: 0.0, course: even(1.0) }];
         let mut quiet = Vec::new();
         for (i, s) in self.parts() {
-            for l in s.layers.iter().filter(|l| l.visible) {
+            for l in s.spread().iter().filter(|l| l.visible) {
+                let l = &*l.within();
                 if let (Some(t), Some(p)) = (l.take(), self.passage(i, l)) {
                     if t.muted { quiet.push(p) } else { out.push(p) }
                 }

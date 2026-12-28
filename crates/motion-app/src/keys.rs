@@ -27,6 +27,9 @@ pub enum Do {
     After,
     /// Lier ce qui est choisi, ou le délier.
     Link,
+    /// Fusionner les calques choisis en un bloc, ou défaire ce bloc.
+    Merge,
+    Unmerge,
     /// Décaler ce qui est choisi de tant d'images, ou de tant de pistes.
     Nudge(f64),
     Rise(i32),
@@ -83,6 +86,8 @@ pub fn act(key: Key, m: Modifiers) -> Option<Do> {
         (true, false, false, Key::A) => All,
         (true, false, true, Key::A) => None,
         (true, false, false, Key::L) => Link,
+        (true, false, false, Key::G) => Merge,
+        (true, false, true, Key::G) => Unmerge,
         (false, true, _, Key::ArrowLeft) => Nudge(if m.shift { -5.0 } else { -1.0 }),
         (false, true, _, Key::ArrowRight) => Nudge(if m.shift { 5.0 } else { 1.0 }),
         (false, true, _, Key::ArrowUp) => Rise(1),
@@ -188,6 +193,10 @@ impl App {
                 has(|e| matches!(e, Event::Paste(_) | Event::PasteImage(_))),
             )
         });
+        // Ctrl+Maj+C : la précomposition d'After Effects.
+        if copy && ctx.input(|i| i.modifiers.shift) {
+            return self.merge();
+        }
         if copy || cut {
             self.copy(ctx);
         }
@@ -220,8 +229,8 @@ impl App {
             Do::Leave => {
                 let blade = std::mem::take(&mut self.timeline.blade) | std::mem::take(&mut self.timeline.after);
                 let star = self.stage.star.take().map(|s| s.0);
-                if self.stage.pick.take().or(self.stage.aim.take()).or(star).is_none() && !blade {
-                    self.doc.sel = None;
+                if self.stage.pick.take().or(self.stage.aim.take()).or(star).is_none() && !blade && self.doc.sel.take().is_none() && self.doc.inside() {
+                    self.close_block();
                 }
             }
             Do::None => self.doc.sel = None,
@@ -252,6 +261,8 @@ impl App {
             Do::After => (self.timeline.blade, self.timeline.after) = (false, !self.timeline.after),
             Do::All => self.doc.choose_all(),
             Do::Link => self.link(),
+            Do::Merge => self.merge(),
+            Do::Unmerge => self.unmerge(),
             Do::CutAll => {
                 self.doc.cut_through(now);
             }

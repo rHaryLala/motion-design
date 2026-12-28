@@ -523,7 +523,8 @@ impl Mix {
         }
         for (i, s) in p.parts() {
             let from = p.scene_start(i);
-            for l in s.layers.iter().filter(|l| l.visible) {
+            for l in s.spread().iter().filter(|l| l.visible) {
+                let l = &*l.within();
                 let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &l.kind else { continue };
                 let video = p.videos.get(asset).filter(|_| !t.muted && t.volume > 0.0);
                 let Some((video, audio)) = video.and_then(|v| Some((v, better(*asset, &sound(v)?)))) else { continue };

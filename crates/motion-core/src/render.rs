@@ -50,6 +50,7 @@ impl Options {
 const SHUTTER: f64 = 0.6;
 
 pub fn render(p: &Project, t: f64, o: &Options) -> Pixmap {
+    let p = &*p.flat();
     let mut dst = Pixmap::new(o.width.max(1), o.height.max(1)).expect("taille non nulle");
     let Some((i, lt)) = p.locate(t) else { return dst };
     let s = &p.scenes[i];
@@ -273,12 +274,35 @@ fn shot(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, view: View, size: (u
         content(&mut b, p, s, lt, view, o);
         return b;
     }
-    for l in s.order().into_iter().map(|i| &s.layers[i]).take_while(|l| Some(l.id) != upto) {
-        if !matches!(l.kind, Kind::Pass(_)) && l.active_at(lt) && let Some(lens) = s.lens(l, lt, view.w, view.h) {
+    for l in under(s, upto) {
+        if !matches!(l.kind, Kind::Pass(_)) && l.active_at(lt) && let Some(lens) = sight(s, l, lt, view) {
             layer(&mut b, p, s, l, lt - l.start, view, lens, o);
         }
     }
     b
+}
+
+/// Les calques dessinés avant celui-ci, avec lui : dans le même bloc, ou hors de tout bloc dessiné d'une pièce.
+fn under(s: &Scene, upto: Option<u64>) -> impl Iterator<Item = &Layer> {
+    let by = upto.and_then(|id| s.layer(id)).and_then(board_of);
+    s.order().into_iter().map(|i| &s.layers[i]).take_while(move |l| Some(l.id) != upto).filter(move |l| board_of(l) == by)
+}
+
+/// Le bloc dessiné d'une pièce dont ce calque fait partie.
+fn board_of(l: &Layer) -> Option<u64> {
+    l.held.and_then(|h| h.by)
+}
+
+/// Comment la caméra montre un calque. Dans un bloc qui est lui-même devant elle, les calques sont à plat.
+fn sight(s: &Scene, l: &Layer, lt: f64, view: View) -> Option<Lens> {
+    let mut by = board_of(l).and_then(|id| s.layer(id));
+    while let Some(b) = by {
+        if !b.still {
+            return Some(Lens::FLAT);
+        }
+        by = board_of(b).and_then(|id| s.layer(id));
+    }
+    s.lens(l, lt, view.w, view.h)
 }
 
 /// Un calque de transition : ce qui est sous lui, avant et après son milieu, se mélange.
@@ -347,12 +371,11 @@ fn star(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, full: &Pixmap, o: &O
 /// Les images déjà sans décor qui font le sujet d'un plan : assez grandes, et déjà là.
 /// Vide quand il faut chercher le sujet dans l'image.
 fn leads<'a>(p: &Project, s: &'a Scene, upto: Option<u64>, lt: f64) -> Vec<&'a Layer> {
-    let under = s.order().into_iter().map(|i| &s.layers[i]).take_while(|l| Some(l.id) != upto);
     let size = |l: &Layer| {
         let z = scene::place(p, l, lt - l.start, View::new(p, 1.0));
         z.w() * z.h()
     };
-    let all: Vec<&Layer> = under.filter(|l| matches!(l.kind, Kind::Image(_)) && l.active_at(lt)).collect();
+    let all: Vec<&Layer> = under(s, upto).filter(|l| matches!(l.kind, Kind::Image(_)) && l.active_at(lt)).collect();
     let here = |l: &Layer| l.enter.as_ref().is_none_or(|m| lt - l.start >= (m.delay + m.dur) as f64);
     let least = p.width as f32 * p.height as f32 * 0.1;
     let some: Vec<&Layer> = all.iter().copied().filter(|l| bare(p, l) && here(l) && size(l) > least).collect();
@@ -373,6 +396,7 @@ fn poster(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, o: &Options) -> Op
     serde_json::to_string(&(duration, background, layers, drift, travel, camera)).ok()?.hash(&mut h);
     (upto, lt.to_bits(), p.width, p.height).hash(&mut h);
     for l in &s.layers {
+        l.held.map(|h| (h.from.to_bits(), h.to.to_bits(), h.by)).hash(&mut h);
         let Kind::Image(i) = &l.kind else { continue };
         if let Some(a) = p.assets.get(&i.asset) {
             (&a.name, a.bytes.len(), a.image.width()).hash(&mut h);
@@ -400,6 +424,7 @@ fn poster(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, o: &Options) -> Op
 
 /// Les plans dont l'export doit trouver le sujet avant de partir.
 pub(crate) fn posters(p: &Project, o: &Options) -> Vec<Arc<Asset>> {
+    let p = &*p.flat();
     let mut all: Vec<(&Scene, Option<u64>, f64)> = Vec::new();
     for (i, s) in p.scenes.iter().enumerate() {
         if s.transition.kind == TransitionKind::Popup {
@@ -452,14 +477,21 @@ fn mosaic(dst: &mut Pixmap, next: &Pixmap, q: f32, dir: Dir, seed: u32, (cols, r
 }
 
 fn content(dst: &mut Pixmap, p: &Project, s: &Scene, lt: f64, view: View, o: &Options) {
-    let passes = s.layers.iter().any(|l| matches!(l.kind, Kind::Pass(_)) && l.active_at(lt));
+    stack(dst, p, s, None, lt, view, o);
+}
+
+/// Les calques d'une scène, l'un sur l'autre. `by` : seulement ceux de ce bloc.
+#[allow(clippy::too_many_arguments)]
+fn stack(dst: &mut Pixmap, p: &Project, s: &Scene, by: Option<u64>, lt: f64, view: View, o: &Options) {
+    let own = |l: &&Layer| board_of(l) == by && l.active_at(lt);
+    let passes = s.layers.iter().any(|l| matches!(l.kind, Kind::Pass(_)) && own(&l));
     let backed = passes && dst.pixels()[0].alpha() > 0;
-    for l in s.order().into_iter().map(|i| &s.layers[i]).filter(|l| l.active_at(lt)) {
+    for l in s.order().into_iter().map(|i| &s.layers[i]).filter(own) {
         if matches!(l.kind, Kind::Pass(_)) {
             passage(dst, p, s, l, lt, view, backed, o);
             continue;
         }
-        if let Some(lens) = s.lens(l, lt, view.w, view.h) {
+        if let Some(lens) = sight(s, l, lt, view) {
             layer(dst, p, s, l, lt - l.start, view, lens, o);
         }
     }
@@ -488,6 +520,96 @@ fn smeared(
     streak(&mut b, v);
     let paint = PixmapPaint { opacity: alpha, ..Default::default() };
     dst.draw_pixmap(-(px as i32), -(py as i32), b.as_ref(), &paint, Transform::identity(), None);
+}
+
+// ---------------------------------------------------------------- bloc
+
+/// Étendue de ce que dessinent les calques d'un bloc, en pixels du projet. Rien si l'on n'y voit rien.
+fn spill(p: &Project, s: &Scene, by: u64, lt: f64, o: &Options) -> Option<Box2> {
+    let flat = View { pictures: Pictures::Skip, ..View::new(p, 1.0) };
+    let mut out = Box2::EMPTY;
+    for l in s.layers.iter().filter(|l| board_of(l) == Some(by) && l.active_at(lt)) {
+        if matches!(l.kind, Kind::Pass(_)) {
+            // Une transition agit sur toute l'image.
+            out = out.union(&Box2::new(0.0, 0.0, flat.w, flat.h));
+            continue;
+        }
+        let Some(lens) = sight(s, l, lt, flat) else { continue };
+        let board = match l.block() {
+            Some(b) => match spill(p, s, l.id, lt, o) {
+                Some(z) => Some((blank(), z.moved(-b.pivot.x, -b.pivot.y))),
+                None => continue,
+            },
+            None => None,
+        };
+        let view = flat.through(&lens);
+        let t = lt - l.start;
+        let far = l.shadow.as_ref().map_or(0.0, |s| s.blur * 1.6 + s.offset.x.abs().max(s.offset.y.abs()));
+        let far = far.max(l.glow.as_ref().map_or(0.0, |g| g.radius * 1.6)) + l.cutout.as_ref().map_or(0.0, |c| c.width);
+        let pad = (l.blur.at(t).max(0.0) + far) * view.pen().max(1.0) * 1.6 + lens.blur * 1.6 + 2.0;
+        // Ce qui bouge laisse une traînée.
+        for t in [t, (t + SHUTTER / o.fps).min(l.len() - 1e-4)] {
+            for it in scene::made(p, l, t, view, board.as_ref()) {
+                let b = ink(&it);
+                if !b.is_empty() {
+                    out = out.union(&b.grow(pad));
+                }
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn blank() -> Arc<Asset> {
+    static ONE: std::sync::LazyLock<Arc<Asset>> = std::sync::LazyLock::new(|| Arc::new(Asset::plain(Pixmap::new(1, 1).unwrap())));
+    ONE.clone()
+}
+
+/// L'image du contenu d'un bloc, `t` secondes après son début, et la place qu'elle prend dans son plan.
+/// Elle a les pixels de la sortie : à plat et droit, un bloc est aussi net que ses calques.
+fn board(p: &Project, s: &Scene, l: &Layer, t: f64, view: View, dst: (u32, u32), o: &Options) -> Option<(Arc<Asset>, Box2)> {
+    let (b, lt) = (l.block()?, l.start + t);
+    let (pw, ph) = (p.width as f32, p.height as f32);
+    let near = |b: Box2, z: Box2| Box2::new(b.x0.max(z.x0), b.y0.max(z.y0), b.x1.min(z.x1), b.y1.min(z.y1));
+    // Loin hors de l'image, rien ne revient.
+    let ink = near(spill(p, s, l.id, lt, o)?, Box2::new(-pw, -ph, 2.0 * pw, 2.0 * ph));
+    if ink.is_empty() {
+        return None;
+    }
+    let own = ink.moved(-b.pivot.x, -b.pivot.y);
+    let proj = scene::made(p, l, t, view, Some(&(blank(), own))).first()?.proj;
+    let (cx, cy) = own.center();
+    let straight = proj.affine().filter(|m| m.kx.abs() < 1e-5 && m.ky.abs() < 1e-5 && m.sx > 1e-3 && (m.sx / m.sy - 1.0).abs() < 1e-4);
+    // `k` : pixels de l'image par pixel du projet ; `x`, `y` : son coin, dans les mêmes pixels.
+    let (k, x, y, w, h) = match straight {
+        Some(m) => {
+            // Sur la grille de la sortie : chaque pixel est posé tel quel.
+            let r = (l.blur.at(t).max(0.0) * 1.6 + l.shadow.as_ref().map_or(0.0, |s| s.blur * 1.6 + s.offset.x.abs().max(s.offset.y.abs()))) * view.pen();
+            let r = r + l.glow.as_ref().map_or(0.0, |g| g.radius * 1.6 * view.pen()) + 0.25 * dst.0.max(dst.1) as f32;
+            let on = near(own.mapped(&proj), Box2::new(-r, -r, dst.0 as f32 + r, dst.1 as f32 + r));
+            if on.is_empty() {
+                return None;
+            }
+            let (x0, y0) = (on.x0.floor(), on.y0.floor());
+            let (x, y) = (x0 - m.tx + b.pivot.x * m.sx, y0 - m.ty + b.pivot.y * m.sx);
+            (m.sx, x, y, on.x1.ceil() - x0, on.y1.ceil() - y0)
+        }
+        None => {
+            let k = proj.scale_near(cx, cy).clamp(view.k * 0.1, view.k * 2.0);
+            let (x, y) = ((ink.x0 * k).floor(), (ink.y0 * k).floor());
+            (k, x, y, (ink.x1 * k).ceil() - x, (ink.y1 * k).ceil() - y)
+        }
+    };
+    // Très agrandi, un bloc ne demande pas une image démesurée.
+    let most = 6.0 * dst.0 as f32 * dst.1 as f32;
+    let f = (most / (w * h)).sqrt().min(1.0);
+    let (k, x, y, w, h) = if f < 1.0 { (k * f, x * f, y * f, (w * f).ceil(), (h * f).ceil()) } else { (k, x, y, w, h) };
+    let mut pm = Pixmap::new(w.max(1.0) as u32, h.max(1.0) as u32)?;
+    let inner = View { pictures: view.pictures, dx: -x / k, dy: -y / k, ..View::new(p, k) };
+    let size = Options { width: pm.width(), height: pm.height(), transparent: true, ..o.clone() };
+    stack(&mut pm, p, s, Some(l.id), lt, inner, &size);
+    let at = Box2::new(x / k, y / k, (x + pm.width() as f32) / k, (y + pm.height() as f32) / k);
+    Some((Arc::new(Asset::plain(pm)), at.moved(-b.pivot.x, -b.pivot.y)))
 }
 
 // ---------------------------------------------------------------- calque
@@ -532,7 +654,14 @@ fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View
     if opacity <= 0.001 {
         return;
     }
-    let items = scene::build(p, l, t, view);
+    let board = match &l.kind {
+        Kind::Block(_) => match board(p, s, l, t, view, (dst.width(), dst.height()), o) {
+            None => return,
+            b => b,
+        },
+        _ => None,
+    };
+    let items = scene::made(p, l, t, view, board.as_ref());
     if items.is_empty() {
         return;
     }
@@ -550,8 +679,8 @@ fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View
         // Une vidéo garde la même image pendant toute l'ouverture : elle a déjà son propre flou.
         let moved = |dt: f64| {
             // La caméra aussi a bougé.
-            let then = lens.eye.and_then(|_| s.lens(l, l.start + t + dt, view.w, view.h)).map_or(view, |z| bare.through(&z));
-            let mut v = scene::build(p, l, (t + dt).min(end), View { pictures: Pictures::Skip, ..then });
+            let then = lens.eye.and_then(|_| sight(s, l, l.start + t + dt, view)).map_or(view, |z| bare.through(&z));
+            let mut v = scene::made(p, l, (t + dt).min(end), View { pictures: Pictures::Skip, ..then }, board.as_ref());
             for (a, b) in v.iter_mut().zip(&items) {
                 if matches!(a.geom, Geom::Image { .. }) {
                     a.geom = b.geom.clone();

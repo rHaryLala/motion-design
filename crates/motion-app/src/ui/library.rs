@@ -71,6 +71,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.y = 3.0;
             tabs.iter().for_each(|row| _ = segmented(ui, &mut app.library.tab, row));
         });
+        if app.library.tab == Tab::Captions && app.doc.inside() {
+            ui.add_space(8.0);
+            hint(ui, "Les sous-titres suivent toute la vidéo, pas un seul bloc.");
+            if ui.button("Revenir à la vidéo").clicked() {
+                app.outside();
+            }
+            return;
+        }
         if app.library.tab == Tab::Captions {
             return captions::tab(app, ui);
         }
@@ -855,7 +863,7 @@ fn demo(item: Drag) -> Project {
                 l.fill = Fill::linear(Color::hex(0xFF5A2A), Color::hex(0xD8F20A), 0.0);
             }
         },
-        Kind::Pass(_) => {}
+        Kind::Pass(_) | Kind::Block(_) => {}
     }
     if !fixed {
         d.apply(id, item, 0.0);

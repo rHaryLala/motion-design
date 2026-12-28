@@ -6,6 +6,7 @@ use crate::model::{Kind, Layer, Project, TransitionKind};
 use crate::presets::{Motion, Unit};
 use crate::sfx::Sfx;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 /// Ce qu'un bruitage accompagne.
@@ -20,6 +21,14 @@ pub enum Hook {
 }
 
 impl Hook {
+    /// Le calque qu'elle désigne.
+    pub fn layer(self) -> Option<u64> {
+        match self {
+            Hook::Enter(id) | Hook::Exit(id) => Some(id),
+            Hook::Scene(_) => None,
+        }
+    }
+
     /// La même attache sur une copie, d'après les paires (ancien, nouveau).
     pub fn moved(self, pairs: &[(u64, u64)]) -> Option<Hook> {
         let new = |id: u64| pairs.iter().find(|p| p.0 == id).map(|p| p.1);
@@ -191,8 +200,14 @@ pub fn leaves(l: &Layer, scene: f64) -> f64 {
 }
 
 impl Project {
-    fn owner(&self, layer: u64) -> Option<(usize, &Layer)> {
-        self.parts().find_map(|(i, s)| Some((i, s.layer(layer)?)))
+    /// Un calque et sa partie. Dans un bloc, il est rendu à sa place dans le temps de la scène.
+    fn owner(&self, layer: u64) -> Option<(usize, Cow<'_, Layer>)> {
+        let here = self.parts().find_map(|(i, s)| Some((i, Cow::Borrowed(s.layer(layer)?))));
+        here.or_else(|| {
+            let i = self.part_of(self.block_of(layer)?)?;
+            let all = self.part(i).spread().into_owned();
+            Some((i, Cow::Owned(all.into_iter().find(|l| l.id == layer)?)))
+        })
     }
 
     /// Instant de la vidéo que désigne une attache, si ce qu'elle accompagne existe encore.
@@ -201,7 +216,7 @@ impl Project {
             Hook::Enter(id) | Hook::Exit(id) => {
                 let (i, l) = self.owner(id)?;
                 let long = self.part(i).duration;
-                let t = if h == Hook::Enter(id) { arrives(l).min(long) } else { leaves(l, long) };
+                let t = if h == Hook::Enter(id) { arrives(&l).min(long) } else { leaves(&l, l.held.map_or(long, |h| h.to.min(long))) };
                 Some(self.scene_start(i) + t)
             }
             Hook::Scene(id) => {
@@ -231,7 +246,11 @@ impl Project {
             None => false,
             Some(Hook::Scene(id)) => self.scenes.last().is_some_and(|s| s.id == id),
             Some(Hook::Enter(id) | Hook::Exit(id)) => {
-                self.owner(id).is_none_or(|(i, l)| !l.visible || arrives(l) >= self.part(i).duration)
+                self.owner(id).is_none_or(|(i, l)| {
+                    // Rogné hors de son bloc, un calque n'arrive jamais.
+                    let out = |h: crate::block::Held| arrives(&l) < h.from - 0.05 || arrives(&l) >= h.to;
+                    !l.visible || arrives(&l) >= self.part(i).duration || l.held.is_some_and(out)
+                })
             }
         }
     }

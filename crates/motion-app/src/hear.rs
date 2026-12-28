@@ -96,7 +96,7 @@ impl App {
                 Source::Video(id) => {
                     let v = p.videos.get(&id).filter(|v| v.has_sound())?;
                     let shows = |k: &Kind| matches!(k, Kind::Image(i) if i.asset == id && i.video.is_some());
-                    let l = p.layers().find(|l| shows(&l.kind));
+                    let l = p.every().into_iter().find(|l| shows(&l.kind));
                     (l.map_or(v.name.clone(), |l| l.name.clone()), false)
                 }
                 Source::Sound(id) => {
@@ -114,6 +114,7 @@ impl App {
 
     /// Écoute ces voix l'une après l'autre et écrit leurs sous-titres.
     pub fn write_captions(&mut self, list: Vec<Speaker>) {
+        self.outside();
         self.listening = None;
         self.next_voice(list, 0);
     }

@@ -19,8 +19,8 @@ pub struct With {
 /// Plusieurs clips copiés, avec les fichiers dont ils ont besoin. Leurs instants se comptent depuis le premier.
 #[derive(Clone, Default)]
 pub struct Bundle {
-    /// Chaque calque, sa piste, et ce qu'il montre.
-    layers: Vec<(Layer, usize, Option<Media>)>,
+    /// Chaque calque, sa piste, et ce qu'il montre, ou ce que montre chaque calque d'un bloc.
+    layers: Vec<(Layer, usize, Vec<(u64, Media)>)>,
     sounds: Vec<(Sound, Arc<Audio>)>,
     /// Numéro, texte, style, début et fin de chaque sous-titre.
     texts: Vec<(u64, String, Option<Look>, f64, f64)>,
@@ -210,13 +210,24 @@ impl Doc {
         }
         self.link_like(&self.project.links.clone(), &pairs);
         let main = self.sel;
-        self.choose_many(pairs.iter().map(|p| p.1).collect());
+        self.choose_copies(&pairs);
         main.into_iter().for_each(|id| self.lead(id));
         by
     }
 
+    /// Choisit des copies. Ce que contient un bloc ne se choisit pas : c'est le bloc.
+    fn choose_copies(&mut self, pairs: &[(u64, u64)]) {
+        let inner = |id: &u64| self.project.block_of(*id).is_some();
+        let all = pairs.iter().map(|p| p.1).filter(|id| !inner(id)).collect();
+        self.choose_many(all);
+    }
+
     /// Un sous-titre de plus, avec ce texte et ce style, de `a` à `b`. Rien s'il n'y a pas la place.
     fn write_at(&mut self, text: &str, look: Option<Look>, a: f64, b: f64) -> Option<u64> {
+        // Les sous-titres sont ceux du film, pas d'un bloc.
+        if self.inside() {
+            return None;
+        }
         let id = self.project.add_caption(a)?;
         self.project.write_caption(id, 0, text);
         self.project.trim_caption(id, 0, Edge::End, b);
@@ -255,6 +266,7 @@ impl Doc {
             .filter_map(|id| Some((*id, self.span_of(*id)?.0 + by, Some((row(*id)? + rows) as usize))))
             .collect();
         self.put_clips(&moves);
+        let layers = self.deep(&layers);
         self.shift_sounds(&ids, &layers, by);
         // Ceux d'une voix qui vient de bouger l'ont déjà suivie. Les autres avancent sans se bousculer.
         texts.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -290,7 +302,7 @@ impl Doc {
 
     /// Les calques qui partent, avec leurs transitions : une transition ne quitte sa coupe que si tous les plans
     /// qu'elle relie s'en vont, choisie ou non.
-    fn with_passes(&self, mut ids: Vec<u64>) -> Vec<u64> {
+    pub(crate) fn with_passes(&self, mut ids: Vec<u64>) -> Vec<u64> {
         for (_, s) in self.project.parts() {
             for p in s.layers.iter().filter(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked) {
                 let sides: Vec<u64> = crate::join::sides(s, p).map(|l| l.id).collect();
@@ -354,10 +366,8 @@ impl Doc {
     pub fn double(&mut self, apart: bool) -> Vec<(u64, u64)> {
         let ids = self.chosen();
         let mut pairs: Vec<(u64, u64)> = Vec::new();
-        for id in &ids {
-            if self.project.layer(*id).is_some() {
-                pairs.push((*id, self.project.new_id()));
-            }
+        for id in self.deep(&ids) {
+            pairs.push((id, self.project.new_id()));
         }
         for s in self.project.parts_mut() {
             let own = |l: &Layer| pairs.iter().find(|p| p.0 == l.id).map(|p| p.1);
@@ -365,7 +375,9 @@ impl Doc {
             let mut new: Vec<Layer> = Vec::new();
             for l in &s.layers {
                 let Some(id) = own(l) else { continue };
-                let mut c = Layer { id, locked: false, ..l.clone() };
+                let mut c = Layer { locked: false, ..l.clone() };
+                let mut next = pairs.iter().skip_while(|p| p.0 != l.id).map(|p| p.1);
+                c.renumber(&mut || next.next().unwrap_or(id));
                 let led = c.follow.as_ref().is_some_and(|f| pairs.iter().any(|p| p.0 == f.on));
                 follow::remap(&mut c, &pairs);
                 if apart && !led {
@@ -409,11 +421,14 @@ impl Doc {
             }
             let by = self.project.scene_start(o.part) - first;
             (l.start, l.end) = (l.start + by, l.end + by);
-            let media = self.media_of(&l);
+            let mut all = Vec::new();
+            l.deep(&mut all);
+            let media = all.iter().filter_map(|l| Some((l.id, self.media_of(l)?))).collect();
             b.layers.push((l, o.row, media));
         }
+        let deep = self.deep(&ids);
         for s in &self.project.sounds {
-            let led = s.cue.and_then(|c| c.on).is_some_and(|h| ids.contains(&owner(h)));
+            let led = s.cue.and_then(|c| c.on).is_some_and(|h| deep.contains(&owner(h)));
             if (led || ids.contains(&s.id)) && let Some(a) = self.project.audios.get(&s.audio) {
                 b.sounds.push((Sound { start: s.start - first, ..s.clone() }, a.clone()));
             }
@@ -431,15 +446,20 @@ impl Doc {
         let there = places(&self.project);
         let free = |up: usize| !b.layers.iter().any(|(l, row, _)| there.iter().any(|o| o.row == row + up && o.meets(at + l.start, at + l.end)));
         let up = (0..=there.iter().map(|o| o.row + 1).max().unwrap_or(0)).find(|n| free(*n)).unwrap_or(0);
-        let mut pairs: Vec<(u64, u64)> = b.layers.iter().map(|(l, ..)| (l.id, self.project.new_id())).collect();
+        let mut pairs: Vec<(u64, u64)> = Vec::new();
+        let mut layers = Vec::new();
+        for (mut l, row, media) in b.layers {
+            self.adopt_all(&mut l, &media);
+            pairs.extend(l.renumber(&mut || self.project.new_id()));
+            layers.push((l, row));
+        }
         let from = self.project.scene_start(self.scene);
         let mut moves = Vec::new();
-        for ((mut l, row, media), (_, id)) in b.layers.into_iter().zip(pairs.clone()) {
-            self.adopt(&mut l, media);
+        for (mut l, row) in layers {
             follow::remap(&mut l, &pairs);
-            moves.push((id, at + l.start, Some(row + up)));
+            moves.push((l.id, at + l.start, Some(row + up)));
             let start = at + l.start - from;
-            (l.id, l.end, l.start) = (id, start + l.len(), start);
+            (l.end, l.start) = (start + l.len(), start);
             self.scene_mut().layers.push(l);
         }
         self.put_clips(&moves);
@@ -464,7 +484,7 @@ impl Doc {
         self.link_like(&b.links, &pairs);
         self.project.place_cues();
         self.sel = None;
-        self.choose_many(pairs.iter().map(|p| p.1).collect());
+        self.choose_copies(&pairs);
     }
 
     // ------------------------------------------------------------ couper, rogner, supprimer

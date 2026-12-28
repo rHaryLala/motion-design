@@ -196,6 +196,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     ui.label(weak(format!("{} clips choisis", app.doc.chosen().len())));
     let ctx = ui.ctx().clone();
     let link = link_act(app);
+    let (merge, blocks) = (app.doc.can_merge(), !app.doc.blocks().is_empty());
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
@@ -204,6 +205,12 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     };
     if let Some((name, f)) = link {
         item(&name, &mut |a| f(a));
+    }
+    if merge {
+        item(&say("Fusionner en un bloc (Ctrl+G)"), &mut |a| a.merge());
+    }
+    if blocks {
+        item(&say("Défusionner (Ctrl+Maj+G)"), &mut |a| a.unmerge());
     }
     item(&say("Dupliquer (Ctrl+D)"), &mut |a| a.doc.duplicate());
     item("Copier", &mut |a| a.copy(&ctx));
@@ -222,6 +229,57 @@ fn show_or_hide(app: &mut App) {
 fn lock(app: &mut App) {
     let locked = app.doc.chosen().iter().filter_map(|id| app.doc.project.layer(*id)).all(|l| l.locked);
     app.doc.each_layer(|l| l.locked = !locked);
+}
+
+/// Hauteur de la ligne qui dit dans quel bloc on est.
+pub(super) const CRUMBS: f32 = 34.0;
+
+/// Le chemin jusqu'au bloc ouvert, et le retour à la vidéo.
+pub(super) fn crumbs(app: &mut App, ui: &mut Ui, r: Rect) {
+    ui.painter().rect_filled(r, 0, BLOCK.gamma_multiply(0.28));
+    ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, LINE));
+    let names = app.doc.trail();
+    let mut to = None;
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 3.0))).layout(Layout::left_to_right(Align::Center)));
+    ui.spacing_mut().item_spacing.x = 6.0;
+    if primary(&mut ui, "‹  Retour à la vidéo", 24.0).on_hover_text("Échap").clicked() {
+        to = Some(0);
+    }
+    ui.add_space(8.0);
+    for (i, name) in names.iter().enumerate() {
+        ui.label(weak("›"));
+        if i + 1 == names.len() {
+            ui.label(strong(cut_name(name), 13.0));
+        } else if ui.button(cut_name(name)).on_hover_text("Revenir dans ce bloc").clicked() {
+            to = Some(i + 1);
+        }
+    }
+    ui.add_space(10.0);
+    ui.add(Label::new(weak("Tu es dans ce bloc : seuls ses calques se voient ici.").size(12.0)).truncate());
+    if to.is_some() {
+        app.timeline.leaves = to;
+    }
+}
+
+fn cut_name(s: &str) -> String {
+    let short: String = s.chars().take(28).collect();
+    if short.len() < s.len() { format!("{}…", short.trim_end()) } else { short }
+}
+
+/// Panneau de droite dans un bloc ouvert, quand rien n'y est choisi.
+pub fn inside(app: &mut App, ui: &mut Ui) {
+    let name = app.doc.trail().pop().unwrap_or_default();
+    ui.label(strong(cut_name(&name), 15.0));
+    let long = format!("{:.1} s", app.doc.project.duration()).replace('.', ",");
+    let n = app.doc.scene().layers.len();
+    ui.label(weak(format!("{n} calque{}, {long}", if n > 1 { "s" } else { "" })));
+    section(ui, "Bloc ouvert", |ui| {
+        ui.add(Label::new(weak("Change ses calques comme d'habitude, ajoutes-en, retires-en. Tout se retrouve dans la vidéo quand tu y reviens.")).wrap());
+        ui.add_space(4.0);
+        if wide_button(ui, "Revenir à la vidéo") {
+            app.timeline.leaves = Some(0);
+        }
+    });
 }
 
 impl App {
@@ -281,6 +339,14 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             if wide_button(ui, &name) {
                 f(app);
             }
+            ui.add(Label::new(weak(tip).size(11.5)).wrap());
+            ui.add_space(4.0);
+        }
+        if app.doc.can_merge() {
+            if wide_button(ui, &say("Fusionner en un bloc (Ctrl+G)")) {
+                app.merge();
+            }
+            let tip = "Ils deviennent un seul clip, avec ses propres effets. Tu peux toujours l'ouvrir ou le défusionner.";
             ui.add(Label::new(weak(tip).size(11.5)).wrap());
             ui.add_space(4.0);
         }

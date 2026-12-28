@@ -43,7 +43,7 @@ impl Project {
         if self.links.is_empty() {
             return;
         }
-        let mut left: BTreeSet<u64> = self.layers().map(|l| l.id).chain(self.sounds.iter().map(|s| s.id)).collect();
+        let mut left: BTreeSet<u64> = self.every().into_iter().map(|l| l.id).chain(self.sounds.iter().map(|s| s.id)).collect();
         left.extend(self.captions.iter().flat_map(|t| t.items.iter().map(|c| c.id)));
         for g in &mut self.links {
             g.retain(|id| left.remove(id));

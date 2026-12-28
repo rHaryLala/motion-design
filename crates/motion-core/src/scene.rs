@@ -143,6 +143,7 @@ pub fn content_area(l: &Layer, t: f64) -> Box2 {
         Kind::Banner(p) => p.plan().area,
         // Un calque de transition n'a pas de place à lui : il agit sur toute l'image.
         Kind::Pass(_) => Box2::centered(1.0, 1.0),
+        Kind::Block(b) => Box2::new(b.area[0], b.area[1], b.area[2].max(b.area[0] + 1.0), b.area[3].max(b.area[1] + 1.0)),
     }
 }
 
@@ -224,6 +225,11 @@ struct Ctx<'a> {
 
 /// Éléments du calque `l`, `t` secondes après son début, du plus lointain au plus proche.
 pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
+    made(p, l, t, view, None)
+}
+
+/// Comme `build`. `board` : pour un bloc, l'image de son contenu et la place qu'elle prend dans son plan.
+pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(Arc<Asset>, Box2)>) -> Vec<Item> {
     let l = &*follow::resolve(p, l, t);
     let longer = view.eye.and_then(|e| e.spill(l, t, view.w, view.h));
     let l = longer.as_ref().unwrap_or(l);
@@ -360,6 +366,14 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
         Kind::Decor(d) => decor_items(&c, d, &mut out),
         Kind::Label(p) => label_items(&c, p, &mut out),
         Kind::Pass(_) => {}
+        Kind::Block(_) => {
+            if let Some((asset, ink)) = board {
+                let fx = fx_at(&c, &[0; 4], area, area);
+                let whole = [0.0, 0.0, 1.0, 1.0];
+                let g = Geom::Image { asset: asset.clone(), radius: 0.0, look: PhotoLook::default(), part: whole, hold: None, edge: None, relief: None };
+                push(&c, g, Paint::Solid(Color::WHITE), *ink, area, area, &fx, 0.0, &mut out);
+            }
+        }
         Kind::Banner(b) => banner_items(&c, b, b.logo.and_then(|id| p.assets.get(&id)), &mut out),
     }
     out

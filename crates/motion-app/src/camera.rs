@@ -45,6 +45,9 @@ impl Doc {
 
     /// Pose une caméra, ou change son mouvement. `None` : on la conduira soi-même.
     pub fn film(&mut self, kind: Option<Move>) -> Result<(), &'static str> {
+        if self.inside() {
+            return Err("La caméra filme la vidéo entière : reviens-y d'abord");
+        }
         if self.travels() {
             return Err("La traversée est déjà le mouvement de caméra de cette scène. Arrête-la d'abord, à droite.");
         }

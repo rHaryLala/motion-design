@@ -110,6 +110,8 @@ pub const CAPTION: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x3C);
 /// La caméra : sa ligne, et ce qui la montre sur l'image.
 pub const CAMERA: Color32 = Color32::from_rgb(0x2C, 0x8F, 0xA8);
 pub const CAMERA_LIGHT: Color32 = Color32::from_rgb(0x4C, 0xC3, 0xE0);
+/// Des calques fusionnés.
+pub const BLOCK: Color32 = Color32::from_rgb(0x3E, 0x9C, 0x5E);
 pub const SOUND: Color32 = Color32::from_rgb(0xE8, 0x5D, 0x9E);
 
 /// Couleur d'un type de calque dans la timeline.
@@ -123,6 +125,7 @@ pub fn kind_color(k: &Kind) -> Color32 {
         Kind::Label(_) => Color32::from_rgb(0xF0, 0x5A, 0x5A),
         Kind::Banner(_) => Color32::from_rgb(0x7F, 0xC2, 0x5A),
         Kind::Pass(_) => Color32::from_rgb(0xC0, 0x62, 0xD8),
+        Kind::Block(_) => BLOCK,
     }
 }
 
@@ -137,6 +140,7 @@ pub fn kind_icon(k: &Kind) -> Icon {
         Kind::Label(_) => Icon::Tag,
         Kind::Banner(_) => Icon::Badge,
         Kind::Pass(_) => Icon::Swap,
+        Kind::Block(_) => Icon::Block,
     }
 }
 
@@ -194,6 +198,7 @@ pub enum Icon {
     Move,
     /// Deux maillons.
     Link,
+    Block,
     /// Tout ce qui suit.
     After,
 }
@@ -228,6 +233,13 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
             arc(8.0, 12.0, 4.6, 60.0, 300.0);
             arc(16.0, 12.0, 4.6, -120.0, 120.0);
             line(&[(8.5, 12.0), (15.5, 12.0)]);
+        }
+        // Des calques empilés dans un cadre.
+        Icon::Block => {
+            closed(&[(4.0, 4.5), (20.0, 4.5), (20.0, 19.5), (4.0, 19.5)]);
+            line(&[(7.5, 9.0), (16.5, 9.0)]);
+            line(&[(7.5, 12.0), (16.5, 12.0)]);
+            line(&[(7.5, 15.0), (16.5, 15.0)]);
         }
         Icon::After => {
             line(&[(4.5, 4.5), (4.5, 19.5)]);

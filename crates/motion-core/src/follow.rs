@@ -297,9 +297,12 @@ impl Project {
 
 /// Remet d'aplomb les liens d'une scène venue d'un fichier. `size` : celle du projet.
 pub(crate) fn sanitize(s: &mut Scene, size: (f32, f32)) {
-    let on: Vec<u64> = s.layers.iter().filter(|l| matches!(l.kind, Kind::Image(_))).map(|l| l.id).collect();
-    for l in &mut s.layers {
-        let Some(f) = &mut l.follow else { continue };
+    // L'objet et ce qui le suit peuvent être de part et d'autre d'un bloc.
+    let mut all = Vec::new();
+    s.layers.iter().for_each(|l| l.deep(&mut all));
+    let on: Vec<u64> = all.into_iter().filter(|l| matches!(l.kind, Kind::Image(_))).map(|l| l.id).collect();
+    s.layers.iter_mut().for_each(|l| l.each_deep(&mut |l| {
+        let Some(f) = &mut l.follow else { return };
         f.marks.retain(|m| m.at.is_finite() && m.x.is_finite() && m.y.is_finite());
         for m in &mut f.marks {
             (m.at, m.x, m.y) = (m.at.max(0.0), m.x.clamp(0.0, 1.0), m.y.clamp(0.0, 1.0));
@@ -307,16 +310,18 @@ pub(crate) fn sanitize(s: &mut Scene, size: (f32, f32)) {
         if f.marks.is_empty() || !on.contains(&f.on) || f.on == l.id {
             l.unhook(Anchor { at: vec2(size.0 / 2.0, size.1 / 2.0), scale: 1.0, seen: 1.0 });
         }
-    }
+    }));
 }
 
 /// Ce calque désignait d'anciens calques : il désigne maintenant leurs copies.
 pub fn remap(l: &mut Layer, pairs: &[(u64, u64)]) {
     let new = |id: &mut u64| *id = pairs.iter().find(|p| p.0 == *id).map_or(*id, |p| p.1);
-    l.follow.iter_mut().for_each(|f| new(&mut f.on));
-    if let Kind::Image(ImageProps { back_of: Some(b), .. }) = &mut l.kind {
-        new(&mut b.layer);
-    }
+    l.each_deep(&mut |l| {
+        l.follow.iter_mut().for_each(|f| new(&mut f.on));
+        if let Kind::Image(ImageProps { back_of: Some(b), .. }) = &mut l.kind {
+            new(&mut b.layer);
+        }
+    });
 }
 
 /// Donne aux liens les nouveaux numéros des calques.

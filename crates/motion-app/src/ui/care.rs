@@ -71,5 +71,5 @@ pub fn toggle(app: &mut App, id: u64) {
 fn uses(app: &App, id: u64) -> usize {
     let p = &app.doc.project;
     let film = |k: &Kind| matches!(k, Kind::Image(ImageProps { asset, video: Some(_), .. }) if *asset == id);
-    p.sounds.iter().filter(|s| s.audio == id).count() + p.layers().filter(|l| film(&l.kind)).count()
+    p.sounds.iter().filter(|s| s.audio == id).count() + p.every().iter().filter(|l| film(&l.kind)).count()
 }

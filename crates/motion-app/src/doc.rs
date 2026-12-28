@@ -1,6 +1,7 @@
 //! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
 //! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
 
+use crate::nest::Outer;
 use crate::many::{Bundle, With};
 use crate::swap::{Fit, Trial};
 use motion_core::audio::MIN_SOUND;
@@ -96,6 +97,7 @@ impl Effect {
             Effect::Outline if matches!(k, Kind::Label(_) | Kind::Banner(_)) => false,
             Effect::Cut | Effect::Center | Effect::Wipe | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
             Effect::Marker | Effect::Echo => matches!(k, Kind::Text(_)),
+            Effect::Gradient | Effect::Outline | Effect::Relief if matches!(k, Kind::Block(_)) => false,
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)) || matches!(k, Kind::Image(i) if i.video.is_none()),
             Effect::Steady | Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
@@ -216,6 +218,10 @@ pub struct Doc {
     clipboard: Option<Clip>,
     /// Photos dont le sujet prendra la place d'un autre, une fois reconnu.
     pub fits: Vec<Fit>,
+    /// Les blocs ouverts, l'un dans l'autre, et le film qu'on a quitté : voir `nest`.
+    pub(crate) outer: Vec<Outer>,
+    /// Dans un bloc : son contenu tel que le film enregistré le connaît, s'il l'est.
+    pub(crate) kept: Option<Project>,
     /// Couleur en cours d'essai.
     pub trial: Option<Trial>,
 }
@@ -285,6 +291,8 @@ impl Doc {
             redo: Vec::new(),
             clipboard: None,
             fits: Vec::new(),
+            outer: Vec::new(),
+            kept: None,
             trial: None,
         }
     }
@@ -325,6 +333,7 @@ impl Doc {
             self.scene = 0;
         }
         self.keep_joined();
+        self.project.fit_blocks();
         self.project.place_cues();
         if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() && self.camera().is_none() {
             self.sel = None;
@@ -433,12 +442,23 @@ impl Doc {
     }
 
     pub fn dirty(&self) -> bool {
-        self.project != self.saved
+        if self.inside() { self.kept.as_ref() != Some(&self.project) } else { self.project != self.saved }
     }
 
     pub fn mark_saved(&mut self, path: PathBuf) {
         self.path = Some(path);
-        self.saved = self.project.clone();
+        self.kept = self.inside().then(|| self.project.clone());
+        self.settle_saved();
+    }
+
+    /// Le film tel qu'il est maintenant est celui du fichier.
+    pub(crate) fn settle_saved(&mut self) {
+        self.saved = self.full().into_owned();
+    }
+
+    /// Change d'historique, et rend l'ancien.
+    pub(crate) fn swap_history(&mut self, new: (Vec<Project>, Vec<Project>)) -> (Vec<Project>, Vec<Project>) {
+        (std::mem::replace(&mut self.undo, new.0), std::mem::replace(&mut self.redo, new.1))
     }
 
     /// Le document vient d'être récupéré : il n'existe encore dans aucun fichier.
@@ -1144,13 +1164,14 @@ impl Doc {
         }
         let Some(mut l) = self.layer().cloned() else { return };
         let i = self.scene().index_of(l.id).unwrap();
-        let old = l.id;
-        l.id = self.project.new_id();
-        self.project.copy_cues(&[(old, l.id)]);
+        let pairs = l.renumber(&mut || self.project.new_id());
+        follow::remap(&mut l, &pairs[1..]);
+        self.project.copy_cues(&pairs);
         l.locked = false;
         step_aside(&mut l);
         self.sel = Some(l.id);
         self.scene_mut().layers.insert(i + 1, l);
+        self.project.copy_links(&pairs[1..]);
     }
 
     /// Coupe en deux ce qui est choisi, ou tout ce qu'on voit et qu'on entend si rien ne l'est.
@@ -1175,10 +1196,15 @@ impl Doc {
             self.project.sounds.insert(i + 1, b);
             return Some(new);
         }
+        let late = self.late_cues(id, at);
         let s = self.scene_mut();
         let i = s.index_of(id)?;
-        let b = s.layers[i].split(t, new)?;
-        s.layers.insert(i + 1, b);
+        let mut b = s.layers[i].split(t, new)?;
+        if b.block().is_some() {
+            self.part_ways(&mut b, &late);
+        }
+        let new = b.id;
+        self.scene_mut().layers.insert(i + 1, b);
         // C'est maintenant la seconde moitié qui s'en va.
         for c in self.project.sounds.iter_mut().filter_map(|s| s.cue.as_mut()) {
             if c.on == Some(Hook::Exit(id)) {
@@ -1356,9 +1382,10 @@ impl Doc {
 
     /// Renvoie le nom de ce qui a été copié. `now` : instant affiché, dans la scène.
     pub fn copy(&mut self, now: f64) -> Option<String> {
-        if self.many() {
+        let block = self.layer().filter(|l| l.block().is_some()).map(|l| l.name.clone());
+        if self.many() || block.is_some() {
             let b = self.bundle()?;
-            let name = format!("{} clips", self.chosen().len());
+            let name = block.filter(|_| !self.many()).unwrap_or(format!("{} clips", self.chosen().len()));
             self.clipboard = Some(Clip::Many(Box::new(b)));
             return Some(name);
         }
@@ -1393,6 +1420,18 @@ impl Doc {
     /// Range dans ce projet le fichier que montre un calque copié. Dans un autre projet, son numéro désignait autre
     /// chose.
     pub(crate) fn adopt(&mut self, l: &mut Layer, media: Option<Media>) {
+        self.adopt_all(l, &media.map(|m| (l.id, m)).into_iter().collect::<Vec<_>>());
+    }
+
+    /// Pareil pour un bloc et tout ce qu'il contient, chacun désigné par son numéro.
+    pub(crate) fn adopt_all(&mut self, l: &mut Layer, media: &[(u64, Media)]) {
+        l.each_deep(&mut |l| {
+            let own = media.iter().find(|m| m.0 == l.id).map(|m| m.1.clone());
+            self.adopt_one(l, own);
+        });
+    }
+
+    fn adopt_one(&mut self, l: &mut Layer, media: Option<Media>) {
         let new = match media {
             Some(Media::Video(v)) => Some(self.project.keep_video(v)),
             Some(Media::Image(a)) => Some(match self.project.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
@@ -1426,6 +1465,8 @@ impl Doc {
                 self.project.sounds.push(s);
                 return;
             }
+            // Les sous-titres et la caméra sont ceux du film, pas d'un bloc.
+            Some(Clip::Caption(..) | Clip::Camera(_)) if self.inside() => return,
             Some(Clip::Caption(text, look)) => {
                 let at = self.project.scene_start(self.scene) + t;
                 if let Some(id) = self.project.add_caption(at) {

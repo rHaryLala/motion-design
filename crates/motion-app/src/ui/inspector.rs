@@ -59,6 +59,8 @@ enum Act {
     See(f64, f64),
     Chase(Chase),
     Voice,
+    Open,
+    Unmerge,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -83,6 +85,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Some(_) if app.doc.layer().is_some() => layer(app, ui),
                 Some(_) if app.doc.caption().is_some() => captions::panel(app, ui),
                 Some(_) if app.doc.camera().is_some() => camera::panel(app, ui),
+                _ if app.doc.inside() => group::inside(app, ui),
                 _ => scene(app, ui),
             }
             if at == app.doc.scene {
@@ -415,6 +418,19 @@ fn layer(app: &mut App, ui: &mut Ui) {
         }
         match &mut l.kind {
             Kind::Pass(_) => {}
+            Kind::Block(b) => {
+                section(ui, "Bloc", |ui| {
+                    let n = b.layers.len();
+                    let s = if n > 1 { "s" } else { "" };
+                    ui.label(weak(format!("{n} calque{s} fusionné{s}. Les effets et les animations ci-dessous s'appliquent à l'ensemble.")).size(12.0));
+                    if wide_button(ui, "Ouvrir le bloc") {
+                        act = Some(Act::Open);
+                    }
+                    if wide_button(ui, &say("Défusionner (Ctrl+Maj+G)")) {
+                        act = Some(Act::Unmerge);
+                    }
+                });
+            }
             Kind::Text(t) => {
                 section(ui, "Texte", |ui| text(ui, t, &mut app.focus_text, &mut l.name));
                 if t.ticker == 0.0 {
@@ -572,7 +588,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
         if l.follow.is_some() || app.doc.has_ground(l.id) {
             section(ui, "Suivre un objet", |ui| chase(app, ui, &mut l, at, &mut act));
         }
-        if !matches!(l.kind, Kind::Image(_)) {
+        if !matches!(l.kind, Kind::Image(_) | Kind::Block(_)) {
             let name = match l.kind {
                 Kind::Label(_) => "Bandeau",
                 Kind::Banner(_) => "Couleur du bandeau",
@@ -636,6 +652,8 @@ fn layer(app: &mut App, ui: &mut Ui) {
         Some(Act::See(a, b)) => app.preview(a, b),
         Some(Act::Joined) => app.show_join(Hook::Enter(before.id)),
         Some(Act::Voice) => app.open_voice(None),
+        Some(Act::Open) => app.open_block(before.id),
+        Some(Act::Unmerge) => app.unmerge(),
         Some(Act::Chase(c)) => {
             let (id, now) = (before.id, app.scene_time());
             match c {

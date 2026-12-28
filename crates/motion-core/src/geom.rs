@@ -289,6 +289,9 @@ impl Box2 {
     pub fn grow(&self, d: f32) -> Box2 {
         Box2::new(self.x0 - d, self.y0 - d, self.x1 + d, self.y1 + d)
     }
+    pub fn moved(&self, dx: f32, dy: f32) -> Box2 {
+        Box2::new(self.x0 + dx, self.y0 + dy, self.x1 + dx, self.y1 + dy)
+    }
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x0 && x <= self.x1 && y >= self.y0 && y <= self.y1
     }
