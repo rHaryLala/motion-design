@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 19;
+pub const FORMAT_VERSION: u32 = 20;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -2166,6 +2166,9 @@ pub struct Project {
     /// Couleur donnée au modèle entier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<crate::tint::Tint>,
+    /// Clips liés : choisir ou déplacer l'un emporte les autres. Chacun est dans un seul groupe.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Vec<u64>>,
     pub next_id: u64,
 }
 
@@ -2175,6 +2178,7 @@ impl PartialEq for Project {
             && self.name == o.name
             && self.next_id == o.next_id
             && self.tint == o.tint
+            && self.links == o.links
             && self.sounds == o.sounds
             && self.audios.keys().eq(o.audios.keys())
             && self.care == o.care
@@ -2222,6 +2226,7 @@ impl Project {
             care: BTreeMap::new(),
             captions: None,
             tint: None,
+            links: Vec::new(),
             next_id: 1,
         }
     }
@@ -2711,6 +2716,7 @@ impl Project {
         self.next_id = self.next_id.max(max.unwrap_or(0) + 1);
         self.place_whole();
         self.place_cues();
+        self.tidy_links();
     }
 
     /// Écrit d'abord à côté puis renomme : une coupure ne détruit jamais l'ancien fichier.

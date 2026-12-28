@@ -1,6 +1,7 @@
 //! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
 //! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
 
+use crate::many::With;
 use crate::swap::{Fit, Trial};
 use motion_core::audio::MIN_SOUND;
 use motion_core::captions::{Caption, Edge, Look, Shown};
@@ -201,6 +202,8 @@ pub struct Doc {
     /// Partie du film où l'on travaille (une scène, ou `WHOLE`), et calque, son ou sous-titre choisi.
     pub scene: usize,
     pub sel: Option<u64>,
+    /// Les autres clips choisis avec lui : voir `many`.
+    pub(crate) with: With,
     /// Quand la voix d'un sous-titre est coupée ou passe deux fois : le morceau choisi.
     pub piece: usize,
     /// Les sous-titres sont à redécouper, une fois le geste fini.
@@ -274,6 +277,7 @@ impl Doc {
             path,
             scene: 0,
             sel: None,
+            with: With::default(),
             piece: 0,
             recut: false,
             undo: Vec::new(),
@@ -324,12 +328,13 @@ impl Doc {
         if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() && self.camera().is_none() {
             self.sel = None;
         }
+        self.settle_chosen();
     }
 
-    /// Choisit un calque, dans la partie du film où il se trouve.
+    /// Choisit un calque ou un son, dans la partie du film où il se trouve, avec ceux auxquels il est lié.
     pub fn choose(&mut self, id: Option<u64>) {
         self.sel = id;
-        id.iter().for_each(|id| self.enter(*id));
+        self.choose_many(id.map_or(Vec::new(), |id| self.family(&[id])));
     }
 
     /// Va dans la partie du film où se trouve ce calque.
@@ -339,9 +344,9 @@ impl Doc {
         }
     }
 
-    /// Le projet, tel qu'il était avant le geste en cours, et ce qui est choisi.
-    pub(crate) fn gesture(&mut self) -> (&mut Project, &Project, Option<u64>) {
-        (&mut self.project, &self.committed, self.sel)
+    /// Le projet, et tel qu'il était avant le geste en cours.
+    pub(crate) fn gesture(&mut self) -> (&mut Project, &Project) {
+        (&mut self.project, &self.committed)
     }
 
     // ------------------------------------------------------------ historique
@@ -373,6 +378,20 @@ impl Doc {
     /// Remet le montage comme avant le geste en cours : chaque image du geste se calcule depuis là.
     pub(crate) fn rewind(&mut self) {
         (self.project.scenes, self.project.whole) = (self.committed.scenes.clone(), self.committed.whole.clone());
+    }
+
+    /// Le projet avant le geste en cours.
+    pub(crate) fn before(&self) -> &Project {
+        &self.committed
+    }
+
+    /// Pareil, avec les sons et les sous-titres. Les copies qu'un geste refait à chaque image gardent leurs numéros.
+    pub(crate) fn rewind_all(&mut self) {
+        self.rewind();
+        let (p, old) = (&mut self.project, &self.committed);
+        (p.sounds, p.captions, p.links) = (old.sounds.clone(), old.captions.clone(), old.links.clone());
+        let files = p.assets.keys().chain(p.videos.keys()).chain(p.audios.keys());
+        p.next_id = files.map(|id| id + 1).fold(old.next_id, u64::max);
     }
 
     /// Revient à la dernière étape.
@@ -1082,7 +1101,11 @@ impl Doc {
     }
 
     /// `now` : instant affiché, dans la scène. Ce qui suivait un calque supprimé reste où il est à cet instant.
+    /// Supprime ce qui est choisi. `now` : instant affiché, dans la scène.
     pub fn delete(&mut self, now: f64) {
+        if self.many() {
+            return self.delete_many(self.project.scene_start(self.scene) + now);
+        }
         if self.caption().is_some() {
             self.project.drop_caption(self.sel.unwrap_or_default(), self.piece);
             self.sel = None;
@@ -1102,6 +1125,9 @@ impl Doc {
     }
 
     pub fn duplicate(&mut self) {
+        if self.many() {
+            return self.double(true);
+        }
         if let Some(mut s) = self.sound().cloned() {
             // La copie prend la suite, s'il reste de la place dans la vidéo. Elle n'est attachée à rien.
             let end = self.sound_end(&s);
@@ -1120,69 +1146,62 @@ impl Doc {
         l.id = self.project.new_id();
         self.project.copy_cues(&[(old, l.id)]);
         l.locked = false;
-        match &mut l.kind {
-            // Le point reste sur l'objet : c'est le titre qui s'écarte.
-            Kind::Label(k) if l.follow.is_some() => {
-                k.arm.y += 60.0;
-                k.pin = k.pin.map(|q| vec2(q.x, q.y + 60.0));
-            }
-            Kind::Pass(_) => {}
-            _ => l.pos.map(|p| *p = vec2(p.x + 40.0, p.y + 40.0)),
-        }
+        step_aside(&mut l);
         self.sel = Some(l.id);
         self.scene_mut().layers.insert(i + 1, l);
     }
 
-    /// Coupe en deux ce qui est choisi. Faux si un sous-titre ne peut pas l'être là.
+    /// Coupe en deux ce qui est choisi, ou tout ce qu'on voit et qu'on entend si rien ne l'est.
+    /// Faux si un sous-titre ne peut pas l'être là.
     pub fn split(&mut self, t: f64) -> bool {
-        let Some(id) = self.sel else { return true };
-        if self.caption().is_some() {
-            let at = self.project.scene_start(self.scene) + t;
-            let new = self.project.split_caption(id, self.piece, at);
-            if new.is_some() {
-                (self.sel, self.piece) = (new, 0);
-            }
-            return new.is_some();
+        let at = self.project.scene_start(self.scene) + t;
+        if self.sel.is_none() {
+            self.cut_through(at);
+            return true;
         }
-        self.split_other(id, t);
-        true
+        let text = self.caption().is_some();
+        self.cut_all(&self.chosen(), at) || !text
     }
 
-    fn split_other(&mut self, id: u64, t: f64) {
+    /// Coupe un calque ou un son, à cet instant de la scène affichée. Renvoie la seconde moitié.
+    pub(crate) fn split_other(&mut self, id: u64, t: f64) -> Option<u64> {
         let new = self.project.new_id();
         let at = self.project.scene_start(self.scene) + t;
         if let Some(i) = self.project.sounds.iter().position(|s| s.id == id) {
             let total = self.sound_length(&self.project.sounds[i]);
-            if let Some(b) = self.project.sounds[i].split(at, new, total) {
-                self.project.sounds.insert(i + 1, b);
-                self.sel = Some(new);
-            }
-            return;
+            let b = self.project.sounds[i].split(at, new, total)?;
+            self.project.sounds.insert(i + 1, b);
+            return Some(new);
         }
         let s = self.scene_mut();
-        let Some(i) = s.index_of(id) else { return };
-        if let Some(b) = s.layers[i].split(t, new) {
-            s.layers.insert(i + 1, b);
-            self.sel = Some(new);
-            // C'est maintenant la seconde moitié qui s'en va.
-            for c in self.project.sounds.iter_mut().filter_map(|s| s.cue.as_mut()) {
-                if c.on == Some(Hook::Exit(id)) {
-                    c.on = Some(Hook::Exit(new));
-                }
+        let i = s.index_of(id)?;
+        let b = s.layers[i].split(t, new)?;
+        s.layers.insert(i + 1, b);
+        // C'est maintenant la seconde moitié qui s'en va.
+        for c in self.project.sounds.iter_mut().filter_map(|s| s.cue.as_mut()) {
+            if c.on == Some(Hook::Exit(id)) {
+                c.on = Some(Hook::Exit(new));
             }
         }
+        Some(new)
     }
 
     /// Début et fin de ce qui est choisi, dans la vidéo.
     pub fn extent(&self) -> Option<(f64, f64)> {
-        let from = self.project.scene_start(self.scene);
-        let sound = || self.sound().map(|s| (s.start, self.sound_end(s)));
-        let caption = || self.shown().map(|s| (s.start, s.end));
-        self.layer().map(|l| (from + l.start, from + l.end)).or_else(sound).or_else(caption)
+        self.span(&self.chosen())
     }
 
-    /// Rogne un côté de ce qui est choisi à l'instant `t` de la vidéo.
+    /// Rogne un côté de ce qui est choisi à l'instant `t` de la vidéo. Un clip qui est tout entier de l'autre côté
+    /// ne bouge pas.
     pub fn trim(&mut self, edge: Edge, t: f64) {
+        let ids = self.chosen();
+        let alone = ids.len() < 2;
+        let reach = |d: &Doc, id: &u64| d.span_of(*id).is_some_and(|(a, b)| if edge == Edge::Start { t < b } else { t > a });
+        let ids: Vec<u64> = ids.into_iter().filter(|id| alone || reach(self, id)).collect();
+        self.each(&ids, |d| d.trim_one(edge, t));
+    }
+
+    pub(crate) fn trim_one(&mut self, edge: Edge, t: f64) {
         let at = t - self.project.scene_start(self.scene);
         let (dur, video) = (self.scene().duration, self.project.duration());
         if let Some(l) = self.layer_mut() {
@@ -1220,6 +1239,10 @@ impl Doc {
     pub fn bring(&mut self, edge: Edge, t: f64) {
         let Some((a, b)) = self.extent() else { return };
         let start = if edge == Edge::Start { t } else { t - (b - a) };
+        if self.many() {
+            self.shift(start - a, 0);
+            return;
+        }
         let from = self.project.scene_start(self.scene);
         let (dur, video) = (self.scene().duration, self.project.duration());
         if let Some(l) = self.layer().filter(|l| crate::track::roams(l)) {
@@ -1245,7 +1268,7 @@ impl Doc {
         }
     }
 
-    fn captions_locked(&self) -> bool {
+    pub(crate) fn captions_locked(&self) -> bool {
         self.project.captions.as_ref().is_some_and(|t| t.locked)
     }
 
@@ -1303,8 +1326,16 @@ impl Doc {
         found
     }
 
-    /// Avance ou recule le calque choisi, d'un rang ou tout au bout.
+    /// Avance ou recule les calques choisis, d'un rang ou tout au bout. Entre eux, l'ordre ne change pas.
     pub fn stack(&mut self, up: bool, far: bool) {
+        let mut ids: Vec<u64> = self.project.layers().map(|l| l.id).filter(|id| self.has(*id)).collect();
+        if up != far {
+            ids.reverse();
+        }
+        self.each(&ids, |d| d.stack_one(up, far));
+    }
+
+    fn stack_one(&mut self, up: bool, far: bool) {
         let Some(id) = self.layer().map(|l| l.id) else { return };
         let ls = &mut self.scene_mut().layers;
         let Some(i) = ls.iter().position(|l| l.id == id) else { return };
@@ -1749,6 +1780,19 @@ impl Doc {
             self.sel = None;
             self.tidy();
         }
+    }
+}
+
+/// Écarte un peu une copie de son modèle, pour qu'on la voie.
+pub(crate) fn step_aside(l: &mut Layer) {
+    match &mut l.kind {
+        // Le point reste sur l'objet : c'est le titre qui s'écarte.
+        Kind::Label(k) if l.follow.is_some() => {
+            k.arm.y += 60.0;
+            k.pin = k.pin.map(|q| vec2(q.x, q.y + 60.0));
+        }
+        Kind::Pass(_) => {}
+        _ => l.pos.map(|p| *p = vec2(p.x + 40.0, p.y + 40.0)),
     }
 }
 

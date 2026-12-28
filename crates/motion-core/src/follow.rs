@@ -310,20 +310,18 @@ pub(crate) fn sanitize(s: &mut Scene, size: (f32, f32)) {
     }
 }
 
+/// Ce calque désignait d'anciens calques : il désigne maintenant leurs copies.
+pub fn remap(l: &mut Layer, pairs: &[(u64, u64)]) {
+    let new = |id: &mut u64| *id = pairs.iter().find(|p| p.0 == *id).map_or(*id, |p| p.1);
+    l.follow.iter_mut().for_each(|f| new(&mut f.on));
+    if let Kind::Image(ImageProps { back_of: Some(b), .. }) = &mut l.kind {
+        new(&mut b.layer);
+    }
+}
+
 /// Donne aux liens les nouveaux numéros des calques.
 pub(crate) fn renumber(s: &mut Scene, pairs: &[(u64, u64)]) {
-    for f in s.layers.iter_mut().filter_map(|l| l.follow.as_mut()) {
-        if let Some(p) = pairs.iter().find(|p| p.0 == f.on) {
-            f.on = p.1;
-        }
-    }
-    for l in &mut s.layers {
-        if let Kind::Image(ImageProps { back_of: Some(b), .. }) = &mut l.kind
-            && let Some(p) = pairs.iter().find(|p| p.0 == b.layer)
-        {
-            b.layer = p.1;
-        }
-    }
+    s.layers.iter_mut().for_each(|l| remap(l, pairs));
     for f in s.camera.iter_mut().flat_map(|c| &mut c.focus) {
         if let Some(p) = pairs.iter().find(|p| p.0 == f.on) {
             f.on = p.1;

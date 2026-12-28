@@ -18,7 +18,7 @@ const SAME: f64 = 0.02;
 const EDGE: f64 = 0.1;
 
 /// Image, vidéo ou décor : ce dont le début ou la fin fait un changement de plan.
-fn is_shot(l: &Layer) -> bool {
+pub(crate) fn is_shot(l: &Layer) -> bool {
     l.visible && matches!(l.kind, Kind::Image(_) | Kind::Decor(_))
 }
 
@@ -151,7 +151,8 @@ impl Doc {
     /// Une transition posée sur une coupe la suit quand on déplace ou qu'on rogne un des deux plans.
     /// Tout se compte depuis l'état d'avant le geste.
     pub(crate) fn keep_joined(&mut self) {
-        let (now, before, sel) = self.gesture();
+        let own = self.chosen();
+        let (now, before) = self.gesture();
         for s in &mut now.scenes {
             if !s.layers.iter().any(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked) {
                 continue;
@@ -159,7 +160,7 @@ impl Doc {
             let Some(old) = before.scenes.iter().find(|o| o.id == s.id) else { continue };
             let edges = |l: &Layer| [l.start, l.end];
             let mut moves = Vec::new();
-            for p in old.layers.iter().filter(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked && sel != Some(l.id)) {
+            for p in old.layers.iter().filter(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked && !own.contains(&l.id)) {
                 let t = mid(p);
                 let by = old.layers.iter().filter(|l| is_shot(l)).find_map(|l| {
                     let now = edges(s.layer(l.id)?);
