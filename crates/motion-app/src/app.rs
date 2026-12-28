@@ -985,7 +985,10 @@ impl App {
 
     fn proceed(&mut self, next: Next) {
         self.dialog = Dialog::None;
-        forget_recovery();
+        // Redémarrer depuis l'accueil ne règle rien : un travail retrouvé doit l'être encore après.
+        if self.open || next != Next::Restart {
+            forget_recovery();
+        }
         match next {
             Next::Home => {
                 self.open = false;
