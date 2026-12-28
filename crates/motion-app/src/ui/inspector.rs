@@ -1,6 +1,6 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
 
-use super::{camera, captions, film, ground, passage, sounds};
+use super::{group, camera, captions, film, ground, passage, sounds};
 use crate::app::{App, Pick};
 use crate::camera::CAMERA;
 use crate::doc::{Drag, Effect, Element};
@@ -74,6 +74,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.set_width(ui.available_width() - 12.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let (at, before) = (app.doc.scene, spoken_text(app));
+            if app.doc.crowd() {
+                return group::panel(app, ui);
+            }
+            group::linked_line(app, ui);
             match id {
                 Some(_) if app.doc.sound().is_some() => sounds::panel(app, ui),
                 Some(_) if app.doc.layer().is_some() => layer(app, ui),
@@ -163,7 +167,7 @@ fn label(ui: &mut Ui, s: &str, w: f32) {
 
 const LABEL: f32 = 92.0;
 
-fn wide_button(ui: &mut Ui, name: &str) -> bool {
+pub(super) fn wide_button(ui: &mut Ui, name: &str) -> bool {
     ui.add(Button::new(name).min_size(vec2(ui.available_width(), 30.0))).clicked()
 }
 

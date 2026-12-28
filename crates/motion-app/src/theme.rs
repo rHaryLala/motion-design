@@ -192,6 +192,10 @@ pub enum Icon {
     Free,
     /// Quatre flèches : déplacer.
     Move,
+    /// Deux maillons.
+    Link,
+    /// Tout ce qui suit.
+    After,
 }
 
 /// Dessine une icône, décrite sur une grille de 24.
@@ -220,6 +224,16 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
         p.add(egui::Shape::line(v, st));
     };
     match i {
+        Icon::Link => {
+            arc(8.0, 12.0, 4.6, 60.0, 300.0);
+            arc(16.0, 12.0, 4.6, -120.0, 120.0);
+            line(&[(8.5, 12.0), (15.5, 12.0)]);
+        }
+        Icon::After => {
+            line(&[(4.5, 4.5), (4.5, 19.5)]);
+            line(&[(8.0, 12.0), (20.5, 12.0)]);
+            line(&[(15.0, 6.5), (20.5, 12.0), (15.0, 17.5)]);
+        }
         Icon::Badge => {
             full(&[(3.0, 6.0), (5.6, 6.0), (5.6, 18.0), (3.0, 18.0)]);
             line(&[(9.0, 8.6), (21.0, 8.6)]);

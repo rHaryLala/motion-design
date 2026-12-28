@@ -17,6 +17,12 @@ const SAME: f64 = 0.02;
 /// Une coupe à moins de ça du bord de la scène n'en est pas une.
 const EDGE: f64 = 0.1;
 
+/// Les plans dont cette transition recouvre la coupe.
+pub(crate) fn sides<'a>(s: &'a Scene, pass: &Layer) -> impl Iterator<Item = &'a Layer> {
+    let cut = mid(pass);
+    s.layers.iter().filter(move |l| is_shot(l) && ((l.start - cut).abs() < 0.02 || (l.end - cut).abs() < 0.02))
+}
+
 /// Image, vidéo ou décor : ce dont le début ou la fin fait un changement de plan.
 pub(crate) fn is_shot(l: &Layer) -> bool {
     l.visible && matches!(l.kind, Kind::Image(_) | Kind::Decor(_))

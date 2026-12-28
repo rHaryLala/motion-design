@@ -2,17 +2,29 @@
 //!
 //! `sel` reste le clip qu'on règle à droite. Les autres l'accompagnent, et s'oublient dès qu'on choisit autre chose.
 
-use crate::doc::Doc;
-use crate::track::places;
+use crate::doc::{Doc, Media};
+use crate::track::{Place, places};
 use motion_core::audio::MIN_SOUND;
-use motion_core::captions::Edge;
+use motion_core::captions::{Edge, Look};
 use motion_core::*;
+use std::sync::Arc;
 
 /// Ce qui est choisi avec le clip `of`.
 #[derive(Clone, Debug, Default)]
 pub struct With {
     of: Option<u64>,
     ids: Vec<u64>,
+}
+
+/// Plusieurs clips copiés, avec les fichiers dont ils ont besoin. Leurs instants se comptent depuis le premier.
+#[derive(Clone, Default)]
+pub struct Bundle {
+    /// Chaque calque, sa piste, et ce qu'il montre.
+    layers: Vec<(Layer, usize, Option<Media>)>,
+    sounds: Vec<(Sound, Arc<Audio>)>,
+    /// Numéro, texte, style, début et fin de chaque sous-titre.
+    texts: Vec<(u64, String, Option<Look>, f64, f64)>,
+    links: Vec<Vec<u64>>,
 }
 
 /// Deux instants plus proches que ça sont le même.
@@ -75,6 +87,15 @@ impl Doc {
         self.enter(id);
     }
 
+    /// Règle ce clip-là parmi ceux qui sont choisis.
+    pub fn lead(&mut self, id: u64) {
+        if self.has(id) {
+            let ids = self.chosen();
+            self.sel = Some(id);
+            self.choose_many(ids);
+        }
+    }
+
     /// Choisit tous ces clips. Le premier est celui qu'on règle, sauf si l'un d'eux l'était déjà.
     pub fn choose_many(&mut self, ids: Vec<u64>) {
         let main = self.sel.filter(|id| ids.contains(id)).or(ids.first().copied());
@@ -115,7 +136,7 @@ impl Doc {
     }
 
     /// Vrai si ce clip est verrouillé : un geste sur tout ce qui est choisi ne le touche pas.
-    fn held(&self, id: u64) -> bool {
+    pub fn held(&self, id: u64) -> bool {
         self.project.layer(id).is_some_and(|l| l.locked) || self.is_caption(id) && self.captions_locked()
     }
 
@@ -156,6 +177,17 @@ impl Doc {
         ids.iter().filter_map(|id| self.span_of(*id)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
+    /// Bords de tous les autres clips : là où ceux qu'on glisse s'aimantent. Une transition suit ses plans.
+    pub fn edges(&self, but: &[u64]) -> Vec<f64> {
+        let p = &self.project;
+        let plain = |o: &&Place| p.layer(o.id).is_some_and(|l| !matches!(l.kind, Kind::Pass(_)));
+        let mut out: Vec<(u64, f64, f64)> = places(p).iter().filter(plain).map(|o| (o.id, o.start, o.end)).collect();
+        out.extend(p.sounds.iter().map(|s| (s.id, s.start, self.sound_end(s))));
+        out.extend(p.subtitles().iter().map(|s| (s.id, s.start, s.end)));
+        let cuts = (0..p.scenes.len()).map(|i| p.scene_start(i)).chain([p.duration()]);
+        out.iter().filter(|o| !but.contains(&o.0)).flat_map(|o| [o.1, o.2]).chain(cuts).collect()
+    }
+
     // ------------------------------------------------------------ déplacer
 
     /// Remet la vidéo comme avant le geste en cours, puis décale ces clips de `by` secondes et de `rows` pistes.
@@ -181,8 +213,8 @@ impl Doc {
         let low = ids.iter().filter_map(|id| row(*id)).min().unwrap_or(0);
         let rows = rows.max(-low);
 
-        let mut layers: Vec<u64> = ids.iter().copied().filter(|id| row(*id).is_some()).collect();
-        layers.extend(self.riders(&layers));
+        let layers: Vec<u64> = ids.iter().copied().filter(|id| row(*id).is_some()).collect();
+        let layers = self.with_passes(layers);
         let mut texts: Vec<(u64, usize, f64)> = Vec::new();
         for id in ids.iter().filter(|id| self.is_caption(**id)) {
             let piece = if self.sel == Some(*id) { self.piece } else { 0 };
@@ -226,20 +258,20 @@ impl Doc {
         }
     }
 
-    /// Transitions posées sur une coupe dont tous les plans s'en vont : elles partent avec eux.
-    fn riders(&self, ids: &[u64]) -> Vec<u64> {
-        let mut out = Vec::new();
+    /// Les calques qui partent, avec leurs transitions : une transition ne quitte sa coupe que si tous les plans
+    /// qu'elle relie s'en vont, choisie ou non.
+    fn with_passes(&self, mut ids: Vec<u64>) -> Vec<u64> {
         for (_, s) in self.project.parts() {
-            for p in s.layers.iter().filter(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked && !ids.contains(&l.id)) {
-                let cut = (p.start + p.end) / 2.0;
-                let sides = s.layers.iter().filter(|l| crate::join::is_shot(l) && ((l.start - cut).abs() < SAME || (l.end - cut).abs() < SAME));
-                let sides: Vec<u64> = sides.map(|l| l.id).collect();
-                if !sides.is_empty() && sides.iter().all(|id| ids.contains(id)) {
-                    out.push(p.id);
+            for p in s.layers.iter().filter(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked) {
+                let sides: Vec<u64> = crate::join::sides(s, p).map(|l| l.id).collect();
+                let goes = if sides.is_empty() { ids.contains(&p.id) } else { sides.iter().all(|id| ids.contains(id)) };
+                ids.retain(|id| *id != p.id);
+                if goes {
+                    ids.push(p.id);
                 }
             }
         }
-        out
+        ids
     }
 
     /// Fait la même chose sur chacun des clips choisis, l'un après l'autre.
@@ -260,6 +292,28 @@ impl Doc {
             for s in self.project.parts_mut() {
                 s.layer_mut(id).into_iter().for_each(&f);
             }
+        }
+    }
+
+    /// Les autres calques choisis, avec leur place à cet instant de la vidéo : sur l'image, ils bougent avec celui
+    /// qu'on tient. Ce qui est accroché à l'un d'eux le suit déjà.
+    pub fn followers_of_hand(&self, now: f64) -> Vec<(u64, Vec2)> {
+        let ids = self.flock();
+        let place = |id: &u64| {
+            let l = self.project.layer(*id).filter(|l| !l.locked && !matches!(l.kind, Kind::Pass(_)))?;
+            let led = l.follow.as_ref().is_some_and(|f| ids.contains(&f.on));
+            let t = now - self.project.scene_start(self.project.part_of(*id)?) - l.start;
+            (!led).then(|| (*id, l.pos.at(t)))
+        };
+        ids.iter().filter(|id| Some(**id) != self.sel).filter_map(place).collect()
+    }
+
+    /// Pose un calque à cet endroit de l'image, à cet instant de la vidéo.
+    pub fn place(&mut self, id: u64, to: Vec2, now: f64, rec: bool) {
+        let Some(i) = self.project.part_of(id) else { return };
+        let from = self.project.scene_start(i);
+        if let Some(l) = self.project.part_mut(i).layer_mut(id) {
+            l.pos.set(now - from - l.start, to, rec);
         }
     }
 
@@ -311,6 +365,83 @@ impl Doc {
         }
     }
 
+    pub(crate) fn bundle(&self) -> Option<Bundle> {
+        let ids = self.chosen();
+        let (first, _) = self.span(&ids)?;
+        let mut b = Bundle { links: self.project.links.clone(), ..Default::default() };
+        for o in places(&self.project).iter().filter(|o| ids.contains(&o.id)) {
+            let mut l = self.project.layer(o.id)?.clone();
+            // Ce qu'il suivait n'est pas copié avec lui : il reste là où il était.
+            if l.follow.as_ref().is_some_and(|f| !ids.contains(&f.on)) {
+                let at = follow::anchor(&self.project, &l, l.rest_time() - l.start);
+                at.into_iter().for_each(|a| l.unhook(a));
+            }
+            let by = self.project.scene_start(o.part) - first;
+            (l.start, l.end) = (l.start + by, l.end + by);
+            let media = self.media_of(&l);
+            b.layers.push((l, o.row, media));
+        }
+        for s in &self.project.sounds {
+            let led = s.cue.and_then(|c| c.on).is_some_and(|h| ids.contains(&owner(h)));
+            if (led || ids.contains(&s.id)) && let Some(a) = self.project.audios.get(&s.audio) {
+                b.sounds.push((Sound { start: s.start - first, ..s.clone() }, a.clone()));
+            }
+        }
+        for s in self.project.subtitles().into_iter().filter(|s| ids.contains(&s.id)) {
+            let look = self.project.captions.as_ref()?.get(s.id)?.look.clone();
+            b.texts.push((s.id, s.text, look, s.start - first, s.end - first));
+        }
+        Some(b)
+    }
+
+    /// Pose des clips copiés, le premier à l'instant `at` de la vidéo, chacun sur sa piste. S'il y a déjà du monde,
+    /// ils se mettent tous plus haut.
+    pub(crate) fn unpack(&mut self, b: Bundle, at: f64) {
+        let there = places(&self.project);
+        let free = |up: usize| !b.layers.iter().any(|(l, row, _)| there.iter().any(|o| o.row == row + up && o.meets(at + l.start, at + l.end)));
+        let up = (0..=there.iter().map(|o| o.row + 1).max().unwrap_or(0)).find(|n| free(*n)).unwrap_or(0);
+        let mut pairs: Vec<(u64, u64)> = b.layers.iter().map(|(l, ..)| (l.id, self.project.new_id())).collect();
+        let from = self.project.scene_start(self.scene);
+        let mut moves = Vec::new();
+        for ((mut l, row, media), (_, id)) in b.layers.into_iter().zip(pairs.clone()) {
+            self.adopt(&mut l, media);
+            follow::remap(&mut l, &pairs);
+            moves.push((id, at + l.start, Some(row + up)));
+            let start = at + l.start - from;
+            (l.id, l.end, l.start) = (id, start + l.len(), start);
+            self.scene_mut().layers.push(l);
+        }
+        self.put_clips(&moves);
+        for (mut s, a) in b.sounds {
+            let id = self.project.new_id();
+            pairs.push((s.id, id));
+            (s.id, s.audio, s.start) = (id, self.keep_audio(a), at + s.start);
+            if let Some(c) = &mut s.cue {
+                let new = |h: Hook| pairs.iter().find(|p| p.0 == owner(h)).map(|p| p.1);
+                c.on = c.on.and_then(|h| match h {
+                    Hook::Enter(_) => new(h).map(Hook::Enter),
+                    Hook::Exit(_) => new(h).map(Hook::Exit),
+                    Hook::Scene(_) => None,
+                });
+            }
+            self.project.sounds.push(s);
+        }
+        for (old, text, look, a, z) in b.texts {
+            let Some(id) = self.project.add_caption(at + a) else { continue };
+            self.project.write_caption(id, 0, &text);
+            self.project.trim_caption(id, 0, Edge::End, at + z);
+            self.project.captions.as_mut().and_then(|t| t.get_mut(id)).into_iter().for_each(|c| c.look = look.clone());
+            pairs.push((old, id));
+        }
+        for g in b.links {
+            let new: Vec<u64> = pairs.iter().filter(|p| g.contains(&p.0)).map(|p| p.1).collect();
+            self.project.link(&new);
+        }
+        self.project.place_cues();
+        self.sel = None;
+        self.choose_many(pairs.iter().map(|p| p.1).collect());
+    }
+
     // ------------------------------------------------------------ couper, rogner, supprimer
 
     /// Coupe ces clips à l'instant `t` de la vidéo, et choisit ce qui suit la coupe. Faux si rien n'a pu l'être.
@@ -324,7 +455,7 @@ impl Doc {
                 continue;
             }
             self.enter(id);
-            let new = self.split_other(id, t - self.project.part_of(id).map_or(0.0, |i| self.project.scene_start(i)));
+            let new = self.split_other(id, t - self.project.scene_start(self.scene));
             pairs.extend(new.map(|new| (id, new)));
         }
         if pairs.is_empty() {
@@ -359,13 +490,22 @@ impl Doc {
         self.cut_all(&ids, t)
     }
 
-    /// Tire le même bord des clips liés à celui-ci, s'ils commençaient ou finissaient ensemble avant le geste.
+    /// Remet la vidéo comme avant le geste en cours, puis tire un bord d'un son jusqu'à l'instant `t`, avec ce qui
+    /// lui est lié.
+    pub fn stretch_sound(&mut self, id: u64, edge: Edge, t: f64) {
+        self.rewind_all();
+        self.each(&[id], |d| d.trim_one(edge, t));
+        self.trim_linked(id, edge);
+    }
+
+    /// Tire le même bord des clips liés à celui-ci et choisis avec lui, s'ils commençaient ou finissaient ensemble
+    /// avant le geste.
     pub fn trim_linked(&mut self, id: u64, edge: Edge) {
         let side = |s: (f64, f64)| if edge == Edge::Start { s.0 } else { s.1 };
         let old = self.before();
         let was = |id: u64| span_in(old, id, 0).map(side);
         let Some((from, to)) = was(id).zip(self.span_of(id).map(side)) else { return };
-        let mates = self.project.linked(id).iter().copied().filter(|o| *o != id && !self.held(*o));
+        let mates = self.project.linked(id).iter().copied().filter(|o| *o != id && self.has(*o) && !self.held(*o));
         let same: Vec<u64> = mates.filter(|o| was(*o).is_some_and(|t| (t - from).abs() < SAME)).collect();
         self.each(&same, |d| d.trim_one(edge, to));
     }
@@ -431,7 +571,6 @@ impl Doc {
 mod tests {
     use super::*;
     use crate::doc::{Drag, Effect, Element};
-    use std::sync::Arc;
 
     /// Deux scènes de 4 s. Dans la première, un fond, un titre de 1 à 2 s et un autre de 2 à 3 s ; et un son de 1 à 2 s.
     fn doc() -> (Doc, [u64; 4]) {
@@ -559,8 +698,15 @@ mod tests {
         assert_eq!((half.len(), half.iter().map(|i| at(&d, *i)).collect::<Vec<_>>()), (2, vec![(1.5, 2.0); 2]));
         assert_eq!((d.project.linked(b), d.project.linked(half[0]).len(), d.project.linked(half[0]).contains(&s)), (&[s, b][..], 2, false));
         d.absorb();
+        d.choose(Some(b));
         d.stretch_clip(b, Edge::Start, 1.2);
-        assert_eq!((at(&d, b), at(&d, s)), ((1.2, 1.5), (1.2, 1.5)));
+        assert_eq!((at(&d, b), at(&d, s), d.chosen()), ((1.2, 1.5), (1.2, 1.5), vec![b, s]));
+        d.stretch_sound(s, Edge::Start, 1.1);
+        assert_eq!((at(&d, b), at(&d, s)), ((1.1, 1.5), (1.1, 1.5)));
+        // Lui seul, avec Alt.
+        d.choose_only(b);
+        d.stretch_clip(b, Edge::Start, 1.3);
+        assert_eq!((at(&d, b), at(&d, s)), ((1.3, 1.5), (1.0, 1.5)));
         // Délier rend chacun à lui-même.
         d.choose(Some(s));
         assert_eq!((d.link(), d.chosen()), (Some(false), vec![s]));
@@ -617,6 +763,29 @@ mod tests {
         for id in d.flock() {
             assert_eq!(d.apply(id, Drag::Effect(Effect::Shadow), 0.0), None);
         }
+    }
+
+    #[test]
+    fn a_group_is_pasted_whole_even_in_another_project() {
+        let (mut d, [a, b, c, s]) = doc();
+        d.project.link(&[b, s]);
+        d.absorb();
+        d.choose_many(vec![b, c, s]);
+        assert_eq!(d.copy(0.0).as_deref(), Some("3 clips"));
+        // Par-dessus eux-mêmes : une piste plus haut, sans rien écraser.
+        d.enter(a);
+        d.paste(1.5);
+        let new = d.chosen();
+        assert_eq!(new.iter().map(|i| at(&d, *i)).collect::<Vec<_>>(), [(1.5, 2.5), (2.5, 3.5), (1.5, 2.5)]);
+        assert_eq!((row(&d, new[0]), row(&d, new[1]), row(&d, b)), ((0, 2), (0, 2), (0, 1)));
+        assert_eq!((d.project.linked(new[0]), d.project.linked(b)), (&[new[0], new[2]][..], &[b, s][..]));
+        // Là où il y a la place, sur les mêmes pistes ; au-delà de la fin, la vidéo s'allonge.
+        d.paste(7.0);
+        let new = d.chosen();
+        assert_eq!((row(&d, new[0]), at(&d, new[1]), d.project.duration()), ((1, 1), (8.0, 9.0), 9.0));
+        let (mut other, _) = doc();
+        other.unpack(d.bundle().unwrap(), 3.0);
+        assert_eq!((other.project.layers().count(), other.project.audios.len()), (5, 1));
     }
 
     #[test]

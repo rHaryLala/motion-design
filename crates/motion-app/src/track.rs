@@ -21,7 +21,7 @@ pub struct Place {
 }
 
 impl Place {
-    fn meets(&self, a: f64, b: f64) -> bool {
+    pub(crate) fn meets(&self, a: f64, b: f64) -> bool {
         self.start < b - TOUCH && self.end > a + TOUCH
     }
 }
@@ -94,14 +94,27 @@ impl Doc {
             let a = start.max(0.0);
             list.push(Move { id: *id, part: me.part, to: 0, row: *row, a, b: a + len });
         }
-        // De bas en haut : chacun trouve déjà en place ce qu'il doit recouvrir.
-        list.sort_by(|x, y| x.row.cmp(&y.row).then(x.a.total_cmp(&y.a)));
+        // De bas en haut : chacun trouve déjà en place ce qu'il doit recouvrir. Les plans avant leurs transitions.
+        let joins = |id: u64, part: usize| {
+            let s = self.project.part(part);
+            let l = s.layer(id).filter(|l| !roams(l))?;
+            crate::join::sides(s, l).map(|l| l.id).find(|id| moves.iter().any(|m| m.0 == *id))
+        };
+        let shots: Vec<(u64, u64)> = list.iter().filter_map(|m| Some((m.id, joins(m.id, m.part)?))).collect();
+        let mut went: Vec<(u64, usize)> = Vec::new();
+        let late = |id: u64| shots.iter().any(|s| s.0 == id);
+        list.sort_by(|x, y| late(x.id).cmp(&late(y.id)).then(x.row.cmp(&y.row)).then(x.a.total_cmp(&y.a)));
         let mut set: Vec<Place> = all.iter().filter(|o| !list.iter().any(|m| m.id == o.id)).copied().collect();
         let rest = set.len();
         for m in &mut list {
             // Posé au-dessus d'un calque de tout le film, il en devient un aussi.
             let over = set.iter().any(|o| o.part == WHOLE && o.meets(m.a, m.b) && m.row.is_some_and(|r| o.row <= r));
             m.to = if over { WHOLE } else { self.home(m.a, m.b) };
+            // Une transition va où vont les plans qu'elle relie.
+            if let Some(to) = shots.iter().find(|s| s.0 == m.id).and_then(|s| went.iter().find(|w| w.0 == s.1)).map(|w| w.1) {
+                m.to = to;
+            }
+            went.push((m.id, m.to));
             set.push(Place { part: m.to, id: m.id, row: m.row.unwrap_or(0), start: m.a, end: m.b });
         }
         self.hold_rows(&all, |p| list.iter().any(|m| m.part == p || m.to == p));
@@ -210,8 +223,12 @@ impl Doc {
     /// Remet la vidéo comme avant le geste en cours, puis tire un bord d'un calque jusqu'à l'instant `t` de la vidéo.
     /// Faux s'il a buté sur la fin de sa partie, retenu par ce qui passe devant lui.
     pub fn stretch_clip(&mut self, id: u64, edge: Edge, t: f64) -> bool {
+        let with = (self.sel, self.with.clone());
         self.rewind_all();
         let ok = self.trim_clip(id, edge, t);
+        if with.0 == Some(id) {
+            self.with = with.1;
+        }
         self.trim_linked(id, edge);
         ok
     }

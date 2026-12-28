@@ -1,7 +1,7 @@
 //! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
 //! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
 
-use crate::many::With;
+use crate::many::{Bundle, With};
 use crate::swap::{Fit, Trial};
 use motion_core::audio::MIN_SOUND;
 use motion_core::captions::{Caption, Edge, Look, Shown};
@@ -266,6 +266,7 @@ enum Clip {
     Sound(Sound, Arc<Audio>),
     Caption(String, Option<Look>),
     Camera(Camera),
+    Many(Box<Bundle>),
 }
 
 impl Doc {
@@ -1354,6 +1355,12 @@ impl Doc {
 
     /// Renvoie le nom de ce qui a été copié. `now` : instant affiché, dans la scène.
     pub fn copy(&mut self, now: f64) -> Option<String> {
+        if self.many() {
+            let b = self.bundle()?;
+            let name = format!("{} clips", self.chosen().len());
+            self.clipboard = Some(Clip::Many(Box::new(b)));
+            return Some(name);
+        }
         if let Some(s) = self.sound()
             && let Some(a) = self.project.audios.get(&s.audio)
         {
@@ -1380,6 +1387,26 @@ impl Doc {
         let tie = on.zip(place).map(|(media, at)| Tie { media, at });
         self.clipboard = Some(Clip::Layer(l, media, sounds, tie));
         Some(name)
+    }
+
+    /// Range dans ce projet le fichier que montre un calque copié. Dans un autre projet, son numéro désignait autre
+    /// chose.
+    pub(crate) fn adopt(&mut self, l: &mut Layer, media: Option<Media>) {
+        let new = match media {
+            Some(Media::Video(v)) => Some(self.project.keep_video(v)),
+            Some(Media::Image(a)) => Some(match self.project.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
+                Some((id, _)) => *id,
+                None => {
+                    let id = self.project.new_id();
+                    self.project.assets.insert(id, a);
+                    id
+                }
+            }),
+            None => None,
+        };
+        if let (Kind::Image(i), Some(new)) = (&mut l.kind, new) {
+            i.asset = new;
+        }
     }
 
     pub fn paste(&mut self, t: f64) {
@@ -1410,24 +1437,10 @@ impl Doc {
                 return;
             }
             Some(Clip::Camera(c)) => return self.film_like(c),
+            Some(Clip::Many(b)) => return self.unpack(*b, self.project.scene_start(self.scene) + t),
             None => return,
         };
-        // Le collage peut se faire dans un autre projet, où ce numéro désigne autre chose.
-        let new = match media {
-            Some(Media::Video(v)) => Some(self.project.keep_video(v)),
-            Some(Media::Image(a)) => Some(match self.project.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
-                Some((id, _)) => *id,
-                None => {
-                    let id = self.project.new_id();
-                    self.project.assets.insert(id, a);
-                    id
-                }
-            }),
-            None => None,
-        };
-        if let (Kind::Image(i), Some(new)) = (&mut l.kind, new) {
-            i.asset = new;
-        }
+        self.adopt(&mut l, media);
         // Ailleurs que dans sa scène, un calque accroché n'a plus rien à suivre : il reste où il était.
         if let (Some(f), Some(t)) = (&l.follow, tie) {
             let here = self.scene().layer(f.on).and_then(|on| self.media_of(on));
@@ -1542,7 +1555,7 @@ impl Doc {
         s.end().min(self.project.duration()).max(s.start)
     }
 
-    fn keep_audio(&mut self, a: Arc<Audio>) -> u64 {
+    pub(crate) fn keep_audio(&mut self, a: Arc<Audio>) -> u64 {
         // Un projet rouvert a relu ses fichiers : le même son se reconnaît à son contenu.
         let same = |x: &Arc<Audio>| Arc::ptr_eq(x, &a) || x.name == a.name && x.bytes == a.bytes;
         if let Some((id, _)) = self.project.audios.iter().find(|(_, x)| same(x)) {

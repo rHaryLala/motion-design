@@ -1,6 +1,6 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
-use super::{captions, dropped, hovering};
+use super::{group, captions, dropped, hovering};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::camera::Tool;
 use crate::doc::{Drag, Element};
@@ -22,6 +22,8 @@ type P = (f32, f32);
 pub struct State {
     zoom: f32,
     pan: Vec2,
+    /// Les autres calques choisis, et leur place quand on a pris le premier : ils bougent avec lui.
+    flock: Vec<(u64, motion_core::Vec2)>,
     grab: Option<Grab>,
     tex: Option<TextureHandle>,
     shown: Option<Arc<ColorImage>>,
@@ -40,7 +42,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None, star: None, tool: Tool::default() }
+        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, flock: Vec::new(), tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None, star: None, tool: Tool::default() }
     }
 }
 
@@ -816,6 +818,14 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     // La souris tient un calque dans son plan à lui, même quand la caméra le grossit.
     let cam = sel.as_ref().map_or(whole, |s| s.1);
     let sel = sel.map(|s| s.0);
+    for id in app.doc.flock().into_iter().filter(|id| Some(*id) != app.doc.sel) {
+        let p_ = &app.doc.project;
+        let Some((i, l)) = p_.part_of(id).zip(p_.layer(id)) else { continue };
+        let at = app.time - p_.scene_start(i);
+        if l.active_at(at) && let Some(own) = whole.over(p_, app.time, i).on(p_, l, at) {
+            p.add(Shape::closed_line(own.outline(quad(p_, l, at - l.start).pts), Stroke::new(1.5, LIME.gamma_multiply(0.75))));
+        }
+    }
     let mut over: Option<Grab> = None;
     let mut cursor = CursorIcon::Default;
     if let Some(l) = &sel {
@@ -972,8 +982,11 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
             words.iter().for_each(|s| app.doc.pick(s));
             over
         } else if let Some(m) = press {
-            // Un seul geste suffit pour choisir un calque et le déplacer.
-            app.doc.choose(hit(&app.doc.project, app.time, whole, m, 3.0));
+            // Un seul geste suffit pour choisir un calque et le déplacer, ou pour en emmener plusieurs.
+            match hit(&app.doc.project, app.time, whole, m, 3.0) {
+                Some(id) if app.doc.crowd() && app.doc.has(id) => app.doc.lead(id),
+                other => app.doc.choose(other),
+            }
             let (whole, lt) = (whole.over(&app.doc.project, app.time, app.doc.scene), app.scene_time());
             app.doc.layer().and_then(|l| {
                 let own = whole.on(&app.doc.project, l, lt)?;
@@ -982,6 +995,9 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
         } else {
             None
         };
+    }
+    if resp.drag_started() {
+        app.stage.flock = app.doc.followers_of_hand(app.time);
     }
     if resp.dragged()
         && let Some(m) = mouse.or(ui.ctx().pointer_latest_pos())
@@ -995,7 +1011,10 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     if resp.drag_stopped() {
         app.stage.grab = None;
     }
-    if resp.clicked() || resp.secondary_clicked() {
+    let adding = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+    if resp.clicked() && adding {
+        under.iter().for_each(|id| app.doc.toggle(*id));
+    } else if resp.clicked() || resp.secondary_clicked() && !under.is_some_and(|id| app.doc.has(id)) {
         app.doc.choose(under);
         words.iter().for_each(|s| app.doc.pick(s));
     }
@@ -1117,7 +1136,12 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
             if !free {
                 (d, lines) = snap(app, lt, *area, d, cam);
             }
-            Set::Pos(v2(round(pos.x + d.0), round(pos.y + d.1)))
+            let to = v2(round(pos.x + d.0), round(pos.y + d.1));
+            for (id, p) in &app.stage.flock {
+                let (to, lt) = (v2(p.x + to.x - pos.x, p.y + to.y - pos.y), app.time);
+                app.doc.place(*id, to, lt, rec);
+            }
+            Set::Pos(to)
         }
         Grab::Scale { pos, scale, corner, fixed } => {
             let r = along(sub(at, *fixed), sub(*corner, *fixed)).max(0.02);
@@ -1210,6 +1234,10 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
 
 /// Menu du clic droit sur un calque, commun à l'image et à la timeline.
 pub fn layer_menu(app: &mut App, ui: &mut Ui) {
+    if app.doc.crowd() {
+        return group::menu(app, ui);
+    }
+    let link = group::link_act(app);
     ui.set_min_width(170.0);
     let Some(id) = app.doc.sel else { return };
     let n = app.doc.scene().layers.len();
@@ -1231,6 +1259,9 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     item("Copier", &mut |a| a.copy(&ctx));
     item("Coller", &mut |a| a.paste());
     item(&say("Couper à la tête de lecture (Ctrl+K)"), &mut |a| a.split());
+    if let Some((name, f)) = link {
+        item(&name, &mut |a| f(a));
+    }
     if let Some(k) = take {
         if let Some(of) = asset {
             item("Sous-titres automatiques", &mut |a| a.caption_voice(Source::Video(of)));

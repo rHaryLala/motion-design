@@ -1140,6 +1140,12 @@ impl App {
 
     /// Applique à un calque ce qui vient d'être déposé dessus (ou cliqué).
     pub fn drop_on(&mut self, id: u64, item: Drag) {
+        // Ces trois-là ouvrent leur propre travail, sur un seul calque.
+        let one = matches!(item, Drag::Effect(Effect::Depth | Effect::Behind | Effect::Wipe));
+        let common = matches!(item, Drag::Effect(_) | Drag::Enter(_) | Drag::Exit(_) | Drag::Loop(_));
+        if self.doc.crowd() && self.doc.has(id) && common && !one {
+            return self.drop_on_all(item);
+        }
         self.doc.choose(Some(id));
         if let Drag::Effect(e @ (Effect::Depth | Effect::Behind)) = item {
             return self.deepen(id, e == Effect::Behind);
@@ -1150,6 +1156,22 @@ impl App {
         match self.doc.apply(id, item, self.scene_time()) {
             None => self.preview_drag(item),
             Some(why) => self.fail(why),
+        }
+    }
+
+    /// Donne un effet à tous les calques choisis. Ceux à qui il ne va pas restent comme ils sont.
+    fn drop_on_all(&mut self, item: Drag) {
+        let (now, mut done, mut why) = (self.time, 0, None);
+        self.doc.each(&self.doc.flock(), |d| {
+            let (Some(id), t) = (d.sel, now - d.project.scene_start(d.scene)) else { return };
+            match d.apply(id, item, t) {
+                None => done += 1,
+                bad => why = bad,
+            }
+        });
+        match why {
+            Some(why) if done == 0 => self.fail(why),
+            _ => self.preview_drag(item),
         }
     }
 

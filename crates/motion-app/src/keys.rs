@@ -21,6 +21,15 @@ pub enum Do {
     /// Ne plus rien choisir, et quitter la lame.
     Leave,
     None,
+    /// Choisir tous les clips.
+    All,
+    /// L'outil qui choisit tout ce qui suit.
+    After,
+    /// Lier ce qui est choisi, ou le délier.
+    Link,
+    /// Décaler ce qui est choisi de tant d'images, ou de tant de pistes.
+    Nudge(f64),
+    Rise(i32),
     Toggle,
     /// J, K et L : reculer, arrêter, lire.
     Back,
@@ -33,6 +42,8 @@ pub enum Do {
     /// Tant d'images plus loin.
     Frames(f64),
     Cut,
+    /// Couper tout ce qui passe sous la tête de lecture.
+    CutAll,
     Blade(bool),
     /// Rogner ce côté jusqu'à la tête de lecture.
     Trim(Edge),
@@ -67,8 +78,15 @@ pub fn act(key: Key, m: Modifiers) -> Option<Do> {
         (true, false, false, Key::Z) => Undo,
         (true, false, true, Key::Z) | (true, false, false, Key::Y) => Redo,
         (true, false, false, Key::D) => Duplicate,
-        (true, false, false, Key::K) | (true, false, true, Key::D | Key::K) => Cut,
+        (true, false, false, Key::K) | (true, false, true, Key::D) => Cut,
+        (true, false, true, Key::K) => CutAll,
+        (true, false, false, Key::A) => All,
         (true, false, true, Key::A) => None,
+        (true, false, false, Key::L) => Link,
+        (false, true, _, Key::ArrowLeft) => Nudge(if m.shift { -5.0 } else { -1.0 }),
+        (false, true, _, Key::ArrowRight) => Nudge(if m.shift { 5.0 } else { 1.0 }),
+        (false, true, _, Key::ArrowUp) => Rise(1),
+        (false, true, _, Key::ArrowDown) => Rise(-1),
         (true, false, far, Key::CloseBracket) => Raise(far),
         (true, false, far, Key::OpenBracket) => Lower(far),
         (false, true, _, Key::OpenBracket) => Trim(Edge::Start),
@@ -96,6 +114,7 @@ pub fn act(key: Key, m: Modifiers) -> Option<Do> {
             Key::K => Stop,
             Key::L => Forward,
             Key::C => Blade(true),
+            Key::A => After,
             Key::V => Blade(false),
             Key::Q => Trim(Edge::Start),
             Key::W => Trim(Edge::End),
@@ -128,7 +147,7 @@ fn on_mac(text: &str) -> String {
 impl Do {
     /// Une touche gardée enfoncée recommence.
     fn repeats(self) -> bool {
-        matches!(self, Do::Undo | Do::Redo | Do::Arrow(..) | Do::Frames(_) | Do::Zoom(_) | Do::Back)
+        matches!(self, Do::Undo | Do::Redo | Do::Arrow(..) | Do::Frames(_) | Do::Zoom(_) | Do::Back | Do::Nudge(_) | Do::Rise(_))
     }
 
     /// Marche aussi pendant qu'on écrit.
@@ -199,7 +218,7 @@ impl App {
             Do::Duplicate => self.doc.duplicate(),
             Do::Delete => self.doc.delete(self.scene_time()),
             Do::Leave => {
-                let blade = std::mem::take(&mut self.timeline.blade);
+                let blade = std::mem::take(&mut self.timeline.blade) | std::mem::take(&mut self.timeline.after);
                 let star = self.stage.star.take().map(|s| s.0);
                 if self.stage.pick.take().or(self.stage.aim.take()).or(star).is_none() && !blade {
                     self.doc.sel = None;
@@ -229,7 +248,15 @@ impl App {
             Do::Cut => self.split(),
             // Caméra choisie, C passe d'un outil à l'autre, comme dans After Effects.
             Do::Blade(true) if self.doc.camera().is_some() => self.stage.tool = self.stage.tool.next(),
-            Do::Blade(on) => self.timeline.blade = on,
+            Do::Blade(on) => (self.timeline.blade, self.timeline.after) = (on, false),
+            Do::After => (self.timeline.blade, self.timeline.after) = (false, !self.timeline.after),
+            Do::All => self.doc.choose_all(),
+            Do::Link => self.link(),
+            Do::CutAll => {
+                self.doc.cut_through(now);
+            }
+            Do::Nudge(n) => self.on_choice(|a| _ = a.doc.shift(n * frame, 0)),
+            Do::Rise(n) => self.on_choice(|a| _ = a.doc.shift(0.0, n)),
             Do::Trim(e) => self.on_choice(|a| a.doc.trim(e, now)),
             Do::Bring(e) => self.on_choice(|a| a.doc.bring(e, now)),
             Do::Reach(e) => {
@@ -260,8 +287,11 @@ impl App {
 
     fn arrow(&mut self, x: f32, y: f32) {
         let (t, rec) = (self.scene_time(), self.rec);
-        if let Some(l) = self.doc.layer_mut() {
-            if !l.locked {
+        if self.doc.layer().is_some() || self.doc.crowd() {
+            for (id, p) in self.doc.followers_of_hand(self.time) {
+                self.doc.place(id, motion_core::vec2(p.x + x, p.y + y), self.time, rec);
+            }
+            if let Some(l) = self.doc.layer_mut().filter(|l| !l.locked) {
                 let lt = t - l.start;
                 let p = l.pos.at(lt);
                 l.pos.set(lt, motion_core::vec2(p.x + x, p.y + y), rec);
@@ -307,6 +337,10 @@ mod tests {
         assert_eq!(act(Key::W, no), Some(Do::Trim(Edge::End)));
         assert_eq!(act(Key::M, ctrl), Some(Do::Export));
         assert_eq!(act(Key::I, ctrl), Some(Do::Import));
+        assert_eq!([act(Key::A, ctrl), act(Key::A, ctrl | shift), act(Key::A, no)], [Some(Do::All), Some(Do::None), Some(Do::After)]);
+        assert_eq!([act(Key::L, ctrl), act(Key::K, ctrl | shift)], [Some(Do::Link), Some(Do::CutAll)]);
+        assert_eq!([act(Key::ArrowLeft, alt), act(Key::ArrowRight, alt | shift)], [Some(Do::Nudge(-1.0)), Some(Do::Nudge(5.0))]);
+        assert_eq!([act(Key::ArrowUp, alt), act(Key::ArrowDown, alt)], [Some(Do::Rise(1)), Some(Do::Rise(-1))]);
         // After Effects.
         assert_eq!(act(Key::D, ctrl | shift), Some(Do::Cut));
         assert_eq!(act(Key::OpenBracket, no), Some(Do::Bring(Edge::Start)));

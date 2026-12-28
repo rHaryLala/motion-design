@@ -1,7 +1,7 @@
 //! En bas : toute la vidéo sur une seule règle de temps. Les sous-titres, les pistes des calques, la caméra,
 //! le fond, et les sons.
 
-use super::{camera, captions, dropped, film, ground, hovering, sounds, stage};
+use super::{camera, captions, dropped, film, ground, group, hovering, sounds, stage};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::doc::Drag;
 use crate::engine::preview_fps;
@@ -21,6 +21,13 @@ pub struct State {
     rename: Option<(u64, String)>,
     /// La lame : un clic coupe au lieu de choisir.
     pub blade: bool,
+    /// L'outil « tout ce qui suit » : un clic choisit ce clip et tous ceux qui commencent après.
+    pub after: bool,
+    /// Plusieurs clips tenus par la souris.
+    pub(super) crowd: Option<group::Crowd>,
+    /// Un cadre tiré à la souris, et la place à l'écran de tous les clips qu'il peut prendre.
+    pub(super) lasso: Option<group::Lasso>,
+    pub(super) nets: Vec<(u64, Rect)>,
     /// Ce que la lame peut couper dans l'image en cours : place, numéro, morceau.
     pub(super) bars: Vec<(Rect, u64, usize)>,
     /// Grossissement demandé au clavier ; rien : tout voir.
@@ -84,7 +91,31 @@ pub enum Spot {
     Sound(f64),
 }
 
+impl Zones {
+    pub(super) fn time(&self, x: f32) -> f64 {
+        self.ax.t(x)
+    }
+
+    /// Piste à cette hauteur ; −1 sous la première.
+    pub(super) fn row(&self, y: f32) -> i32 {
+        self.grid.at(self.foot, y).map_or(-1, |r| r as i32)
+    }
+}
+
 impl State {
+    /// Après un geste, la piste du clip choisi revient à l'écran si elle en est sortie.
+    pub(super) fn show_choice(&mut self) {
+        self.seen = None;
+    }
+
+    /// Retient où est un clip, pour le cadre tiré à la souris.
+    pub(super) fn net(&mut self, id: u64, x: std::ops::RangeInclusive<f32>, y: Rangef, seen: Rect) {
+        if self.lasso.is_some() && y.min < seen.bottom() && y.max > seen.top() {
+            let y = y.intersection(seen.y_range());
+            self.nets.push((id, Rect::from_x_y_ranges(x, y)));
+        }
+    }
+
     /// Change le nom du calque choisi, dans sa ligne.
     pub fn rename(&mut self, doc: &crate::doc::Doc) {
         self.rename = doc.layer().map(|l| (l.id, l.name.clone()));
@@ -124,6 +155,10 @@ impl Default for State {
             from: 0.0,
             rename: None,
             blade: false,
+            after: false,
+            crowd: None,
+            lasso: None,
+            nets: Vec::new(),
             bars: Vec::new(),
             zoom_by: None,
             seen: None,
@@ -151,6 +186,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let track = Rect::from_min_max(pos2(all.left() + NAMES, all.top()), all.max - vec2(14.0, 0.0));
     let down = ui.input(|i| i.pointer.any_down());
     let ax = view(app, ui, all, track, down);
+    group::carry(app, ui, ax);
 
     let p = &app.doc.project;
     let music = p.music();
@@ -198,8 +234,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let tip = [c + vec2(-6.0, -7.0), c + vec2(6.0, -7.0), c + vec2(6.0, 1.0), c + vec2(0.0, 8.0), c + vec2(-6.0, 1.0)];
         ui.painter().add(Shape::convex_polygon(tip.to_vec(), LIME, Stroke::NONE));
     }
+    let zone = Rect::from_min_max(pos2(track.left(), all.top() + RULER), pos2(track.right() + 8.0, all.bottom()));
+    group::lasso(app, ui, zone, ax);
     if app.timeline.blade {
         blade(app, ui, all, track, ax);
+    } else if app.timeline.after {
+        group::after(ui, zone);
     }
     held_file(app, ui);
     ui.allocate_rect(all, Sense::hover());
@@ -310,8 +350,17 @@ fn zoom_buttons(app: &mut App, ui: &mut Ui, right: Pos2, dur: f64, most: f32) {
     let c = if on { LIME } else if b.hovered() { Color32::WHITE } else { WEAK };
     icon(ui.painter(), r.shrink(2.5), Icon::Blade, c);
     b.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, "Lame"));
-    if b.on_hover_text("Lame (C) : clique sur un bloc pour le couper. V pour revenir.").clicked() {
-        app.timeline.blade = !on;
+    if b.on_hover_text("Lame (C) : clique sur un bloc pour le couper, avec Maj pour couper toutes les pistes. V pour revenir.").clicked() {
+        (app.timeline.blade, app.timeline.after) = (!on, false);
+    }
+    let r = Rect::from_center_size(right + vec2(-91.0, 0.0), Vec2::splat(22.0));
+    let on = app.timeline.after;
+    let b = ui.interact(r, ui.scope_id().with("tout ce qui suit"), Sense::click());
+    let c = if on { LIME } else if b.hovered() { Color32::WHITE } else { WEAK };
+    icon(ui.painter(), r.shrink(2.5), Icon::After, c);
+    b.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, "Tout ce qui suit"));
+    if b.on_hover_text("Tout ce qui suit (A) : clique sur un bloc pour le prendre avec tous ceux qui viennent après. Maj : seulement sa piste.").clicked() {
+        (app.timeline.after, app.timeline.blade) = (!on, false);
     }
     let now = app.time;
     let st = &mut app.timeline;
@@ -347,8 +396,16 @@ fn blade(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
     if resp.clicked()
         && let Some((_, id, piece)) = under
     {
+        let (alone, through) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        if through {
+            app.doc.cut_through(t);
+            return;
+        }
         app.doc.choose(Some(id));
         app.doc.piece = piece;
+        if alone {
+            app.doc.choose_only(id);
+        }
         if !app.doc.split(t - app.doc.project.scene_start(app.doc.scene)) {
             app.fail("Ce sous-titre se coupe entre deux mots");
         }
@@ -447,11 +504,12 @@ fn tracks(app: &mut App, ui: &mut Ui, body: Rect, track: Rect, ax: Axis, g: Grid
         let (all, _) = ui.allocate_exact_size(vec2(body.width(), (tall as f32 * high).max(body.height())), Sense::hover());
         let foot = all.bottom();
         let line = |row: usize| Rect::from_min_max(pos2(all.left(), foot - (row + 1) as f32 * high), pos2(all.right(), foot - row as f32 * high));
-        // Un clic dans le vide ne choisit plus rien.
+        // Un clic dans le vide ne choisit plus rien ; un cadre tiré de là choisit tout ce qu'il touche.
         let empty = Rect::from_min_max(pos2(track.left(), all.top()), pos2(track.right() + 8.0, foot));
-        let blank = ui.interact(empty, ui.scope_id().with("pistes vides"), Sense::click());
-        if blank.clicked() {
-            app.doc.sel = None;
+        let blank = ui.interact(empty, ui.scope_id().with("pistes vides"), Sense::click_and_drag());
+        group::empty(app, ui, &blank, ax);
+        for o in list.iter().filter(|o| o.end > o.start) {
+            app.timeline.net(o.id, ax.x(o.start)..=ax.x(o.end), line(o.row).y_range().shrink(3.0), ui.clip_rect());
         }
         let shows = (all.height() / high).ceil() as usize;
         for row in 0..shows {
@@ -514,9 +572,9 @@ fn head(app: &mut App, ui: &mut Ui, row: usize, r: Rect, track: Rect, own: &[Pla
 
     // Ce qui est choisi sur cette piste, sinon ce qu'on y voit maintenant.
     let now = |o: &&Place| (o.start..o.end).contains(&app.time);
-    let Some(o) = own.iter().find(|o| Some(o.id) == app.doc.sel).or_else(|| own.iter().find(now)) else { return };
+    let Some(o) = own.iter().find(|o| Some(o.id) == app.doc.sel).or_else(|| own.iter().find(|o| app.doc.has(o.id))).or_else(|| own.iter().find(now)) else { return };
     let Some(l) = app.doc.project.layer(o.id).cloned() else { return };
-    let (id, on) = (l.id, app.doc.sel == Some(o.id));
+    let (id, on) = (l.id, app.doc.has(o.id));
     let ic = Rect::from_center_size(pos2(r.left() + 94.0, y), Vec2::splat(15.0));
     icon(&p, ic, kind_icon(&l.kind), kind_color(&l.kind));
     let text = Rect::from_min_max(pos2(r.left() + 107.0, r.top()), r.max);
@@ -547,7 +605,9 @@ fn head(app: &mut App, ui: &mut Ui, row: usize, r: Rect, track: Rect, own: &[Pla
     };
     p.with_clip_rect(text.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &l.name, FontId::proportional(12.5), c);
     nr.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Calque {}", l.name)));
-    if nr.clicked() || nr.secondary_clicked() {
+    if nr.clicked() && ui.input(|i| i.modifiers.shift || i.modifiers.command) {
+        app.doc.toggle(id);
+    } else if nr.clicked() || nr.secondary_clicked() && !on {
         select(app, id);
     }
     if nr.double_clicked() {
@@ -716,8 +776,9 @@ fn clip(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, grid: (f32, Grid), track
     // Un geste précédent a pu l'emmener dans une autre partie du film.
     let Some(part) = app.doc.project.part_of(o.id) else { return };
     let home = std::mem::replace(&mut app.doc.scene, part);
+    let was = app.doc.sel;
     block(app, ui, o, r, grid, zone, film);
-    if app.doc.sel != Some(o.id) {
+    if app.doc.sel == was && was != Some(o.id) {
         app.doc.scene = if app.doc.project.part_of(o.id) == Some(part) { home } else { app.doc.scene };
     }
 }
@@ -728,7 +789,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     let l = &l;
     let from = app.doc.project.scene_start(app.doc.scene);
     let ax = whole.since(from);
-    let (on, col) = (app.doc.sel == Some(id), kind_color(&l.kind));
+    let (on, col) = (app.doc.has(id), kind_color(&l.kind));
     let p = ui.painter_at(zone.intersect(ui.clip_rect()));
     // Ce qui dépasse la fin de son plan ne se voit pas.
     let stop = l.end.min(app.doc.scene().duration).max(l.start);
@@ -854,15 +915,19 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     if on {
         p.rect_stroke(bar, 6, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
     }
+    group::chain(app, &p, bar, id);
     if app.timeline.blade && !l.locked {
         let shown = bar.intersect(zone).intersect(ui.clip_rect());
         app.timeline.bars.push((shown, id, 0));
     }
     if l.locked {
         let b = ui.interact(bar.intersect(zone), ui.scope_id().with(("barre", id)), Sense::click());
-        if b.clicked() {
+        if b.clicked() && ui.input(|i| i.modifiers.shift || i.modifiers.command) {
+            app.doc.toggle(id);
+        } else if b.clicked() || b.secondary_clicked() && !on {
             select(app, id);
         }
+        b.context_menu(|ui| stage::layer_menu(app, ui));
         return;
     }
 
@@ -893,8 +958,8 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     };
     let moved = |resp: &Response| (resp.total_drag_delta().unwrap_or_default().x / ax.px) as f64;
 
-    if body.clicked() || body.drag_started() || body.secondary_clicked() {
-        app.doc.sel = Some(id);
+    if group::take(app, ui, &body, id) {
+        return;
     }
     if body.double_clicked() && matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_)) {
         app.focus_text = true;
@@ -960,6 +1025,12 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     for (side, resp, at) in [(Edge::Start, &left, l.start), (Edge::End, &right, stop)] {
         if resp.drag_started() {
             app.doc.commit();
+            // Avec Alt, un bord se tire sans emmener ceux des clips liés.
+            if ui.input(|i| i.modifiers.alt) {
+                app.doc.choose_only(id);
+            } else {
+                app.doc.choose(Some(id));
+            }
             let held = whole.t(press(ui).x) - from - at;
             ui.data_mut(|d| d.insert_temp(resp.id, held));
         }

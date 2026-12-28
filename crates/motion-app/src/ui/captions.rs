@@ -1,6 +1,7 @@
 //! Les sous-titres : leur piste en haut de la timeline, leurs textes à gauche et leur style à droite.
 
 use super::inspector::{choice, color_row, face, num, section};
+use super::group;
 use super::timeline::{Axis, nearest, stick};
 use crate::app::App;
 use crate::hear::Speaker;
@@ -302,6 +303,11 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
     let zone = Rect::from_min_max(pos2(track.left() - 3.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
     let p = ui.painter_at(zone);
     let resp = ui.interact(zone, Id::unique("blocs des sous-titres"), Sense::click_and_drag());
+    if app.timeline.lasso.is_some() {
+        for s in list(app).iter() {
+            app.timeline.net(s.id, ax.x(s.start)..=ax.x(s.end), r.y_range().shrink(3.0), zone);
+        }
+    }
     drag(app, ui, &resp, zone, ax);
 
     let all = list(app);
@@ -311,7 +317,7 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
     let (locked, base) = (t.locked, if t.shown { CAPTION } else { Color32::from_gray(110) });
     for (i, x) in &bars {
         let s = &all[*i];
-        let on = chosen(app, s);
+        let on = chosen(app, s) || app.doc.sel != Some(s.id) && app.doc.has(s.id);
         // Un cheveu sépare deux blocs qui se touchent.
         let bar = Rect::from_x_y_ranges(Rangef::new(x.min + 0.5, (x.max - 0.5).max(x.min + 1.5)), r.y_range().shrink(3.0));
         let hot = over.is_some_and(|o| o.0 == *i);
@@ -333,6 +339,7 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
                 p.vline(w, Rangef::new(bar.bottom() - 6.0, bar.bottom() - 1.5), Stroke::new(1.0, Color32::from_white_alpha(170)));
             }
         }
+        group::chain(app, &p, bar, s.id);
         if t.get(s.id).is_some_and(|c| c.look.is_some()) && bar.width() > 12.0 {
             p.circle_filled(bar.right_top() + vec2(-6.0, 6.0), 2.5, LIME);
         }
@@ -364,12 +371,23 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
                 app.choose_caption(&all[i]);
                 app.edit_caption(&all[i], None);
             }
-            Some((i, _)) => app.choose_caption(&all[i]),
+            Some((i, _)) => {
+                let s = &all[i];
+                let plain = !app.timeline.after && ui.input(|i| !i.modifiers.any());
+                let held = resp.secondary_clicked() && app.doc.has(s.id);
+                if plain && !held {
+                    app.choose_caption(s);
+                }
+                if !held {
+                    group::take(app, ui, &resp, s.id);
+                    app.doc.piece = if app.doc.sel == Some(s.id) { s.piece } else { 0 };
+                }
+            }
             None if resp.double_clicked() && !locked => {
                 let at = resp.interact_pointer_pos().map_or(app.time, |m| ax.t(m.x));
                 app.add_caption(at);
             }
-            None => app.doc.sel = None,
+            None => group::empty(app, ui, &resp, ax),
         }
     }
     if app.doc.caption().is_some() {
@@ -395,6 +413,18 @@ fn drag(app: &mut App, ui: &Ui, resp: &Response, zone: Rect, ax: Axis) {
         let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
         let all = list(app);
         let found = press.and_then(|m| grip(&spans(&all, ax, zone), m.x));
+        if found.is_none() {
+            group::empty(app, ui, resp, ax);
+        }
+        if let Some((i, Part::Body)) = found {
+            let s = &all[i];
+            if app.doc.sel != Some(s.id) {
+                app.doc.piece = s.piece;
+            }
+            if group::take(app, ui, resp, s.id) {
+                return;
+            }
+        }
         if let (Some((i, part)), Some(track)) = (found, app.doc.project.captions.clone()) {
             let s = &all[i];
             let at = if part == Part::Side(Edge::End) { s.end } else { s.start };
@@ -441,6 +471,10 @@ fn drag(app: &mut App, ui: &Ui, resp: &Response, zone: Rect, ax: Axis) {
 
 /// Menu du clic droit sur un sous-titre, commun à la piste, à la liste et à l'image.
 pub fn menu(app: &mut App, ui: &mut Ui) {
+    if app.doc.crowd() {
+        return group::menu(app, ui);
+    }
+    let link = group::link_act(app);
     ui.set_min_width(210.0);
     let Some(s) = app.doc.shown() else { return };
     let ctx = ui.ctx().clone();
@@ -454,6 +488,9 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     item("Corriger le texte", &mut |a| a.edit_caption(&s, None));
     item("Réécouter", &mut |a| a.hear_caption(&s));
     item(&say("Couper à la tête de lecture (Ctrl+K)"), &mut |a| a.split());
+    if let Some((name, f)) = link {
+        item(&name, &mut |a| f(a));
+    }
     item("Fusionner avec le suivant", &mut |a| a.join_captions());
     item("Copier", &mut |a| a.copy(&ctx));
     if own {
