@@ -12,9 +12,10 @@ use crate::model::*;
 use crate::paper::{self, MountStyle, TAPE};
 use crate::presets::*;
 use crate::relief::Lit;
+use crate::steady::{self, Calm};
 use crate::text::{LAYOUTS, Layout};
 use crate::texture;
-use crate::video::{Shot, Video};
+use crate::video::{Homo, Laid, Shot, Video};
 use std::sync::{Arc, LazyLock};
 use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Transform};
 
@@ -34,7 +35,7 @@ pub enum Paint {
 pub enum Geom {
     Path(Arc<Path>, bool),
     /// `part` : portion montrée (gauche, haut, droite, bas). `edge` : contour qui la découpe. `relief` : sa lumière.
-    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook, part: [f32; 4], edge: Option<Arc<Path>>, relief: Option<Lit> },
+    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook, part: [f32; 4], hold: Option<Homo>, edge: Option<Arc<Path>>, relief: Option<Lit> },
 }
 
 #[derive(Clone)]
@@ -281,13 +282,19 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                 let (x, y) = (window.w() * s.x * fx.sx / pw, window.h() * s.y * fx.sy / ph);
                 view.pen() * x.abs().max(y.abs())
             };
+            let mut hold = None;
             let asset = match &i.video {
                 None => p.assets.get(&i.asset).map(|a| if i.light && i.wipe.is_none() { a.bright().unwrap_or(a) } else { a }).map(|a| match view.pictures {
                     Pictures::Skip => a.clone(),
                     _ => a.shown(&i.cut, i.wipe.as_ref(), scale(a.image.width(), a.image.height())),
                 }),
                 Some(take) => p.videos.get(&i.asset).map(|v| {
-                    moment(v, take.shot(t, v.duration), scale(v.width, v.height), view.pictures, i)
+                    // Stabilisée, l'image est un peu agrandie.
+                    let calm = steady::plan(p, l);
+                    let k = calm.as_ref().map_or(1.0, |c| c.zoom as f32);
+                    let (a, h) = moment(v, take.shot(t, v.duration), scale(v.width, v.height) * k, view.pictures, i, calm.as_deref());
+                    hold = h;
+                    a
                 }),
             };
             if let Some(asset) = asset {
@@ -327,7 +334,7 @@ pub fn build(p: &Project, l: &Layer, t: f64, view: View) -> Vec<Item> {
                 }
                 if there > 0.0 {
                     let relief = i.relief.as_ref().map(|r| r.at(t, &c.base));
-                    let g = Geom::Image { asset, radius, look: i.look.clone(), part, edge, relief };
+                    let g = Geom::Image { asset, radius, look: i.look.clone(), part, hold, edge, relief };
                     put(g, Color::WHITE.alpha((255.0 * there).round() as u8), window, &mut out);
                 }
                 if let Some(a) = sketch {
@@ -381,7 +388,7 @@ pub fn picture_at(l: &Layer, t: f64, size: (f32, f32), p: Pt) -> Option<Pt> {
 }
 
 /// Image d'une vidéo, ou un motif gris quand son fichier manque.
-fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures, i: &ImageProps) -> Arc<Asset> {
+fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures, i: &ImageProps, calm: Option<&Calm>) -> Laid {
     static GRAY: LazyLock<Arc<Asset>> = LazyLock::new(|| {
         let mut pm = tiny_skia::Pixmap::new(320, 180).unwrap();
         for (i, c) in pm.data_mut().chunks_exact_mut(4).enumerate() {
@@ -391,11 +398,11 @@ fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures, i: &ImageProps)
         Arc::new(Asset::plain(pm))
     });
     let found = match pictures {
-        Pictures::Exact => v.picture_cut(shot, scale, &i.cut, i.wipe.as_ref()),
-        Pictures::Light => v.sketch_cut(shot, scale, &i.cut, i.wipe.as_ref()),
+        Pictures::Exact => v.held_picture(shot, scale, &i.cut, i.wipe.as_ref(), calm),
+        Pictures::Light => v.held_sketch(shot, scale, &i.cut, i.wipe.as_ref(), calm),
         Pictures::Skip => None,
     };
-    found.unwrap_or_else(|| GRAY.clone())
+    found.unwrap_or_else(|| (GRAY.clone(), None))
 }
 
 /// Découpage le plus fin demandé par les animations en cours.
@@ -840,7 +847,7 @@ fn banner_items(c: &Ctx, b: &BannerProps, logo: Option<&Arc<Asset>>, out: &mut V
                     let (u, v) = ((1.0 - (h / w).min(1.0)) / 2.0, (1.0 - (w / h).min(1.0)) / 2.0);
                     (p.area, p.area.w() / 2.0, [u, v, 1.0 - u, 1.0 - v])
                 };
-                put(Geom::Image { asset: a.clone(), radius, look, part, edge: None, relief: None }, Paint::Solid(Color::WHITE), area);
+                put(Geom::Image { asset: a.clone(), radius, look, part, hold: None, edge: None, relief: None }, Paint::Solid(Color::WHITE), area);
             }
             tone => {
                 let paint = match tone {
@@ -1098,7 +1105,7 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
         let deep = if d.style == DecorStyle::Wall { 0.12 } else { 0.62 };
         let look = PhotoLook { tone: PhotoTone::Duo, light: c1, dark: if two { c2 } else { c1.shade(deep) }, ..Default::default() };
         let part = texture::piece(w, h, 1.0 / (u * d.scale.max(0.05)), seed);
-        let g = Geom::Image { asset, radius: 0.0, look, part, edge: None, relief: None };
+        let g = Geom::Image { asset, radius: 0.0, look, part, hold: None, edge: None, relief: None };
         push(c, g, Paint::Solid(c1), c.area, c.area, c.area, &Fx { alpha: fx.alpha * c1.a as f32 / 255.0, ..fx }, 0.0, out);
         return;
     }

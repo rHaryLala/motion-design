@@ -1,7 +1,7 @@
 //! De combien le décor a bougé entre deux images : la transformation d'un plan vu par une caméra qui se déplace,
 //! trouvée en superposant directement les deux images, du flou au net.
 
-use super::super::spot::Gray;
+use super::spot::Gray;
 
 /// Points gardés dans chaque case de l'image, et nombre de cases en largeur.
 const CELLS: usize = 40;
@@ -56,6 +56,61 @@ impl Homo {
             (a.0 - b.0).hypot(a.1 - b.1)
         };
         [(-0.4, -0.4), (0.4, -0.4), (-0.4, 0.4), (0.4, 0.4)].iter().map(|(x, y)| at(*x, y * tall)).sum::<f64>() / 4.0
+    }
+}
+
+/// Déplacement, rotation et agrandissement, dans les mêmes unités.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sim {
+    /// Taille × (cosinus, sinus).
+    pub a: f64,
+    pub b: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Sim {
+    pub const SAME: Sim = Sim { a: 1.0, b: 0.0, x: 0.0, y: 0.0 };
+
+    pub fn map(&self, x: f64, y: f64) -> (f64, f64) {
+        (self.a * x - self.b * y + self.x, self.b * x + self.a * y + self.y)
+    }
+
+    /// `self` après `o`.
+    pub fn after(&self, o: &Sim) -> Sim {
+        let (x, y) = self.map(o.x, o.y);
+        Sim { a: self.a * o.a - self.b * o.b, b: self.b * o.a + self.a * o.b, x, y }
+    }
+
+    pub fn back(&self) -> Sim {
+        let k = 1.0 / (self.a * self.a + self.b * self.b).max(1e-12);
+        let (a, b) = (self.a * k, -self.b * k);
+        Sim { a, b, x: -(a * self.x - b * self.y), y: -(b * self.x + a * self.y) }
+    }
+
+    /// La même, faite par une caméra qui tourne au lieu de glisser. `bow` : 1 / (focale en largeurs d'image)². Nul, rien
+    /// ne change.
+    pub fn bent(&self, bow: f64) -> Homo {
+        let (p, q) = (-bow * self.x, -bow * self.y);
+        Homo([self.a, -self.b, self.x, self.b, self.a, self.y, p * self.a + q * self.b, q * self.a - p * self.b, 1.0])
+    }
+}
+
+/// Points où l'on compare deux transformations, en part de la largeur, et leur carré moyen.
+const GRID: [f64; 5] = [-0.4, -0.2, 0.0, 0.2, 0.4];
+pub const SPREAD: f64 = 0.08;
+
+impl Homo {
+    /// Déplacement, rotation et agrandissement qui s'en approchent le plus sur une image haute de `tall` largeurs.
+    pub fn sim(&self, tall: f64) -> Sim {
+        let (mut x, mut y, mut a, mut b, mut all) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for (u, v) in GRID.iter().flat_map(|v| GRID.map(|u| (u, v * tall))) {
+            let (p, q) = self.map(u, v);
+            (x, y) = (x + p / 25.0, y + q / 25.0);
+            (a, b) = (a + u * p + v * q, b + u * q - v * p);
+            all += u * u + v * v;
+        }
+        Sim { a: a / all, b: b / all, x, y }
     }
 }
 
@@ -126,11 +181,17 @@ impl Anchor {
 
     /// Superpose cette référence à `g`, en partant de `guess`. `weight` : comme pour la référence, dans l'image `g`.
     pub fn fit(&self, g: &Gray, guess: Homo, weight: impl Fn(f32, f32) -> f32) -> Fit {
+        self.settle(g, guess, usize::MAX, |x, y, _| weight(x, y))
+    }
+
+    /// La même chose, sans regarder plus flou que `top` moitiés. `weight` connaît aussi le point de la référence, en
+    /// proportion de la largeur depuis le milieu.
+    fn settle(&self, g: &Gray, guess: Homo, top: usize, weight: impl Fn(f32, f32, (f32, f32)) -> f32) -> Fit {
         let (fw, fh) = g.size();
         let mut to = guess;
         let (mut gain, mut base) = (1.0f64, 0.0f64);
         let mut fit = Fit { to, good: 0.0, seen: 0.0 };
-        for (rank, dots) in &self.levels {
+        for (rank, dots) in self.levels.iter().filter(|l| l.0 <= top) {
             let Some(l) = g.levels.get(*rank) else { continue };
             let scale = (1 << rank) as f32;
             let (w, h) = (fw / scale, fh / scale);
@@ -150,7 +211,7 @@ impl Anchor {
                         if x < 1.0 || y < 1.0 || x > w - 2.0 || y > h - 2.0 {
                             continue;
                         }
-                        let k = d.weight * weight(x * scale, y * scale);
+                        let k = d.weight * weight(x * scale, y * scale, (d.x, d.y));
                         if k > 0.0 {
                             found.push((l.at(x - 0.5, y - 0.5) - (gain as f32 * d.v + base as f32), k, d));
                         }
@@ -202,6 +263,157 @@ impl Anchor {
             }
         }
         Fit { to, ..fit }
+    }
+}
+
+/// Morceaux de l'image qui votent, sur le grand côté et sur le petit.
+const VOTES: (usize, usize) = (8, 5);
+/// Écart sous lequel deux morceaux sont d'accord, en part de la largeur.
+const AGREE: f64 = 0.0012;
+/// Part du dessin d'un morceau qui doit se retrouver pour qu'il vote.
+const LIKE: f32 = 0.6;
+
+/// Avis de chaque morceau de la référence.
+pub struct Ballot {
+    pub to: Homo,
+    /// Morceaux d'accord avec `to`, de 0 à 1 ; nul pour ceux qui n'ont rien à dire.
+    pub votes: Vec<f32>,
+    /// Somme de ces accords, et nombre de morceaux qui ont un avis.
+    pub score: f32,
+    pub heard: usize,
+    /// La même somme, où ceux de la fois d'avant comptent davantage.
+    pub weight: f32,
+}
+
+impl Anchor {
+    /// Le décor bouge d'un bloc ; ce qui bouge dedans, non. Chaque morceau de l'image dit où il est allé, et la
+    /// transformation qui met d'accord le plus de monde l'emporte, quelle que soit la netteté de chacun.
+    /// `faith` : accords de la fois d'avant, s'il y en a. Devant des arbres proches et des collines lointaines, la
+    /// caméra bouge de deux façons à la fois : autant suivre toujours les mêmes.
+    pub fn vote(&self, g: &Gray, guess: &Homo, faith: &[f32]) -> Ballot {
+        let (fw, fh) = g.size();
+        let (nx, ny) = if fw >= fh { VOTES } else { (VOTES.1, VOTES.0) };
+        let tall = fh / fw;
+        let zone = |x: f32, y: f32| {
+            let i = ((x + 0.5) * nx as f32) as usize;
+            let j = ((y / tall + 0.5) * ny as f32) as usize;
+            j.min(ny - 1) * nx + i.min(nx - 1)
+        };
+        let m = guess.0.map(|v| v as f32);
+        // Déplacement de chaque morceau après `guess`, en part de la largeur, et où il se trouve.
+        let mut moves: Vec<Option<(f32, f32)>> = vec![Some((0.0, 0.0)); nx * ny];
+        let mut spots = vec![(0.0f64, 0.0f64); nx * ny];
+        let fine: Vec<_> = self.levels.iter().filter(|l| l.0 <= 2).collect();
+        for (turn, (rank, dots)) in fine.iter().enumerate() {
+            let Some(l) = g.levels.get(*rank) else { continue };
+            let (w, h) = (l.w as f32, l.h as f32);
+            let mut groups: Vec<Vec<(f32, f32, &Dot)>> = vec![Vec::new(); nx * ny];
+            for d in dots {
+                let z = m[6] * d.x + m[7] * d.y + m[8];
+                if z > 0.05 {
+                    let at = ((m[0] * d.x + m[1] * d.y + m[2]) / z, (m[3] * d.x + m[4] * d.y + m[5]) / z);
+                    groups[zone(d.x, d.y)].push((at.0, at.1, d));
+                }
+            }
+            for (n, group) in groups.iter().enumerate() {
+                let Some(mut at) = moves[n] else { continue };
+                let mut sure = false;
+                for _ in 0..4 {
+                    let seen: Vec<(f32, &Dot)> = group.iter().filter_map(|(x, y, d)| {
+                        let (x, y) = ((x + at.0 + 0.5) * w - 0.5, (y + at.1) * w + h / 2.0 - 0.5);
+                        (x > 0.0 && y > 0.0 && x < w - 1.0 && y < h - 1.0).then(|| (l.at(x, y) - d.v, *d))
+                    }).collect();
+                    if seen.len() < 10 {
+                        sure = false;
+                        break;
+                    }
+                    let middle = |v: &mut Vec<f32>| {
+                        let k = v.len() / 2;
+                        *v.select_nth_unstable_by(k, f32::total_cmp).1
+                    };
+                    let base = middle(&mut seen.iter().map(|s| s.0).collect());
+                    let rest = middle(&mut seen.iter().map(|s| (s.0 - base).abs()).collect());
+                    let mid = middle(&mut seen.iter().map(|s| s.1.v).collect());
+                    let ink = middle(&mut seen.iter().map(|s| (s.1.v - mid).abs()).collect());
+                    let s = (rest * 1.5).max(1.0);
+                    let (mut a, mut b, mut c, mut u, mut v) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                    for (r, d) in &seen {
+                        let r = r - base;
+                        let k = 1.0 / (1.0 + (r / (2.0 * s)).powi(2)).powi(2);
+                        let (gx, gy) = (d.slope[2], d.slope[5]);
+                        (a, b, c) = (a + k * gx * gx, b + k * gx * gy, c + k * gy * gy);
+                        (u, v) = (u + k * gx * r, v + k * gy * r);
+                    }
+                    let det = a * c - b * b;
+                    // Un bord droit ne dit rien du mouvement qui le suit.
+                    let least = (a + c) / 2.0 - ((a - c).powi(2) / 4.0 + b * b).sqrt();
+                    sure = rest <= LIKE * ink && least > 0.0 && s / least.sqrt() < 1.5 * AGREE as f32;
+                    if det <= 1e-6 * a * c || det <= 0.0 {
+                        sure = false;
+                        break;
+                    }
+                    let (dx, dy) = (-(c * u - b * v) / det, -(a * v - b * u) / det);
+                    let most = 3.0 / w;
+                    let k = (most / dx.hypot(dy).max(1e-9)).min(1.0);
+                    at = (at.0 + dx * k, at.1 + dy * k);
+                    if dx.hypot(dy) * w < 0.02 {
+                        break;
+                    }
+                }
+                let last = turn + 1 == fine.len();
+                moves[n] = (sure || !last).then_some(at);
+                if last && sure {
+                    let k = group.len() as f64;
+                    spots[n] = group.iter().fold((0.0, 0.0), |t, p| (t.0 + p.0 as f64 / k, t.1 + p.1 as f64 / k));
+                }
+            }
+        }
+        // Chaque couple de morceaux propose un déplacement, une rotation et une taille.
+        let own: Vec<(usize, (f64, f64), (f64, f64))> = moves.iter().enumerate()
+            .filter_map(|(n, d)| d.map(|d| (n, spots[n], (spots[n].0 + d.0 as f64, spots[n].1 + d.1 as f64)))).collect();
+        let votes = |s: &Sim| -> Vec<f32> {
+            let mut all = vec![0.0; nx * ny];
+            for (n, a, b) in &own {
+                let (x, y) = s.map(a.0, a.1);
+                all[*n] = (1.0 - ((x - b.0).hypot(y - b.1) / AGREE).powi(2)).max(0.0) as f32;
+            }
+            all
+        };
+        let score = |s: &Sim| votes(s).iter().enumerate().map(|(n, v)| v * (1.0 + faith.get(n).unwrap_or(&0.0))).sum::<f32>();
+        let mut best = (score(&Sim::SAME), Sim::SAME);
+        for (i, p) in own.iter().enumerate() {
+            for q in &own[i + 1..] {
+                let (dx, dy) = (q.1.0 - p.1.0, q.1.1 - p.1.1);
+                let far = dx * dx + dy * dy;
+                if far < 0.04 {
+                    continue;
+                }
+                let (ex, ey) = (q.2.0 - p.2.0, q.2.1 - p.2.1);
+                let (a, b) = ((ex * dx + ey * dy) / far, (ey * dx - ex * dy) / far);
+                let s = Sim { a, b, x: (p.2.0 + q.2.0) / 2.0, y: (p.2.1 + q.2.1) / 2.0 };
+                let (cx, cy) = ((p.1.0 + q.1.0) / 2.0, (p.1.1 + q.1.1) / 2.0);
+                let s = Sim { x: s.x - a * cx + b * cy, y: s.y - b * cx - a * cy, ..s };
+                let k = score(&s);
+                if k > best.0 + 1e-3 {
+                    best = (k, s);
+                }
+            }
+        }
+        let small = best.1;
+        let votes = votes(&small);
+        Ballot { to: small.bent(0.0).after(guess), score: votes.iter().sum(), weight: best.0, votes, heard: own.len() }
+    }
+
+    /// Superposition précise, d'après les seuls morceaux qui sont d'accord.
+    pub fn refine(&self, g: &Gray, b: &Ballot) -> Fit {
+        let (fw, fh) = g.size();
+        let (nx, ny) = if fw >= fh { VOTES } else { (VOTES.1, VOTES.0) };
+        let tall = fh / fw;
+        self.settle(g, b.to, 1, |_, _, (x, y)| {
+            let i = ((x + 0.5) * nx as f32) as usize;
+            let j = ((y / tall + 0.5) * ny as f32) as usize;
+            b.votes[j.min(ny - 1) * nx + i.min(nx - 1)]
+        })
     }
 }
 
@@ -262,6 +474,21 @@ mod tests {
         let (x, y) = m.pixels(200, 100).map(60.0, 80.0);
         let (u, v) = m.map(60.0 / 200.0 - 0.5, 30.0 / 200.0);
         assert!((x - (u + 0.5) * 200.0).abs() < 1e-6 && (y - (v * 200.0 + 50.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_turning_camera_is_told_from_a_sliding_one() {
+        let s = Sim { a: 1.02 * 0.05f64.cos(), b: 1.02 * 0.05f64.sin(), x: 0.03, y: -0.02 };
+        let t = s.after(&s.back());
+        assert!((t.a - 1.0).abs() < 1e-12 && t.b.abs() + t.x.abs() + t.y.abs() < 1e-12);
+        let same = |a: Sim, b: Sim| (a.a - b.a).abs() + (a.b - b.b).abs() + (a.x - b.x).abs() + (a.y - b.y).abs();
+        assert!(same(s.bent(0.0).sim(0.56), s) < 1e-12);
+        // Une vraie rotation autour de l'axe vertical, avec une focale de 0,8 largeur.
+        let (f, r) = (0.8f64, 0.03f64);
+        let turn = Homo([r.cos(), 0.0, f * r.sin(), 0.0, 1.0, 0.0, -r.sin() / f, 0.0, r.cos()]).tidy();
+        let own = Sim { x: f * r.tan(), ..Sim::SAME };
+        assert!(own.bent(1.0 / (f * f)).far(&turn, 0.56) < 3e-4, "{}", own.bent(1.0 / (f * f)).far(&turn, 0.56));
+        assert!(own.bent(0.0).far(&turn, 0.56) > 2e-3);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Vidéos importées : ouverture du fichier et image à un instant donné.
 //! Le fichier reste à sa place sur le disque ; rien n'en est copié dans le projet.
 
+mod align;
 mod book;
 mod color;
 mod decode;
@@ -12,13 +13,18 @@ mod mkv;
 mod mp4;
 mod path;
 mod spot;
+mod sway;
 mod trail;
 mod wipe;
 
+pub use align::Homo;
+pub use align::Sim;
 pub use book::For;
 pub use light::Light;
 pub use matte::Matte;
 pub use path::{Held, Mark, Paths, Quest};
+pub use sway::Sway;
+pub use sway::Sweep;
 pub use trail::{Place, Reach, Trail};
 pub use wipe::Wiper;
 
@@ -27,6 +33,7 @@ use crate::center::Figure;
 use crate::model::Asset;
 use crate::pace::Paced;
 use crate::ramp::Pace;
+use crate::steady::Calm;
 use crate::studio::Care;
 use decode::{Planes, Reader};
 use index::{Index, SoundOnly, Tint};
@@ -78,6 +85,8 @@ struct Opened {
     paths: OnceLock<path::Handle>,
     /// Ce qu'on en efface.
     wipers: wipe::Wipers,
+    /// Le mouvement de la caméra.
+    sway: OnceLock<book::Handle<Sway>>,
     sound: OnceLock<Result<Arc<Audio>, String>>,
     /// Le son aux vitesses utilisées dans le projet.
     paces: Mutex<Vec<Arc<Paced>>>,
@@ -190,6 +199,7 @@ impl Video {
             trail: OnceLock::new(),
             paths: OnceLock::new(),
             wipers: wipe::Wipers::new(path, index.clone(), tint),
+            sway: OnceLock::new(),
             sound: OnceLock::new(),
             paces: Mutex::default(),
             pacing: AtomicBool::new(false),
@@ -255,34 +265,49 @@ impl Video {
 
     /// Même image, sans ce qu'on y efface ni son fond.
     pub fn picture_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut, wipe: Option<&Wipe>) -> Option<Arc<Asset>> {
+        self.held_picture(shot.into(), scale, cut, wipe, None).map(|p| p.0)
+    }
+
+    /// Même image, et ce qui la redresse quand la vidéo est stabilisée.
+    pub(crate) fn held_picture(&self, shot: Shot, scale: f32, cut: &Cut, wipe: Option<&Wipe>, calm: Option<&Calm>) -> Option<Laid> {
         let f = self.file.as_ref()?;
         let shrink = (1.0 / scale.max(1e-4)).log2().floor().clamp(0.0, 5.0) as u32;
-        let one = |n: usize| Some(f.trim(f.clean(self.exact(f, n, shrink)?, n, wipe), n, 1.0, cut));
-        match f.ranks(shot.into()) {
-            (a, None) => one(a),
-            (a, Some((b, k))) => melt(one(a)?, one(b)?, k),
+        let one = |n: usize| Some((n, f.trim(f.clean(self.exact(f, n, shrink)?, n, wipe), n, 1.0, cut)));
+        match f.ranks(shot) {
+            (a, None) => Some(alone(one(a)?, calm)),
+            (a, Some((b, k))) => pair(one(a)?, one(b)?, k, calm),
         }
     }
 
     /// Même image, prise dans la copie légère si elle est prête ou en préparation.
     pub fn sketch(&self, shot: impl Into<Shot>, scale: f32) -> Option<Arc<Asset>> {
-        self.sketch_cut(shot, scale, &Cut::default(), None)
+        self.held_sketch(shot.into(), scale, &Cut::default(), None, None).map(|p| p.0)
     }
 
-    pub fn sketch_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut, wipe: Option<&Wipe>) -> Option<Arc<Asset>> {
-        let (f, shot) = (self.file.as_ref()?, shot.into());
-        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.picture_cut(shot, scale, cut, wipe) };
+    pub(crate) fn held_sketch(&self, shot: Shot, scale: f32, cut: &Cut, wipe: Option<&Wipe>, calm: Option<&Calm>) -> Option<Laid> {
+        let f = self.file.as_ref()?;
+        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.held_picture(shot, scale, cut, wipe, calm) };
         let one = |n: usize| {
             let (n, a) = l.picture(n)?;
             let small = scale * self.width as f32 / a.image.width() as f32;
-            Some(f.trim(f.clean(a, n, wipe), n, small, cut))
+            Some((n, f.trim(f.clean(a, n, wipe), n, small, cut)))
         };
         let two = shot.soft.and_then(|speed| {
             let (a, b) = l.around(f.index.begun(shot.t))?;
             let k = f.index.share(a, b, shot.t, speed, f.index.usual.max(1.0 / light::FPS));
-            (k > FAINT).then(|| if k < 1.0 - FAINT { melt(one(a)?, one(b)?, k) } else { one(b) })
+            (k > FAINT).then(|| if k < 1.0 - FAINT { pair(one(a)?, one(b)?, k, calm) } else { Some(alone(one(b)?, calm)) })
         });
-        two.unwrap_or_else(|| one(f.index.at(shot.t))).or_else(|| Some(f.poster.clone()))
+        two.unwrap_or_else(|| Some(alone(one(f.index.at(shot.t))?, calm))).or_else(|| Some((f.poster.clone(), None)))
+    }
+
+    /// Rang de l'image montrée à cet instant, et de la suivante avec sa part quand elles se fondent.
+    pub(crate) fn pair(&self, shot: Shot) -> Option<(usize, Option<(usize, f32)>)> {
+        Some(self.file.as_ref()?.ranks(shot))
+    }
+
+    /// Rang de l'image montrée à l'instant `t`.
+    pub fn rank(&self, t: f64) -> u32 {
+        self.file.as_ref().map_or(0, |f| f.index.at(t) as u32)
     }
 
     /// Rangs des images qui servent à montrer cet instant.
@@ -327,7 +352,7 @@ impl Video {
     }
 
     /// Instant de l'image de rang `n`.
-    pub(crate) fn moment(&self, n: u32) -> f64 {
+    pub fn moment(&self, n: u32) -> f64 {
         self.file.as_ref().map_or(0.0, |f| f.index.pts(n as usize))
     }
 
@@ -416,9 +441,9 @@ impl Video {
     }
 
     /// Où est, à cet instant, l'objet désigné par ces points. Entre deux images d'un ralenti, entre les deux.
-    pub fn held(&self, marks: &[Mark], shot: impl Into<Shot>) -> Option<Held> {
+    pub fn held(&self, marks: &[Mark], shot: impl Into<Shot>, calm: Option<&Calm>) -> Option<Held> {
         let (shot, p) = (shot.into(), self.paths()?);
-        let h = self.peek(marks, shot)?;
+        let h = self.peek(marks, shot, calm)?;
         if !h.sure && p.error().is_none() {
             let late = self.ranks(shot).map(|n| n as usize).filter(|n| p.at(marks, *n).is_some_and(|h| !h.sure));
             late.for_each(|n| wish(Want::Path(Arc::clone(p), marks.into(), n)));
@@ -427,12 +452,52 @@ impl Video {
     }
 
     /// La même chose, sans demander la suite du calcul.
-    pub(crate) fn peek(&self, marks: &[Mark], shot: Shot) -> Option<Held> {
+    pub(crate) fn peek(&self, marks: &[Mark], shot: Shot, calm: Option<&Calm>) -> Option<Held> {
         let (f, p) = (self.file.as_ref()?, self.paths()?);
+        let at = |n: usize| match calm {
+            Some(c) => p.laid(marks, n, |n, at| c.shown(n, at)),
+            None => p.at(marks, n),
+        };
         match f.ranks(shot) {
-            (a, None) => p.at(marks, a),
-            (a, Some((b, k))) => Some(p.at(marks, a)?.mix(&p.at(marks, b)?, k)),
+            (a, None) => at(a),
+            (a, Some((b, k))) => Some(at(a)?.mix(&at(b)?, k)),
         }
+    }
+
+    /// Étudie en tâche de fond le mouvement de la caméra, de telle à telle image pour chaque passage.
+    pub fn find_sway(&self, who: For, spans: &[(u32, u32)], start: Option<u32>, dir: Option<&Path>) {
+        let Some(f) = &self.file else { return };
+        if !spans.is_empty() || f.sway.get().is_some() {
+            f.sway.get_or_init(|| self.new_sway(f, dir)).need(who, spans, start);
+        }
+    }
+
+    fn new_sway(&self, f: &Opened, dir: Option<&Path>) -> book::Handle<Sway> {
+        Sway::new(&self.path, f.index.clone(), (self.width, self.height), dir)
+    }
+
+    fn sway(&self) -> Option<&Arc<Sway>> {
+        self.file.as_ref()?.sway.get().map(|s| &**s)
+    }
+
+    /// Part de l'étude déjà faite. Rien quand il n'y a plus rien à attendre.
+    pub fn sway_progress(&self, who: For) -> Option<f32> {
+        self.sway()?.progress(who)
+    }
+
+    /// Pourquoi la vidéo ne peut pas être stabilisée.
+    pub fn sway_error(&self) -> Option<&str> {
+        self.sway()?.error()
+    }
+
+    /// Mouvement de la caméra de telle à telle image. Rien tant que l'étude n'est pas finie.
+    pub fn sweep(&self, span: (u32, u32)) -> Option<Sweep> {
+        let s = self.sway()?;
+        let all = s.sweep(span);
+        if all.is_none() && s.error().is_none() {
+            wish(Want::Sway(Arc::clone(s), span));
+        }
+        all
     }
 
     /// Efface en tâche de fond ce qui est peint, avec chacun de ces réglages, de telle à telle image.
@@ -660,6 +725,7 @@ impl Video {
         f.matte.get_or_init(|| Matte::new(&self.path, f.index.clone(), f.tint, f.sight, Some(dir)));
         f.trail.get_or_init(|| self.new_trail(f, Some(dir)));
         f.paths.get_or_init(|| Paths::new(&self.path, f.index.clone(), Some(dir)));
+        f.sway.get_or_init(|| self.new_sway(f, Some(dir)));
         f.wipers.keep_in(dir);
         let light = Light::start(&self.path, f.index.clone(), f.tint, dir);
         _ = f.light.set(light);
@@ -752,6 +818,48 @@ impl Opened {
             _ => (a, Some((a + 1, k))),
         }
     }
+}
+
+/// Une image à dessiner, et où y prendre chaque point montré quand la vidéo est stabilisée.
+pub(crate) type Laid = (Arc<Asset>, Option<Homo>);
+
+fn alone((n, a): (usize, Arc<Asset>), calm: Option<&Calm>) -> Laid {
+    (a, calm.map(|c| c.at(n)))
+}
+
+/// Deux images qui se fondent. La caméra a bougé de l'une à l'autre : la seconde se remet d'abord sur la première.
+fn pair((n, a): (usize, Arc<Asset>), (m, b): (usize, Arc<Asset>), k: f32, calm: Option<&Calm>) -> Option<Laid> {
+    let Some(c) = calm.filter(|_| n != m) else { return Some((melt(a, b, k)?, calm.map(|c| c.at(n)))) };
+    let b = lay_over(&b, &c.at(m).after(&c.at(n).back()));
+    Some((melt(a, b, k)?, Some(c.at(n))))
+}
+
+/// L'image dont chaque point est pris là où `to` l'envoie.
+fn lay_over(a: &Asset, to: &Homo) -> Arc<Asset> {
+    let src = &a.image;
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let m = to.pixels(w, h).0;
+    let mut pm = src.clone();
+    let from = src.data();
+    for (y, row) in pm.data_mut().chunks_exact_mut(w * 4).enumerate() {
+        for (x, d) in row.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (x as f64 + 0.5, y as f64 + 0.5);
+            let z = m[6] * x + m[7] * y + m[8];
+            let u = (((m[0] * x + m[1] * y + m[2]) / z - 0.5) as f32).clamp(0.0, w as f32 - 1.001);
+            let v = (((m[3] * x + m[4] * y + m[5]) / z - 0.5) as f32).clamp(0.0, h as f32 - 1.001);
+            let (i, j) = (u as usize, v as usize);
+            let (u, v) = (u - i as f32, v - j as f32);
+            let p = |k: usize, c: usize| from[k * 4 + c] as f32;
+            let k = j * w + i;
+            let (right, down) = ((i + 1 < w) as usize, if j + 1 < h { w } else { 0 });
+            for c in 0..4 {
+                let top = p(k, c) + (p(k + right, c) - p(k, c)) * u;
+                let low = p(k + down, c) + (p(k + down + right, c) - p(k + down, c)) * u;
+                d[c] = (top + (low - top) * v + 0.5) as u8;
+            }
+        }
+    }
+    Arc::new(Asset::plain(pm))
 }
 
 /// Mélange deux images de même taille ; `k` est la part de la seconde.

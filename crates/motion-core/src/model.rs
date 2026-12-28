@@ -6,6 +6,7 @@ use crate::banner::BannerProps;
 use crate::camera::Camera;
 use crate::captions::{Source, Track};
 use crate::center::Center;
+use crate::steady::Steady;
 use crate::cut::{Brain, Cut, CutMode, Mask, Net, Touch};
 use crate::follow::{self, Follow};
 use crate::label::LabelProps;
@@ -28,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 18;
+pub const FORMAT_VERSION: u32 = 19;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -558,6 +559,9 @@ pub struct ImageProps {
     /// Son sujet reste au milieu.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center: Option<Center>,
+    /// La caméra ne tremble plus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steady: Option<Steady>,
     /// Partie montrée, une fois le sujet ramené au milieu. Calculée à chaque image.
     #[serde(skip)]
     pub view: Option<[f32; 4]>,
@@ -573,7 +577,7 @@ pub struct BackOf {
 impl ImageProps {
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, view: None }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, steady: None, view: None }
     }
 }
 
@@ -2676,6 +2680,7 @@ impl Project {
                     Kind::Banner(p) => p.sanitize(),
                     Kind::Image(i) => {
                         i.center.iter_mut().for_each(Center::sanitize);
+                        i.steady.iter_mut().for_each(Steady::sanitize);
                         i.wipe.iter_mut().for_each(Wipe::sanitize);
                     }
                     // Il ne bouge ni avec la caméra, ni avec un objet suivi.

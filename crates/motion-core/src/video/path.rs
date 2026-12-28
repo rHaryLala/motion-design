@@ -118,6 +118,8 @@ struct Way {
     first: usize,
     /// Jamais vide.
     held: Vec<Held>,
+    /// Les mêmes places avant d'être lissées.
+    raw: Vec<(f32, f32)>,
     /// Avant et après : vrai si l'objet n'y est plus, faux si on ne sait pas encore.
     closed: [bool; 2],
 }
@@ -166,8 +168,9 @@ fn stand(turn: u8, p: (f32, f32)) -> (f32, f32) {
     lay(match turn { 1 => 3, 3 => 1, t => t }, p)
 }
 
-fn gray(p: &Planes) -> Gray {
-    let k = p.w.max(p.h).div_ceil(SIDE).max(1);
+/// Clarté d'une image, réduite pour que son plus grand côté ne dépasse pas `side`.
+pub(super) fn gray(p: &Planes, side: usize) -> Gray {
+    let k = p.w.max(p.h).div_ceil(side).max(1);
     let (w, h) = ((p.w / k).max(2), (p.h / k).max(2));
     fn shrink<T: Copy + Into<u32>>(d: &[T], p: &Planes, k: usize, w: usize, h: usize) -> Vec<u8> {
         let part = (k * k) as u32;
@@ -248,6 +251,19 @@ impl Paths {
         let h = w.held[i];
         // Au-delà de ce qui est trouvé, l'objet est là où on l'a vu en dernier.
         Some(if w.first + i == n { h } else { Held { sure: w.closed[(n > w.first) as usize], ..h } })
+    }
+
+    /// La même chose dans une vidéo stabilisée : `lay` dit où se montre un point d'une image. Le trajet est lissé une
+    /// fois redressé ; avant, le tremblement y serait pris pour une erreur.
+    pub fn laid(&self, marks: &[Mark], n: usize, lay: impl Fn(usize, (f32, f32)) -> (f32, f32)) -> Option<Held> {
+        let h = self.at(marks, n)?;
+        let w = self.way(marks)?;
+        let on = n.checked_sub(w.first).filter(|i| *i < w.held.len());
+        let (x, y) = match on {
+            Some(i) => bell(i, w.held.len(), CALM, |k| w.held[k].seen == 0.0, |k| lay(w.first + k, w.raw[k]).into()).into(),
+            None => lay(n, (h.x, h.y)),
+        };
+        Some(Held { x, y, ..h })
     }
 
     /// Vrai si l'aperçu n'a plus rien à attendre pour cette image.
@@ -393,7 +409,7 @@ impl Paths {
                     k += 1;
                 }
                 if n == j.root + k && k <= j.goal {
-                    if give.send((k, Some(gray(&p)))).is_err() {
+                    if give.send((k, Some(gray(&p, SIDE)))).is_err() {
                         return Ok(());
                     }
                     k += 1;
@@ -414,7 +430,7 @@ impl Paths {
             r.seek(first, SLACK)?;
             while let Some((n, p)) = r.next()? {
                 if (first..=last).contains(&n) {
-                    all[n - first] = Some(gray(&p));
+                    all[n - first] = Some(gray(&p, SIDE));
                 }
                 if n >= last {
                     break;
@@ -542,8 +558,8 @@ impl Paths {
             all.push(Frame { dot, known: true, sure: firm(after, goals[1], i + 1), post: false });
         }
         let unit = grown.get(&base).copied().unwrap_or(1.0).max(1e-3);
-        let held = settle(all, unit, (FADE / self.index.usual) as f32);
-        Some(Way { first: start, held, closed: [before.end, after.end] })
+        let (held, raw) = settle(all, unit, (FADE / self.index.usual) as f32);
+        Some(Way { first: start, held, raw, closed: [before.end, after.end] })
     }
 }
 
@@ -565,7 +581,7 @@ impl Dot {
 }
 
 /// Comble les manques, lisse, et prépare les fondus autour des passages cachés.
-fn settle(mut all: Vec<Frame>, unit: f32, fade: f32) -> Vec<Held> {
+fn settle(mut all: Vec<Frame>, unit: f32, fade: f32) -> (Vec<Held>, Vec<(f32, f32)>) {
     let n = all.len();
     blot(&mut all, (fade * 1.5) as usize);
     let mut dots: Vec<Dot> = Vec::with_capacity(n);
@@ -600,18 +616,7 @@ fn settle(mut all: Vec<Frame>, unit: f32, fade: f32) -> Vec<Held> {
     (0..n).for_each(|i| sweep(&mut far, i, &mut last));
     last = f32::MAX;
     (0..n).rev().for_each(|i| sweep(&mut far, i, &mut last));
-    let smooth = |i: usize, sigma: f32, get: fn(&Dot) -> f32| {
-        // Fenêtre toujours centrée : un mouvement régulier n'est ni retardé ni raccourci.
-        let room = i.min(n - 1 - i).min((sigma * 2.5) as usize);
-        let run = (1..=room).take_while(|k| !hidden[i - k] && !hidden[i + k]).count();
-        let (mut sum, mut all) = (get(&dots[i]), 1.0);
-        for k in 1..=run {
-            let w = (-0.5 * (k as f32 / sigma).powi(2)).exp();
-            sum += w * (get(&dots[i - k]) + get(&dots[i + k]));
-            all += 2.0 * w;
-        }
-        sum / all
-    };
+    let smooth = |i: usize, sigma: f32, get: fn(&Dot) -> f32| bell(i, n, sigma, |k| hidden[k], |k| [get(&dots[k])])[0];
     let one = |(i, f): (usize, &Frame)| Held {
         x: smooth(i, CALM, |d| d.x),
         y: smooth(i, CALM, |d| d.y),
@@ -619,7 +624,22 @@ fn settle(mut all: Vec<Frame>, unit: f32, fade: f32) -> Vec<Held> {
         seen: if hidden[i] { 0.0 } else { (far[i] / fade.max(1.0)).min(1.0) },
         sure: f.sure,
     };
-    all.iter().enumerate().map(one).collect()
+    (all.iter().enumerate().map(one).collect(), dots.iter().map(|d| (d.x, d.y)).collect())
+}
+
+/// Moyenne en cloche autour de la valeur `i`, parmi `n`, sans franchir celles qui sont cachées.
+fn bell<const N: usize>(i: usize, n: usize, sigma: f32, hidden: impl Fn(usize) -> bool, get: impl Fn(usize) -> [f32; N]) -> [f32; N] {
+    // Fenêtre toujours centrée : un mouvement régulier n'est ni retardé ni raccourci.
+    let room = i.min(n - 1 - i).min((sigma * 2.5) as usize);
+    let run = (1..=room).take_while(|k| !hidden(i - k) && !hidden(i + k)).count();
+    let (mut sum, mut all) = (get(i), 1.0);
+    for k in 1..=run {
+        let w = (-0.5 * (k as f32 / sigma).powi(2)).exp();
+        let (a, b) = (get(i - k), get(i + k));
+        (0..N).for_each(|c| sum[c] += w * (a[c] + b[c]));
+        all += 2.0 * w;
+    }
+    sum.map(|v| v / all)
 }
 
 /// Un objet entrevu entre deux passages cachés ferait clignoter le calque : il reste caché.
@@ -793,15 +813,15 @@ mod tests {
         // Vu, caché sept images, revu : le calque s'efface puis revient, et passe d'un côté à l'autre.
         let dot = |i: usize| Dot { x: i as f32 / 100.0, y: 0.5, scale: 2.0, seen: true };
         let all = |gap: usize| (0..60).map(|i| Frame { dot: (!(30..30 + gap).contains(&i)).then(|| dot(i)), known: true, sure: true, post: i == 3 }).collect();
-        let h = settle(all(7), 2.0, 6.0);
+        let h = settle(all(7), 2.0, 6.0).0;
         assert!(h[10].seen == 1.0 && h[24].seen == 1.0 && h[28].seen < 0.5 && h[33].seen == 0.0 && h[45].seen == 1.0);
         assert!(h.iter().enumerate().all(|(i, h)| (h.x - i as f32 / 100.0).abs() < 1e-4 && (h.scale - 1.0).abs() < 1e-4));
         // Entrevu un instant pendant qu'il est caché : cela ne se voit pas.
         let mut glimpse: Vec<Frame> = all(20);
         (38..42).for_each(|i| glimpse[i].dot = Some(dot(i)));
-        assert!(settle(glimpse, 2.0, 6.0)[30..50].iter().all(|h| h.seen == 0.0));
+        assert!(settle(glimpse, 2.0, 6.0).0[30..50].iter().all(|h| h.seen == 0.0));
         // Deux images manquées ne se voient pas.
-        assert!(settle(all(2), 2.0, 6.0).iter().all(|h| h.seen == 1.0));
+        assert!(settle(all(2), 2.0, 6.0).0.iter().all(|h| h.seen == 1.0));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use super::super::spot::Gray;
 use super::super::threads;
-use super::align::{Anchor, Homo};
+use crate::video::align::{Anchor, Homo};
 use super::film::{Film, Still};
 use crate::cut::fill::far;
 use crate::cut::{Touch, stroke};

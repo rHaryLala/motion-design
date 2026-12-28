@@ -12,6 +12,9 @@ noir ; `volet.mp4`, son début, où passe une barre noire.
 
 `sol.mp4` survole un sol tacheté ; `ombre.mp4` y ajoute une ombre douce, et `objet.mp4` un damier opaque, tous deux
 sur le chemin que donne `path`.
+
+`tremble.mp4` est filmé par une main qui tremble, comme le dit `hand` ; un rond rouge est peint sur le décor. À l'image 75,
+un tout autre plan. `tremble-telephone.mp4` est le même, tenu comme un téléphone.
 """
 import math
 import random
@@ -170,6 +173,34 @@ def drone(small, count=150):
         yield bytes(out)
 
 
+def hand(n):
+    """Place et angle d'une caméra qui avance vers la droite en tremblant."""
+    x = 0.35 * n + 2.6 * math.sin(1.9 * n) + 1.7 * math.sin(0.83 * n + 1)
+    return x, 2.2 * math.sin(1.3 * n + 2) + 1.5 * math.sin(2.3 * n), 0.012 * math.sin(1.1 * n + 0.5)
+
+
+def shaky(count=90):
+    w, h, dw, dh = 320, 180, 400, 220
+    for n in range(count):
+        if n in (0, 75):
+            back = cloth(dw, dh, 5 if n else 4)
+        x, y, r = hand(n)
+        c, s = math.cos(r), math.sin(r)
+        out = bytearray()
+        for j in range(h):
+            for i in range(w):
+                u, v = i - w / 2 + 0.5, j - h / 2 + 0.5
+                u, v = c * u - s * v + x + 185, s * u + c * v + y + dh / 2
+                red = min(max(9.5 - math.hypot(u - 195, v - 100), 0), 1)
+                a, b = int(u), int(v)
+                fu, fv = u - a, v - b
+                up = back[b][a] * (1 - fu) + back[b][a + 1] * fu
+                down = back[b + 1][a] * (1 - fu) + back[b + 1][a + 1] * fu
+                gray = up * (1 - fv) + down * fv
+                out += bytes([int(gray + (230 - gray) * red), int(gray * (1 - red)), int(gray * (1 - red))])
+        yield bytes(out)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -221,6 +252,15 @@ def main():
         make("volet.mp4", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "480x270", "-r", 30, "-i", t / "drone", "-f", "lavfi", "-i", "color=black:s=70x270:r=30",
              "-lavfi", "[0][1]overlay=x='80+n*6'", "-frames:v", 14,
              "-c:v", "libx264", "-preset", "slow", "-crf", 24, "-pix_fmt", "yuv420p", *exact)
+        # Une main qui tremble, puis la même tenue comme un téléphone.
+        raw(t / "tremble", shaky())
+        hand_held = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "320x180", "-r", 30, "-i", t / "tremble"]
+        tight = ["-c:v", "libx264", "-preset", "slow", "-crf", 24, "-pix_fmt", "yuv420p", "-colorspace", "bt709"]
+        to709 = "scale=out_color_matrix=bt709:out_range=tv"
+        make("tremble.mp4", *hand_held, "-vf", to709, *tight, *exact)
+        make("couche.mp4", *hand_held, "-vf", "transpose=2," + to709, *tight, *exact)
+        subprocess.run([*FF, "-display_rotation", "-90", "-i", OUT / "couche.mp4", "-c", "copy", *map(str, exact), OUT / "tremble-telephone.mp4"], check=True)
+        (OUT / "couche.mp4").unlink()
         # Refusées, en nommant leur format.
         make("vp9.webm", *flat, "-frames:v", 2, "-c:v", "libvpx-vp9", "-crf", 50, "-b:v", 0, *exact)
         make("prores.mov", *flat, "-frames:v", 1, "-c:v", "prores_ks", "-profile:v", 0, *exact)

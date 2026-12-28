@@ -9,6 +9,7 @@ use crate::model::*;
 use crate::pass::{self, Pass};
 use crate::relief::Lit;
 use crate::scene::{self, Geom, Item, Paint, Pictures, View};
+use crate::video::Homo;
 use std::sync::{Arc, Mutex};
 use tiny_skia::{
     BlendMode, FillRule, GradientStop, LinearGradient, Mask, PathBuilder, Pixmap, PixmapPaint, Point,
@@ -842,15 +843,15 @@ fn raw(dst: &mut Pixmap, proj: &Proj, it: &Item, alpha: f32) {
             let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
             dst.fill_path(&path, &paint, rule, Transform::identity(), None);
         }
-        Geom::Image { asset, radius, look, part, edge: None, relief } => {
-            photo(dst, proj, asset, *part, it.area, *radius, look, relief.as_ref(), alpha)
+        Geom::Image { asset, radius, look, part, hold, edge: None, relief } => {
+            photo(dst, proj, asset, *part, hold.as_ref(), it.area, *radius, look, relief.as_ref(), alpha)
         }
-        Geom::Image { asset, radius, look, part, edge: Some(edge), relief } => {
+        Geom::Image { asset, radius, look, part, hold, edge: Some(edge), relief } => {
             let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32);
             let Some((x, y, w, h)) = region(it.area.mapped(proj).grow(1.0), limit) else { return };
             let (Some(mut pm), Some(mut m)) = (Pixmap::new(w, h), Mask::new(w, h)) else { return };
             let near = proj.shifted(-x as f32, -y as f32);
-            photo(&mut pm, &near, asset, *part, it.area, *radius, look, relief.as_ref(), 1.0);
+            photo(&mut pm, &near, asset, *part, hold.as_ref(), it.area, *radius, look, relief.as_ref(), 1.0);
             if let Some(path) = near.path(edge) {
                 m.fill_path(&path, FillRule::Winding, true, Transform::identity());
             }
@@ -868,6 +869,7 @@ fn photo(
     proj: &Proj,
     asset: &Asset,
     part: [f32; 4],
+    hold: Option<&Homo>,
     area: Box2,
     radius: f32,
     look: &PhotoLook,
@@ -885,6 +887,7 @@ fn photo(
     let img = asset.level(scale * area.w() / (pw * asset.image.width() as f32));
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     let (src, line) = (img.data(), img.width() as usize);
+    let hold = hold.map(|h| h.pixels(img.width() as usize, img.height() as usize).0.map(|v| v as f32));
     let lit = relief.map(|r| (r, asset.slopes(img)));
     let side = area.w().max(area.h()) / pw.max(ph);
     let texel = |x: i32, y: i32| -> [f32; 4] {
@@ -923,6 +926,11 @@ fn photo(
             }
             let u = (part[0] + (x - area.x0) / area.w() * pw) * iw - 0.5;
             let v = (part[1] + (y - area.y0) / area.h() * ph) * ih - 0.5;
+            let (u, v) = hold.map_or((u, v), |m| {
+                let (u, v) = (u + 0.5, v + 0.5);
+                let z = m[6] * u + m[7] * v + m[8];
+                ((m[0] * u + m[1] * v + m[2]) / z - 0.5, (m[3] * u + m[4] * v + m[5]) / z - 0.5)
+            });
             let (fu, fv) = (u.floor(), v.floor());
             let (ax, ay) = (u - fu, v - fv);
             let (iu, iv) = (fu as i32, fv as i32);

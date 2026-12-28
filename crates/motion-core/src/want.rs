@@ -2,7 +2,7 @@
 
 use crate::cut::Touch;
 use crate::model::Asset;
-use crate::video::{Light, Mark, Matte, Paths, Trail, Wiper};
+use crate::video::{Light, Mark, Matte, Paths, Sway, Trail, Wiper};
 use crate::wipe::Wipe;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -21,6 +21,8 @@ pub enum Want {
     Path(Arc<Paths>, Box<[Mark]>, usize),
     /// Ce qu'on efface d'une image de vidéo.
     Wiped(Arc<Wiper>, usize),
+    /// Mouvement de la caméra, de telle à telle image d'une vidéo.
+    Sway(Arc<Sway>, (u32, u32)),
     /// Ce qu'on efface d'une photo.
     Clean(Arc<Asset>, Box<Wipe>),
 }
@@ -34,6 +36,7 @@ impl Want {
             Want::Trail(l, t, n) => l.settled(t, *n),
             Want::Path(p, m, n) => p.settled(m, *n),
             Want::Wiped(w, n) => w.settled(*n),
+            Want::Sway(s, span) => s.settled(*span),
             Want::Clean(a, w) => a.wipe_done(w),
         }
     }

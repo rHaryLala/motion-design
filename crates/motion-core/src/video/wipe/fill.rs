@@ -5,7 +5,7 @@
 use super::super::decode::Reader;
 use super::super::index::{Index, Tint};
 use super::super::{SLACK, color, lock, threads};
-use super::align::Homo;
+use crate::video::align::Homo;
 use super::film::{Film, Still};
 use super::zone::{Track, Zones};
 use crate::cut::fill::BAR;

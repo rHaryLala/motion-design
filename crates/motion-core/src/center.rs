@@ -5,6 +5,7 @@ use crate::cut::Mask;
 use crate::geom::Box2;
 use crate::model::*;
 use crate::scene::{content_area, framed};
+use crate::steady::{self, Calm, Steady};
 use crate::video::{For, Look, Mark, Quest, Video};
 use crate::want::{Want, wish};
 use serde::{Deserialize, Serialize};
@@ -256,7 +257,7 @@ fn size_of(p: &Project, i: &ImageProps) -> Option<(f32, f32)> {
 }
 
 /// Temps pendant lequel un calque peut se voir dans sa scène, compté depuis son début.
-fn extent(p: &Project, l: &Layer) -> f64 {
+pub(crate) fn extent(p: &Project, l: &Layer) -> f64 {
     let end = crate::follow::scene_of(p, l.id).map_or(f64::MAX, |s| s.duration - l.start);
     l.len().min(end).max(0.0)
 }
@@ -286,6 +287,7 @@ pub fn plan(p: &Project, l: &Layer) -> Option<Arc<Plan>> {
 struct Key {
     center: Center,
     take: Option<Take>,
+    steady: Option<Steady>,
     len: f64,
     share: (f32, f32),
 }
@@ -302,7 +304,7 @@ fn plan_of(p: &Project, l: &Layer, i: &ImageProps, share: (f32, f32)) -> Option<
     // Un calque qui grossit peu à peu ne change pas de cadrage à chaque image.
     let near = |v: f32| (v * 64.0).round().max(1.0) / 64.0;
     let share = (near(share.0), near(share.1));
-    let key = Key { center: c.clone(), take: i.video, len: extent(p, l), share };
+    let key = Key { center: c.clone(), take: i.video, steady: i.steady, len: extent(p, l), share };
     let film = i.video.and_then(|_| p.videos.get(&i.asset));
     let photo = p.assets.get(&i.asset).filter(|_| i.video.is_none());
     let same = |w: &Whose| match (w, film, photo) {
@@ -315,7 +317,11 @@ fn plan_of(p: &Project, l: &Layer, i: &ImageProps, share: (f32, f32)) -> Option<
         return Some(k.2.clone());
     }
     let (raw, done) = match (film, photo) {
-        (Some(v), _) => on_film(v, c, &i.video?, key.len, share.0),
+        (Some(v), _) => {
+            let calm = steady::plan(p, l);
+            let (raw, done) = on_film(v, c, &i.video?, key.len, share.0, calm.as_deref());
+            (raw, done && (calm.is_some() || i.steady.is_none() || v.sway_error().is_some()))
+        }
         (_, Some(a)) => on_photo(a, c, share.0),
         _ => return None,
     };
@@ -351,15 +357,15 @@ fn on_photo(a: &Arc<Asset>, c: &Center, share: f32) -> (Vec<Option<Figure>>, boo
     (follow(&[a.mask_ready().map_or(Vec::new(), figures).into()], share), true)
 }
 
-/// Où est le sujet au fil d'un clip.
-fn on_film(v: &Arc<Video>, c: &Center, take: &Take, len: f64, share: f32) -> (Vec<Option<Figure>>, bool) {
+/// Où est le sujet au fil d'un clip, dans l'image telle qu'elle se montre.
+fn on_film(v: &Arc<Video>, c: &Center, take: &Take, len: f64, share: f32, calm: Option<&Calm>) -> (Vec<Option<Figure>>, bool) {
     let n = ((len * FINE).ceil() as usize).max(1) + 1;
     let shots = (0..n).map(|k| take.shot((k as f64 / FINE).min(len), v.duration));
     if !c.marks.is_empty() {
         let mut late = None;
         let all: Vec<_> = shots
             .map(|s| {
-                let h = v.peek(&c.marks, s);
+                let h = v.peek(&c.marks, s, calm);
                 if late.is_none() && h.is_some_and(|h| !h.sure) {
                     late = Some(s);
                 }
@@ -368,17 +374,25 @@ fn on_film(v: &Arc<Video>, c: &Center, take: &Take, len: f64, share: f32) -> (Ve
             .collect();
         let late = late.filter(|_| v.paths_error().is_none());
         // Une seule demande : la première image dont la réponse peut encore changer.
-        late.iter().for_each(|s| _ = v.held(&c.marks, *s));
+        late.iter().for_each(|s| _ = v.held(&c.marks, *s, calm));
         if all.iter().all(Option::is_none) {
             return (vec![Some(Figure::dot(&c.marks[0]))], false);
         }
         return (all, late.is_none());
     }
+    let lay = |n: u32, all: Arc<[Figure]>| {
+        let Some(k) = calm else { return all };
+        let one = |f: &Figure| {
+            let (x, y) = k.shown(n as usize, (f.x, f.y));
+            Figure { x, y, w: f.w * k.zoom as f32, h: f.h * k.zoom as f32, ..*f }
+        };
+        all.iter().map(one).collect()
+    };
     let mut waiting = false;
     let (when, seen): (Vec<f64>, Vec<Arc<[Figure]>>) = glances(v, take, len)
         .into_iter()
         .filter_map(|n| match v.figures(n) {
-            Look::Seen(f) => Some((v.moment(n), f)),
+            Look::Seen(f) => Some((v.moment(n), lay(n, f))),
             Look::Later => {
                 if !std::mem::replace(&mut waiting, true) {
                     v.await_figure(n);

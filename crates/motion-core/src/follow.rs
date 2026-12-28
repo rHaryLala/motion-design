@@ -6,6 +6,7 @@ use crate::geom::{Box2, Proj};
 use crate::label::LabelProps;
 use crate::model::*;
 use crate::scene;
+use crate::steady;
 use crate::video::{Held, Mark, Quest, Shot};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -67,19 +68,31 @@ fn picture(p: &Project, l: &Layer, t: f64) -> Option<(Box2, [f32; 4], Proj)> {
     Some(scene::picture_place(p, l, t, size.unwrap_or((1.0, 1.0))))
 }
 
-/// Place dans le projet d'un point de l'image montrée par `l`, donné de 0 à 1.
+/// Place dans le projet d'un point de l'image que montre `l`, donné de 0 à 1.
 pub fn spot_at(p: &Project, l: &Layer, t: f64, at: (f32, f32)) -> (f32, f32) {
     let Some((b, part, proj)) = picture(p, l, t) else { return (0.0, 0.0) };
     let on = |v: f32, lo: f32, hi: f32, a: f32, b: f32| a + (b - a) * (v - lo) / (hi - lo).max(1e-6);
     proj.map(on(at.0, part[0], part[2], b.x0, b.x1), on(at.1, part[1], part[3], b.y0, b.y1))
 }
 
-/// L'inverse : ce que montre l'image sous un point du projet. Rien à côté d'elle.
+/// Quel point de l'image d'origine se voit sous un point du projet. Rien à côté d'elle.
 pub fn source_at(p: &Project, l: &Layer, t: f64, at: (f32, f32)) -> Option<(f32, f32)> {
     let (b, part, proj) = picture(p, l, t)?;
     let (x, y) = Proj::unmap(&proj.inverse()?, at.0, at.1);
     let on = |v: f32, a: f32, b: f32, lo: f32, hi: f32| lo + (hi - lo) * (v - a) / (b - a).max(1e-6);
-    b.contains(x, y).then(|| (on(x, b.x0, b.x1, part[0], part[2]), on(y, b.y0, b.y1, part[1], part[3])))
+    let at = b.contains(x, y).then(|| (on(x, b.x0, b.x1, part[0], part[2]), on(y, b.y0, b.y1, part[1], part[3])))?;
+    Some(original(p, l, t, at))
+}
+
+/// Hauteur d'une vidéo pour une largeur de 1.
+fn tall(p: &Project, l: &Layer) -> f64 {
+    asset(l).and_then(|id| p.videos.get(&id)).map_or(1.0, |v| v.height as f64 / v.width as f64)
+}
+
+/// Point de l'image d'origine d'un calque qui se montre à l'écran en `at`, les deux de 0 à 1 : une vidéo stabilisée se
+/// déplace.
+pub fn original(p: &Project, l: &Layer, t: f64, at: (f32, f32)) -> (f32, f32) {
+    steady::hold(p, l, t).map_or(at, |h| steady::source(&h, at, tall(p, l)))
 }
 
 /// Instant du fichier que montre `l`, `t` secondes après son début. Zéro pour une photo.
@@ -104,7 +117,8 @@ pub fn anchor(p: &Project, l: &Layer, t: f64) -> Option<Anchor> {
     let near = f.marks.iter().min_by(|a, b| far(a).total_cmp(&far(b)))?;
     // Vidéo introuvable, ou photo : le point posé fait foi.
     let plain = Held { x: near.x, y: near.y, scale: 1.0, seen: 1.0, sure: true };
-    let h = film.and_then(|v| v.held(&f.marks, shot)).unwrap_or(plain);
+    let calm = steady::plan(p, v);
+    let h = film.and_then(|v| v.held(&f.marks, shot, calm.as_deref())).unwrap_or(plain);
     let (x, y) = spot_at(p, v, vt, (h.x, h.y));
     let seen = if now.is_some() { h.seen } else { 0.0 };
     Some(Anchor { at: vec2(x, y), scale: h.scale, seen })

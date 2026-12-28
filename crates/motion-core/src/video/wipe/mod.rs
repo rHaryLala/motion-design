@@ -1,7 +1,6 @@
 //! Effacer d'une vidéo une ombre ou un objet : la tache peinte est suivie sur tout le passage, puis la lumière est
 //! rendue là où passait une ombre, et le décor remis là où était un objet. Tout se fait en tâche de fond, une fois.
 
-mod align;
 mod fill;
 mod film;
 mod lay;
