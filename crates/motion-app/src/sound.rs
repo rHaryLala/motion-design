@@ -5,6 +5,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use motion_core::audio::{Audio, Frame, Mix, RATE};
 use motion_core::Project;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -15,6 +17,10 @@ const DRIFT: f64 = 0.05;
 const SMOOTH: usize = 256;
 /// Sans lecture pendant ce temps, on rend la carte son.
 const IDLE: Duration = Duration::from_secs(120);
+/// Une carte son qui marche demande la suite sans arrêt. Muette aussi longtemps, elle est à rouvrir.
+const MUTE: Duration = Duration::from_millis(1500);
+/// On regarde si elle marche encore à ce rythme.
+const WATCH: Duration = Duration::from_millis(500);
 
 /// Ce qui doit s'entendre : l'instant `from` de la vidéo a été affiché à `since`.
 #[derive(Clone)]
@@ -37,6 +43,14 @@ struct Shared {
     /// Quand le dernier son écouté seul est sorti des haut-parleurs, et son numéro.
     heard: Mutex<Option<(u64, Instant)>>,
     trouble: Mutex<Option<String>>,
+    /// Avance chaque fois que la carte son demande la suite.
+    pulse: AtomicU64,
+}
+
+impl Shared {
+    fn wanted(&self) -> bool {
+        lock(&self.cue).is_some() || lock(&self.solo).is_some()
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -59,7 +73,7 @@ impl Player {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = channel();
         let (s, t) = (shared.clone(), tx.clone());
-        std::thread::spawn(move || device(&s, &t, &rx));
+        std::thread::spawn(move || device(&s, &rx, || open(&s, &t)));
         Player { shared, tx, mix: Default::default(), since: None, told: false, solos: 0, waiting: false }
     }
 
@@ -110,28 +124,46 @@ impl Player {
     }
 }
 
-fn device(shared: &Arc<Shared>, tx: &Sender<Msg>, rx: &Receiver<Msg>) {
+/// Garde la carte son ouverte tant qu'on en a besoin. Elle peut s'arrêter sans prévenir (veille, casque, pilote) :
+/// on la rouvre alors, au lieu de rester muet jusqu'au prochain démarrage du logiciel.
+fn device<S>(shared: &Shared, rx: &Receiver<Msg>, mut open: impl FnMut() -> Result<S, String>) {
     let mut stream = None;
+    let (mut used, mut pulse, mut alive) = (Instant::now(), 0, Instant::now());
     loop {
-        match rx.recv_timeout(IDLE) {
-            Ok(Msg::Open) if stream.is_some() => {}
-            Ok(m) => {
-                stream = None;
-                if matches!(m, Msg::Lost) {
-                    // Un casque qu'on débranche : le système met un instant à choisir une autre sortie.
-                    std::thread::sleep(Duration::from_millis(400));
-                }
-                match open(shared, tx) {
-                    Ok(s) => stream = Some(s),
-                    Err(e) => *lock(&shared.trouble) = Some(e),
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                if lock(&shared.cue).is_none() {
-                    stream = None;
-                }
-            }
+        let m = match rx.recv_timeout(WATCH) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let now = shared.pulse.load(Relaxed);
+        if now != pulse {
+            (pulse, alive) = (now, Instant::now());
+        }
+        let wanted = shared.wanted();
+        if wanted || m.is_some() {
+            used = Instant::now();
+        }
+        let silent = alive.elapsed() > MUTE;
+        let again = match m {
+            Some(Msg::Lost) => true,
+            Some(Msg::Open) => stream.is_none() || silent,
+            None => wanted && silent,
+        };
+        if again {
+            drop(stream.take());
+            if matches!(m, Some(Msg::Lost)) {
+                // Un casque qu'on débranche : le système met un instant à choisir une autre sortie.
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            // Les autres demandes disaient la même chose.
+            while rx.try_recv().is_ok() {}
+            match open() {
+                Ok(s) => stream = Some(s),
+                Err(e) => *lock(&shared.trouble) = Some(e),
+            }
+            alive = Instant::now();
+        } else if used.elapsed() > IDLE {
+            stream = None;
         }
     }
 }
@@ -171,13 +203,21 @@ fn build<T: SizedSample + FromSample<f32>>(
     dev.build_output_stream(
         conf,
         move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+            shared.pulse.fetch_add(1, Relaxed);
             let t = info.timestamp();
             let late = t.playback.checked_duration_since(t.callback).unwrap_or_default();
             buf.resize(out.len() / n, [0.0; 2]);
             let cue = lock(&shared.cue).clone();
             let heard = Instant::now() + late.min(Duration::from_secs(1));
-            r.fill(cue.as_ref(), heard, &mut buf);
-            ear.add(lock(&shared.solo).clone(), heard, &mut buf);
+            // Une erreur ici arrêterait le son pour de bon : ce petit bout reste muet, et la suite s'entend.
+            let play = || {
+                r.fill(cue.as_ref(), heard, &mut buf);
+                ear.add(lock(&shared.solo).clone(), heard, &mut buf);
+            };
+            if catch_unwind(AssertUnwindSafe(play)).is_err() {
+                buf.resize(out.len() / n, [0.0; 2]);
+                buf.fill([0.0; 2]);
+            }
             *lock(&shared.heard) = ear.now.as_ref().map(|(n, c)| (*n, c.since));
             for (o, f) in out.chunks_mut(n).zip(&buf) {
                 for (c, v) in o.iter_mut().enumerate() {
@@ -191,7 +231,8 @@ fn build<T: SizedSample + FromSample<f32>>(
         },
         move |e| {
             use cpal::ErrorKind::*;
-            if matches!(e.kind(), DeviceNotAvailable | StreamInvalidated) {
+            // Tout le reste arrête la carte son, même ce que le système explique mal.
+            if !matches!(e.kind(), Xrun | DeviceChanged | RealtimeDenied) {
                 _ = tx.send(Msg::Lost);
             }
         },
@@ -437,6 +478,46 @@ mod tests {
         pl.listen(a);
         *lock(&pl.shared.trouble) = Some("Aucun haut-parleur".into());
         assert!(pl.update(&p, None, None).is_none());
+    }
+
+    #[test]
+    fn a_sound_card_that_stops_is_opened_again() {
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = channel();
+        let opened = Arc::new(AtomicU64::new(0));
+        let (s, o) = (shared.clone(), opened.clone());
+        let t = std::thread::spawn(move || {
+            device(&s, &rx, || {
+                o.fetch_add(1, Relaxed);
+                Ok(())
+            })
+        });
+        let play = |ms: u64, beats: bool| {
+            for _ in 0..ms / 20 {
+                shared.pulse.fetch_add(beats as u64, Relaxed);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            opened.load(Relaxed)
+        };
+        tx.send(Msg::Open).unwrap();
+        *lock(&shared.cue) = Some(cue(&note(), Instant::now(), 0.0));
+        // Elle marche : on n'y touche pas, même si on relance la lecture.
+        assert_eq!(play(1800, true), 1);
+        tx.send(Msg::Open).unwrap();
+        assert_eq!(play(300, true), 1);
+        // Elle s'arrête sans rien dire pendant la lecture.
+        assert_eq!(play(2300, false), 2);
+        // À l'arrêt, personne n'attend de son ; la lecture suivante la rouvre aussitôt.
+        *lock(&shared.cue) = None;
+        assert_eq!(play(2300, false), 2);
+        tx.send(Msg::Open).unwrap();
+        assert_eq!(play(200, false), 3);
+        // Débranchée : les demandes accumulées n'en font qu'une.
+        tx.send(Msg::Lost).unwrap();
+        tx.send(Msg::Lost).unwrap();
+        assert_eq!(play(900, true), 4);
+        drop(tx);
+        t.join().unwrap();
     }
 
     #[test]

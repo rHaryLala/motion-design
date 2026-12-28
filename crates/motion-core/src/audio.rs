@@ -480,7 +480,7 @@ impl Voice {
     fn at(&self, i: u64) -> Frame {
         match &self.paced {
             Some(p) => p.at(i),
-            None => self.audio.pcm[i as usize].map(f32::from),
+            None => self.audio.pcm.get(i as usize).map_or([0.0; 2], |f| f.map(f32::from)),
         }
     }
 }
@@ -575,9 +575,15 @@ impl Mix {
                 voices.push(Voice::film(video, t, from + l.start, audio, paced, start, end));
             }
         }
+        Mix::of(voices)
+    }
+
+    fn of(voices: Vec<Voice>) -> Mix {
         let mut mix = Mix { voices };
         mix.trim();
         join(&mut mix.voices);
+        // Raccorder deux morceaux en décale un d'un rien : le dernier ne doit pas dépasser son fichier.
+        mix.trim();
         mix
     }
 
@@ -712,6 +718,26 @@ mod tests {
         let mut out = vec![[0.0; 2]; ((b - a) * RATE as f64) as usize];
         Mix::new(p).read((a * RATE as f64) as u64, &mut out);
         out.iter().flatten().fold(0.0, |m, v| v.abs().max(m))
+    }
+
+    /// Une vidéo coupée partout, puis lue jusqu'au dernier échantillon de son fichier.
+    #[test]
+    fn a_cut_clip_never_reads_past_the_end_of_its_file() {
+        let audio = Arc::new(Audio::made(vec![[9000; 2]; RATE as usize * 2 + 17]));
+        for cut in 1..400 {
+            // Les bords d'un clip coupé s'arrondissent chacun de leur côté.
+            for early in 0..3 {
+                let at = cut * 211;
+                let voice = |start: u64, end: u64, offset: u64| Voice {
+                    audio: audio.clone(), paced: None, start, end, base: 0, offset, volume: 1.0, curves: Vec::new(), fade_in: 0.0, fade_out: 0.0, looped: false,
+                };
+                let mix = Mix::of(vec![voice(100, 100 + at, 0), voice(100 + at, 100 + RATE as u64 * 3, at - early)]);
+                let mut out = vec![[0.0; 2]; RATE as usize * 3];
+                mix.read(0, &mut out);
+                assert!(mix.voices.iter().all(|v| v.base + v.offset + v.end - v.start <= v.len()), "coupe {at}, écart {early}");
+                assert_eq!(out[100 + RATE as usize], out[200]);
+            }
+        }
     }
 
     #[test]
