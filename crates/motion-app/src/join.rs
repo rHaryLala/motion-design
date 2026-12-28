@@ -29,6 +29,14 @@ pub(crate) fn is_shot(l: &Layer) -> bool {
     l.visible && matches!(l.kind, Kind::Image(_) | Kind::Decor(_))
 }
 
+/// Un plan, et pas une vignette posée dans un coin : même debout dans une vidéo couchée, il tient de la place.
+fn full(p: &Project, l: &Layer) -> bool {
+    let t = l.rest_time() - l.start;
+    let b = scene::content_area(l, t).mapped(&scene::layer_proj(p, l, t));
+    let (w, h) = (p.width as f32, p.height as f32);
+    (b.x1.min(w) - b.x0.max(0.0)).max(0.0) * (b.y1.min(h) - b.y0.max(0.0)).max(0.0) >= w * h * 0.25
+}
+
 fn mid(l: &Layer) -> f64 {
     (l.start + l.end) / 2.0
 }
@@ -51,10 +59,29 @@ impl Doc {
         all
     }
 
+    /// Ouvre la partie du film que relierait une transition posée à l'instant `t` de la vidéo : la scène qui passe là,
+    /// ou tout le film quand le plan qu'on y voit traverse les scènes.
+    pub fn aim_pass(&mut self, kind: TransitionKind, t: f64) {
+        let p = &self.project;
+        self.scene = p.locate(t).map_or(0, |l| l.0);
+        let shot = |o: &crate::track::Place| {
+            let l = p.layer(o.id).filter(|l| is_shot(l))?;
+            Some((full(p, l), o.row, o.part))
+        };
+        let all = crate::track::places(p);
+        let top = all.iter().filter(|o| o.start <= t + SAME && o.end >= t - SAME).filter_map(shot).max();
+        if kind.is_pass() && top.is_some_and(|s| s.2 == WHOLE) {
+            self.scene = WHOLE;
+        }
+    }
+
     /// Les endroits où cette transition peut aller, et leur instant dans la scène affichée.
     pub fn joints(&self, kind: TransitionKind) -> Vec<(f64, Joint)> {
         let mut all: Vec<(f64, Joint)> = Vec::new();
         if self.scene == WHOLE {
+            if kind.is_pass() {
+                all.extend(self.inner_cuts().into_iter().map(|t| (t, Joint::Cut(t))));
+            }
             return all;
         }
         if self.scene > 0 {
@@ -99,13 +126,23 @@ impl Doc {
                     }
                     None => {
                         let id = self.project.new_id();
-                        let l = Layer::new(id, kind.label(), Kind::Pass(new.clone()), t, t);
-                        // Au-dessus des plans qu'elle relie, sous les titres.
-                        let s = self.scene();
+                        let mut l = Layer::new(id, kind.label(), Kind::Pass(new.clone()), t, t);
+                        // Au-dessus des plans qu'elle relie, et de ceux qui les cachent. Sous les titres.
+                        let (p, s) = (&self.project, self.scene());
                         let cut = |l: &Layer| is_shot(l) && ((l.start - t).abs() < SAME || (l.end - t).abs() < SAME);
-                        let top = s.layers.iter().rposition(cut).or_else(|| s.layers.iter().rposition(|l| is_shot(l) && l.active_at(t)));
+                        let hides = |l: &Layer| is_shot(l) && l.active_at(t) && full(p, l);
+                        let top = s.layers.iter().rposition(|l| cut(l) || hides(l)).or_else(|| s.layers.iter().rposition(|l| is_shot(l) && l.active_at(t)));
                         let slot = top.map_or(s.layers.len(), |i| i + 1);
+                        let under = top.map(|i| (s.layers[i].id, s.layers[i].low));
+                        if self.project.has_low() {
+                            // Des plans passent sous les scènes : l'ordre se lit sur les pistes.
+                            let row = crate::track::places(&self.project).iter().find(|o| under.is_some_and(|u| u.0 == o.id)).map(|o| o.row);
+                            self.keep_rows();
+                            l.track = row.map(|r| r.min(250) as u8);
+                            l.low = under.is_some_and(|u| u.1);
+                        }
                         self.scene_mut().layers.insert(slot, l);
+                        self.sort_rows();
                         (id, None)
                     }
                 };
@@ -160,11 +197,13 @@ impl Doc {
     pub(crate) fn keep_joined(&mut self) {
         let own = self.chosen();
         let (now, before) = self.gesture();
-        for s in &mut now.scenes {
+        let whole = before.whole.as_deref();
+        let parts = now.scenes.iter_mut().map(|s| (before.scenes.iter().find(|o| o.id == s.id), s));
+        for (old, s) in parts.chain(now.whole.as_deref_mut().map(|s| (whole, s))) {
             if !s.layers.iter().any(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked) {
                 continue;
             }
-            let Some(old) = before.scenes.iter().find(|o| o.id == s.id) else { continue };
+            let Some(old) = old else { continue };
             let edges = |l: &Layer| [l.start, l.end];
             let mut moves = Vec::new();
             for p in old.layers.iter().filter(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked && !own.contains(&l.id)) {
@@ -253,6 +292,67 @@ mod tests {
         d.join(TransitionKind::Fire, Joint::Cut(0.3), false);
         let l = passes(&d).into_iter().find(|l| l.start < 0.1).unwrap();
         assert!(l.start.abs() < 1e-6 && (l.end - 0.6).abs() < 1e-6);
+    }
+
+    /// Deux longues photos qui se suivent sur tout le film, une troisième sous la première, et un titre par scène.
+    fn film(under: bool) -> (Doc, [u64; 3], [u64; 2]) {
+        let (mut d, a, b) = doc();
+        let c = d.import(Media::Image(templates::sample()), None, None, 0.0);
+        d.scene = 1;
+        let title = d.insert(Element::Title, None, 0.0);
+        let first = d.project.scenes[0].layers.iter().find(|l| matches!(l.kind, Kind::Text(_))).unwrap().id;
+        d.shift_parts(&[c, a, b], 0, WHOLE);
+        for (id, from, to, row) in [(c, 1.0, 8.5, 0), (a, 0.0, 4.0, 1), (b, 4.0, 9.0, 1)] {
+            let l = d.project.whole_mut().layer_mut(id).unwrap();
+            (l.start, l.end, l.low, l.track) = (from, to, under, Some(row));
+        }
+        d.project.scenes.iter_mut().flat_map(|s| &mut s.layers).for_each(|l| l.track = Some(if under { 2 } else { 0 }));
+        d.commit();
+        (d, [a, b, c], [first, title])
+    }
+
+    #[test]
+    fn a_transition_dropped_on_videos_that_cross_the_scenes_goes_above_them() {
+        for under in [false, true] {
+            let (mut d, [a, b, c], titles) = film(under);
+            let row = |d: &Doc, id: u64| crate::track::places(&d.project).iter().find(|o| o.id == id).unwrap().row;
+            d.aim_pass(TransitionKind::Roll, 4.1);
+            assert_eq!((d.scene, d.near_joint(TransitionKind::Roll, 4.1)), (WHOLE, Some(Joint::Cut(4.0))));
+            d.join(TransitionKind::Roll, Joint::Cut(4.0), false);
+            let pass = d.sel.unwrap();
+            assert_eq!((d.project.part_of(pass), mid(d.project.layer(pass).unwrap())), (Some(WHOLE), 4.0));
+            assert!([a, b, c].iter().all(|id| row(&d, *id) < row(&d, pass)));
+            // Les titres restent devant si les vidéos sont dessous.
+            assert_eq!(row(&d, titles[0]) > row(&d, pass), under);
+            // La coupe de celle qui est cachée ne la fait pas passer dessous.
+            d.join(TransitionKind::Fire, Joint::Cut(8.5), false);
+            assert!(row(&d, d.sel.unwrap()) > row(&d, b));
+            d.commit();
+            // Elle suit sa coupe.
+            d.sel = Some(a);
+            d.project.whole_mut().layer_mut(a).unwrap().end = 3.0;
+            d.project.whole_mut().layer_mut(b).unwrap().start = 3.0;
+            d.tidy();
+            assert_eq!(mid(d.project.layer(pass).unwrap()), 3.0);
+            // Une transition simple ne relie toujours que des scènes.
+            d.aim_pass(TransitionKind::Whip, 4.1);
+            assert_eq!(d.scene, 0);
+        }
+    }
+
+    #[test]
+    fn a_transition_can_be_moved_above_a_video() {
+        let (mut d, [a, ..], _) = film(false);
+        d.scene = 0;
+        d.join(TransitionKind::Roll, Joint::Cut(2.0), false);
+        let pass = d.sel.unwrap();
+        d.commit();
+        let row = |d: &Doc, id: u64| crate::track::places(&d.project).iter().find(|o| o.id == id).unwrap().row;
+        assert!(row(&d, pass) < row(&d, a));
+        let start = d.project.layer(pass).unwrap().start;
+        d.move_clip(pass, start, Some(row(&d, a)));
+        assert!(row(&d, pass) > row(&d, a));
+        assert_eq!(d.project.layer(pass).unwrap().start, start);
     }
 
     #[test]

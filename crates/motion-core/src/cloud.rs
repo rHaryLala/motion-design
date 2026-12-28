@@ -120,6 +120,10 @@ impl Scene {
 
     /// Comment la caméra montre un calque, `lt` secondes après le début de la scène. Rien : il est derrière elle.
     pub fn lens(&self, l: &Layer, lt: f64, w: f32, h: f32) -> Option<Lens> {
+        if l.low {
+            // Il traverse les scènes : ni leur caméra ni leur zoom lent ne le touchent.
+            return Some(Lens { zoom: 1.0 / (1.0 + self.drift * (lt / self.duration.max(0.01)) as f32), ..Lens::FLAT });
+        }
         if let Some(c) = self.eye() {
             return self.seen(c, l, lt, w, h);
         }

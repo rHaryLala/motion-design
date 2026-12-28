@@ -275,9 +275,11 @@ impl Project {
         let first = plans.next().unwrap_or((0.0, None, false));
         let (away, depth, still) = if plans.all(|p| p == first) { first } else { (0.0, None, true) };
         let low = layers.iter().filter_map(|l| l.track).min().unwrap_or(0);
+        let mut under = false;
         for l in &mut layers {
             // Dans le bloc, la piste la plus basse est la première.
             (l.start, l.end, l.track) = (l.start - start, l.end - start, l.track.map(|t| t - low));
+            under |= std::mem::take(&mut l.low);
         }
         let mut b = Block { layers, from: 0.0, pivot, area: [0.0; 4] };
         b.measure(self);
@@ -285,7 +287,7 @@ impl Project {
         let id = self.new_id();
         let mut l = Layer::new(id, &format!("Bloc {n}"), Kind::Block(b), start, end);
         (l.pos, l.track) = (pivot.into(), track);
-        (l.away, l.depth, l.still) = (away, depth, still);
+        (l.away, l.depth, l.still, l.low) = (away, depth, still, under);
         let s = self.part_mut(part);
         s.layers.retain(|l| !on.contains(&l.id));
         s.layers.insert(at, l);
@@ -323,6 +325,7 @@ impl Project {
             m.track = l.track.zip(m.track).map(|(a, b)| a.max(high) - (high - b));
             m.visible &= l.visible;
             m.locked |= l.locked;
+            m.low = l.low;
             if !l.is_loose() {
                 moved(&mut m, &l, b);
             }

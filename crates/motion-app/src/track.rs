@@ -19,6 +19,8 @@ pub struct Place {
     pub row: usize,
     pub start: f64,
     pub end: f64,
+    /// Calque de tout le film qui passe sous ceux des scènes.
+    pub low: bool,
 }
 
 impl Place {
@@ -29,6 +31,9 @@ impl Place {
 
 /// Place de tous les calques. Un calque est toujours plus haut que ceux qu'il recouvre.
 pub fn places(p: &Project) -> Vec<Place> {
+    if p.has_low() {
+        return mixed(p);
+    }
     let mut out: Vec<Place> = Vec::new();
     for (part, s) in p.parts() {
         let from = p.scene_start(part);
@@ -36,10 +41,75 @@ pub fn places(p: &Project) -> Vec<Place> {
             let (start, end) = (from + l.start.max(0.0), from + l.end.min(s.duration));
             let under = out.iter().filter(|o| (part == WHOLE || o.part == part) && o.meets(start, end)).map(|o| o.row + 1).max();
             let row = under.unwrap_or(0).max(l.track.unwrap_or(0) as usize);
-            out.push(Place { part, id: l.id, row, start, end });
+            out.push(Place { part, id: l.id, row, start, end, low: false });
         }
     }
     out
+}
+
+/// La même chose quand des calques de tout le film passent sous ceux des scènes : chacun est au-dessus de ce qu'il
+/// recouvre dans toutes les scènes qu'il traverse.
+fn mixed(p: &Project) -> Vec<Place> {
+    let mut out: Vec<Place> = Vec::new();
+    for (part, s) in p.parts() {
+        let from = p.scene_start(part);
+        out.extend(s.layers.iter().map(|l| {
+            let (start, end) = (from + l.start.max(0.0), from + l.end.min(s.duration));
+            Place { part, id: l.id, row: l.track.unwrap_or(0) as usize, start, end, low: part == WHOLE && l.low }
+        }));
+    }
+    let film: usize = p.scenes.iter().map(|s| s.layers.len()).sum();
+    // Dans chaque scène, l'ordre du dessin.
+    let mut first = 0;
+    let mut piles: Vec<Vec<usize>> = Vec::new();
+    for (i, s) in p.scenes.iter().enumerate() {
+        let mut pile: Vec<usize> = (first..first + s.layers.len()).collect();
+        let (from, to) = (p.scene_start(i), p.scene_start(i) + s.duration);
+        for (n, at) in p.slots(i).into_iter().rev().filter(|(n, _)| out[film + n].meets(from, to)) {
+            pile.insert(at, film + n);
+        }
+        first += s.layers.len();
+        piles.push(pile);
+    }
+    // Ce qui pousse un calque dans une scène le pousse aussi dans les autres.
+    for _ in 0..=out.len() {
+        let mut moved = false;
+        for pile in &piles {
+            for (k, i) in pile.iter().enumerate() {
+                let under = pile[..k].iter().map(|j| out[*j]).filter(|o| o.meets(out[*i].start, out[*i].end)).map(|o| o.row + 1).max();
+                if under.is_some_and(|r| r > out[*i].row) {
+                    out[*i].row = under.unwrap();
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    for i in film..out.len() {
+        let me = out[i];
+        if !me.low {
+            let under = out[..].iter().enumerate().filter(|(j, o)| (*j < i || o.low) && o.meets(me.start, me.end));
+            out[i].row = under.map(|(_, o)| o.row + 1).max().unwrap_or(0).max(me.row);
+        }
+    }
+    out
+}
+
+/// Les calques de tout le film à faire passer sous ceux des scènes avec celui qu'on met là sur la piste `row` : ceux
+/// qu'il recouvre, et ceux qu'ils recouvrent.
+fn sunk(all: &[Place], a: f64, b: f64, row: Option<usize>) -> Vec<u64> {
+    let mut out: Vec<Place> = Vec::new();
+    let under = |a: f64, b: f64, row: usize| all.iter().filter(move |o| o.part == WHOLE && !o.low && o.row <= row && o.meets(a, b));
+    let mut next: Vec<Place> = row.map_or(Vec::new(), |r| under(a, b, r).copied().collect());
+    while let Some(o) = next.pop() {
+        if !out.contains(&o) {
+            out.push(o);
+            next.extend(under(o.start, o.end, o.row).copied());
+        }
+    }
+    out.iter().map(|o| o.id).collect()
 }
 
 /// Fait tenir le passage qui finit en `b` : la vidéo s'allonge s'il le faut, sans rien étirer.
@@ -86,6 +156,7 @@ impl Doc {
             row: Option<usize>,
             a: f64,
             b: f64,
+            low: bool,
         }
         let all = places(&self.project);
         let mut list: Vec<Move> = Vec::new();
@@ -93,7 +164,7 @@ impl Doc {
             let Some(me) = all.iter().find(|p| p.id == *id) else { continue };
             let Some(len) = self.project.layer(*id).map(Layer::len) else { continue };
             let a = start.max(0.0);
-            list.push(Move { id: *id, part: me.part, to: 0, row: *row, a, b: a + len });
+            list.push(Move { id: *id, part: me.part, to: 0, row: *row, a, b: a + len, low: false });
         }
         // De bas en haut : chacun trouve déjà en place ce qu'il doit recouvrir. Les plans avant leurs transitions.
         let joins = |id: u64, part: usize| {
@@ -107,18 +178,35 @@ impl Doc {
         list.sort_by(|x, y| late(x.id).cmp(&late(y.id)).then(x.row.cmp(&y.row)).then(x.a.total_cmp(&y.a)));
         let mut set: Vec<Place> = all.iter().filter(|o| !list.iter().any(|m| m.id == o.id)).copied().collect();
         let rest = set.len();
+        let mut sink: Vec<u64> = Vec::new();
         for m in &mut list {
             // Posé au-dessus d'un calque de tout le film, il en devient un aussi.
-            let over = set.iter().any(|o| o.part == WHOLE && o.meets(m.a, m.b) && m.row.is_some_and(|r| o.row <= r));
+            let over = set.iter().any(|o| o.part == WHOLE && !o.low && o.meets(m.a, m.b) && m.row.is_some_and(|r| o.row <= r));
             m.to = if over { WHOLE } else { self.home(m.a, m.b) };
             // Une transition va où vont les plans qu'elle relie.
             if let Some(to) = shots.iter().find(|s| s.0 == m.id).and_then(|s| went.iter().find(|w| w.0 == s.1)).map(|w| w.1) {
                 m.to = to;
             }
             went.push((m.id, m.to));
-            set.push(Place { part: m.to, id: m.id, row: m.row.unwrap_or(0), start: m.a, end: m.b });
+            // Sous un calque d'une scène, il passe derrière elle au lieu de passer devant tout.
+            let above = |o: &Place| (o.part != WHOLE || o.low) && o.meets(m.a, m.b) && m.row.is_none_or(|r| o.row > r);
+            m.low = m.to == WHOLE && set.iter().any(above);
+            if m.low {
+                for id in sunk(&set, m.a, m.b, m.row) {
+                    set.iter_mut().filter(|o| o.id == id).for_each(|o| o.low = true);
+                    sink.push(id);
+                }
+            }
+            set.push(Place { part: m.to, id: m.id, row: m.row.unwrap_or(0), start: m.a, end: m.b, low: m.low });
         }
-        self.hold_rows(&all, |p| list.iter().any(|m| m.part == p || m.to == p));
+        let mixed = self.project.has_low() || list.iter().any(|m| m.low);
+        self.hold_rows(&all, |p| mixed || list.iter().any(|m| m.part == p || m.to == p));
+        for id in sink.iter().filter(|id| !list.iter().any(|m| m.id == **id)) {
+            self.project.whole_mut().layer_mut(*id).into_iter().for_each(|l| l.low = true);
+        }
+        for m in list.iter_mut() {
+            m.low |= m.to == WHOLE && sink.contains(&m.id);
+        }
         make_room(&mut self.project, list.iter().fold(0.0, |b, m| m.b.max(b)));
         let mut trips: Vec<(usize, usize)> = list.iter().filter(|m| m.part != m.to).map(|m| (m.part, m.to)).collect();
         trips.sort();
@@ -136,7 +224,12 @@ impl Doc {
             let ls = &mut self.scene_mut().layers;
             let was = ls.iter().position(|l| l.id == m.id).unwrap();
             let mut l = ls.remove(was);
-            (l.start, l.end, l.track) = (m.a - from, m.b - from, Some(m.row.unwrap_or(0).min(250) as u8));
+            // Une piste déjà prise par un calque qui passe sous la scène : juste au-dessus de lui.
+            let busy = here.iter().filter(|o| o.low && !m.low && o.meets(m.a, m.b) && m.row.is_some_and(|r| o.row <= r)).map(|o| o.row + 1).max();
+            let track = Some(m.row.unwrap_or(0).max(busy.unwrap_or(0)).min(250) as u8);
+            (l.start, l.end, l.low) = (m.a - from, m.b - from, m.low);
+            // Tout en bas, il est même sous la première piste.
+            l.track = track.filter(|_| !(m.low && m.row.is_none()));
             let below = |o: &Place| m.row.is_some_and(|r| o.row <= r);
             let met = |l: &Layer| place(l.id).filter(|o| o.meets(m.a, m.b));
             // Devant tout ce qu'il recouvre plus bas, derrière tout ce qui le recouvre.
@@ -160,6 +253,46 @@ impl Doc {
                 self.settle_away(i, away);
             }
         }
+        self.sort_rows();
+    }
+
+    /// Quand un calque de tout le film passe sous ceux des scènes, l'ordre du dessin y est celui des pistes.
+    /// Entre calques qui se recouvrent, c'était déjà le même.
+    pub(crate) fn sort_rows(&mut self) {
+        if self.project.has_low() {
+            self.project.scenes.iter_mut().for_each(|s| s.layers.sort_by_key(|l| l.track.unwrap_or(u8::MAX)));
+        }
+    }
+
+    /// Fait passer un calque de tout le film, posé sur la piste `row`, sous ceux des scènes qui sont plus haut.
+    fn sink(&mut self, all: &[Place], id: u64, a: f64, b: f64, row: usize) {
+        let more = sunk(all, a, b, Some(row));
+        for l in self.project.whole_mut().layers.iter_mut().filter(|l| l.id == id || more.contains(&l.id)) {
+            l.low = true;
+        }
+    }
+
+    /// Un calque allongé sous les scènes n'y cache pas les titres posés sur sa piste ou plus bas : ils montent.
+    /// `was` : le passage où il était déjà.
+    fn make_way(&mut self, id: u64, was: (f64, f64)) {
+        let all = places(&self.project);
+        let Some(me) = all.iter().find(|o| o.id == id).copied().filter(|o| o.low) else { return };
+        let mine = self.project.layer(id).and_then(|l| l.track).unwrap_or(0) as usize;
+        for i in 0..self.project.scenes.len() {
+            let p = &self.project;
+            let back = |id: u64| p.layer(id).is_some_and(|l| scene::covers(p, l, l.rest_time() - l.start));
+            let hid = all.iter().filter(|o| o.part == i && o.row <= me.row && o.meets(me.start, me.end) && !o.meets(was.0, was.1) && !back(o.id));
+            let Some(first) = hid.map(|o| o.row).min() else { continue };
+            // Un autre calque du film est déjà pris entre eux, ou lui-même passe devant l'un d'eux : on n'y touche pas.
+            let (from, to) = (p.scene_start(i), p.scene_start(i) + p.scenes[i].duration);
+            if all.iter().any(|o| o.low && o.id != id && o.row >= first && o.meets(from, to) || o.part == i && (first..=me.row).contains(&o.row) && o.meets(was.0, was.1)) {
+                continue;
+            }
+            for l in &mut self.project.scenes[i].layers {
+                l.track = l.track.map(|t| if t as usize >= first { (t as usize + (mine + 1).saturating_sub(first)).min(250) as u8 } else { t });
+            }
+        }
+        self.sort_rows();
     }
 
     /// Passe un calque dans une autre partie, au même instant de la vidéo et devant tout le monde.
@@ -201,6 +334,7 @@ impl Doc {
                 l.unhook(at);
             }
             (l.start, l.end) = (l.start + by, l.end + by);
+            l.low &= to == WHOLE;
             gone.push(l);
         }
         self.project.part_mut(to).layers.extend(gone);
@@ -217,41 +351,62 @@ impl Doc {
 
     /// Avant de retirer un calque : les autres ne tombent pas dans le vide qu'il laisse.
     pub fn keep_rows(&mut self) {
-        let (all, here) = (places(&self.project), self.scene);
-        self.hold_rows(&all, |p| p == here);
+        let (all, here, mixed) = (places(&self.project), self.scene, self.project.has_low());
+        self.hold_rows(&all, |p| mixed || p == here);
+        self.sort_rows();
     }
 
     /// Remet la vidéo comme avant le geste en cours, puis tire un bord d'un calque jusqu'à l'instant `t` de la vidéo.
-    /// Faux s'il a buté sur la fin de sa partie, retenu par ce qui passe devant lui.
-    pub fn stretch_clip(&mut self, id: u64, edge: Edge, t: f64) -> bool {
+    /// Il peut passer d'une scène à l'autre : ce qui est devant lui reste devant.
+    pub fn stretch_clip(&mut self, id: u64, edge: Edge, t: f64) {
         let with = (self.sel, self.with.clone());
         self.rewind_all();
-        let ok = self.trim_clip(id, edge, t);
+        self.trim_clip(id, edge, t);
         if with.0 == Some(id) {
             self.with = with.1;
         }
         self.trim_linked(id, edge);
-        ok
     }
 
-    pub fn trim_clip(&mut self, id: u64, edge: Edge, t: f64) -> bool {
-        let Some(part) = self.project.part_of(id) else { return true };
+    pub fn trim_clip(&mut self, id: u64, edge: Edge, t: f64) {
+        let Some(part) = self.project.part_of(id) else { return };
         let last = self.project.scenes.len() - 1;
         let from = self.project.scene_start(part);
         let to = from + self.project.part(part).duration;
         let l = self.project.layer(id).unwrap();
         let (a, b) = (from + l.start, from + l.end);
-        let mut t = if edge == Edge::Start { t.within(0.0, b - 0.1) } else { t.max(a + 0.1) };
+        let t = if edge == Edge::Start { t.within(0.0, b - 0.1) } else { t.max(a + 0.1) };
         let out = part != WHOLE && (t < from - TOUCH || t > to + TOUCH && part != last);
-        // Rien devant lui : il peut passer par-dessus la scène voisine sans que l'image change ici.
-        let i = self.project.part(part).index_of(id).unwrap();
-        let free = !self.project.part(part).layers[i + 1..].iter().any(|o| from + o.start < b - TOUCH && from + o.end > a + TOUCH);
-        if out && free {
+        if out {
             let all = places(&self.project);
-            self.hold_rows(&all, |p| p == part || p == WHOLE);
+            let me = *all.iter().find(|o| o.id == id).unwrap();
+            let (na, nb) = if edge == Edge::Start { (t, b) } else { (a, t) };
+            let met = |o: &&Place| o.id != id && o.meets(na, nb);
+            // Sous un calque de sa scène, il reste dessous. Une image qui remplit l'écran ne cache pas non plus ce que
+            // montrent les scènes voisines ; un logo ou un titre, lui, passe devant.
+            let held = all.iter().filter(met).any(|o| (o.part == part || o.low) && o.row > me.row);
+            let l = self.project.layer(id).unwrap();
+            let full = matches!(l.kind, Kind::Image(_) | Kind::Decor(_)) && scene::covers(&self.project, l, l.rest_time() - l.start);
+            let low = held || full && all.iter().filter(met).any(|o| o.part != part && o.part != WHOLE);
+            let mixed = low || self.project.has_low();
+            self.hold_rows(&all, |p| mixed || p == part || p == WHOLE);
             self.shift_part(id, WHOLE);
-        } else if out {
-            t = t.within(from, to);
+            // Derrière ce qui passe déjà plus haut sur tout le film.
+            let row = |l: &Layer| all.iter().find(|o| o.id == l.id).map_or(0, |o| o.row);
+            self.project.whole_mut().layers.sort_by_key(row);
+            if low {
+                self.sink(&all, id, na, nb, me.row);
+            }
+            self.sort_rows();
+        } else if part == WHOLE || self.project.has_low() {
+            // Ce qu'il va rencontrer reste au-dessus ou en dessous de lui, selon les pistes.
+            let (all, mixed) = (places(&self.project), self.project.has_low());
+            self.hold_rows(&all, |p| mixed || p == part);
+            let row = |l: &Layer| all.iter().find(|o| o.id == l.id).map_or(0, |o| o.row);
+            if let Some(w) = &mut self.project.whole {
+                w.layers.sort_by_key(row);
+            }
+            self.sort_rows();
         }
         if edge == Edge::End {
             make_room(&mut self.project, t);
@@ -266,7 +421,9 @@ impl Doc {
             }
         }
         self.project.fit_blocks();
-        !out || free
+        if self.project.has_low() {
+            self.make_way(id, (a, b));
+        }
     }
 
     /// Calques d'une piste.
@@ -482,23 +639,149 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_pulled_over_the_next_scene_needs_nothing_in_front() {
-        let (mut d, [a, b, _]) = doc();
-        // Le rectangle du haut n'a que le titre devant lui, et il gêne.
-        assert!(!d.stretch_clip(b, Edge::End, 6.0));
-        assert_eq!(at(&d, b), (0, 1, 0.0, 4.0));
+    fn an_edge_can_be_pulled_over_the_next_scene() {
+        let (mut d, [a, b, c]) = doc();
+        // Le titre est devant le rectangle du haut : il y reste.
+        d.stretch_clip(b, Edge::End, 6.0);
+        assert_eq!([a, b, c].map(|i| at(&d, i)), [(0, 0, 0.0, 4.0), (WHOLE, 1, 0.0, 6.0), (0, 2, 1.0, 2.0)]);
+        d.rewind();
         d.scene_mut().layers.pop();
         d.absorb();
-        assert!(d.stretch_clip(b, Edge::End, 6.0));
+        d.stretch_clip(b, Edge::End, 6.0);
         assert_eq!((at(&d, b), at(&d, a)), ((WHOLE, 1, 0.0, 6.0), (0, 0, 0.0, 4.0)));
-        assert!(d.stretch_clip(b, Edge::Start, 1.0));
+        d.stretch_clip(b, Edge::Start, 1.0);
         assert_eq!(at(&d, b), (0, 1, 1.0, 4.0));
         // Le bout du film recule avec le dernier calque.
         d.scene = 2;
         let e = d.insert(Element::Shape(ShapeKind::Rect), None, 0.0);
         d.absorb();
-        assert!(d.stretch_clip(e, Edge::End, 13.5));
+        d.stretch_clip(e, Edge::End, 13.5);
         assert_eq!((at(&d, e), d.project.duration()), ((2, 0, 8.0, 13.5), 13.5));
+    }
+
+    /// Les calques du film, de l'arrière à l'avant, scène par scène.
+    fn drawn(d: &Doc, scene: usize) -> Vec<u64> {
+        let p = &d.project;
+        let mut all: Vec<u64> = p.scenes[scene].layers.iter().map(|l| l.id).collect();
+        let whole: Vec<&Layer> = p.whole.iter().flat_map(|w| &w.layers).collect();
+        p.slots(scene).into_iter().rev().for_each(|(n, at)| all.insert(at, whole[n].id));
+        all.extend(whole.iter().filter(|l| !l.low).map(|l| l.id));
+        all
+    }
+
+    #[test]
+    fn a_long_video_goes_under_the_titles_of_every_scene_without_being_cut() {
+        let (mut d, [a, b, c]) = doc();
+        // Un titre dans la deuxième scène, sur la première piste.
+        d.scene = 1;
+        let e = d.insert(Element::Title, None, 0.0);
+        d.absorb();
+        // Tirée depuis la première scène, la vidéo passe dessous.
+        d.stretch_clip(a, Edge::End, 11.0);
+        assert_eq!([a, b, c, e].map(|i| at(&d, i)), [(WHOLE, 0, 0.0, 11.0), (0, 1, 0.0, 4.0), (0, 2, 1.0, 2.0), (1, 1, 4.0, 8.0)]);
+        assert_eq!((drawn(&d, 0), drawn(&d, 1)), (vec![a, b, c], vec![a, e]));
+        // Revenue dans sa scène, elle en fait de nouveau partie.
+        d.move_clip(a, 0.0, None);
+        assert_eq!(at(&d, a), (0, 0, 0.0, 4.0));
+        // Glissée tout en bas à cheval sur deux scènes, elle passe aussi dessous.
+        d.move_clip(a, 2.0, None);
+        assert_eq!((at(&d, a), at(&d, e).1), ((WHOLE, 0, 2.0, 6.0), 1));
+        assert_eq!((drawn(&d, 0), drawn(&d, 1)), (vec![a, b, c], vec![a, e]));
+        // Posée au-dessus de tout, elle passe devant.
+        d.move_clip(a, 2.0, Some(6));
+        assert_eq!((drawn(&d, 0), drawn(&d, 1)), (vec![b, c, a], vec![e, a]));
+    }
+
+    #[test]
+    fn above_and_under_a_long_video_layers_go_where_they_are_put() {
+        let (mut d, [a, b, c]) = doc();
+        d.stretch_clip(a, Edge::End, 11.0);
+        d.commit();
+        // Un titre posé sur la piste de la vidéo se met juste au-dessus d'elle.
+        d.scene = 1;
+        let e = d.insert(Element::Title, None, 0.0);
+        d.absorb();
+        d.lay_clip(e, 5.0, Some(0));
+        d.commit();
+        assert_eq!((at(&d, e).0, at(&d, e).1, drawn(&d, 1)), (1, 1, vec![a, e]));
+        // En dessous, il est caché.
+        d.move_clip(e, 5.0, None);
+        assert_eq!((at(&d, e).1, at(&d, a).1, drawn(&d, 1)), (0, 1, vec![e, a]));
+        assert_eq!(drawn(&d, 0), [a, b, c]);
+        // « Avancer » et « Reculer » d'un rang.
+        d.commit();
+        d.sel = Some(a);
+        d.enter(a);
+        d.stack(true, false);
+        assert_eq!(drawn(&d, 0), [b, a, c]);
+        d.stack(false, false);
+        assert_eq!(drawn(&d, 0), [a, b, c]);
+        d.stack(true, true);
+        assert_eq!(drawn(&d, 0), [b, c, a]);
+        d.stack(false, true);
+        assert_eq!((drawn(&d, 0), drawn(&d, 1)), (vec![a, b, c], vec![a, e]));
+    }
+
+    #[test]
+    fn whatever_is_moved_the_others_keep_their_order() {
+        let mut seed = 7u64;
+        let mut dice = move |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        // Vrai si le premier est dessiné sous le second, là où ils se voient ensemble.
+        let pairs = |d: &Doc| {
+            let mut out = std::collections::BTreeSet::new();
+            let all = places(&d.project);
+            for i in 0..d.project.scenes.len() {
+                let (from, to) = (d.project.scene_start(i), d.project.scene_start(i) + d.project.scenes[i].duration);
+                let seen: Vec<&Place> = drawn(d, i).into_iter().map(|id| all.iter().find(|o| o.id == id).unwrap()).filter(|o| o.meets(from, to)).collect();
+                for (k, x) in seen.iter().enumerate() {
+                    for y in seen[k + 1..].iter().filter(|y| x.start.max(y.start).max(from) < x.end.min(y.end).min(to) - 0.01) {
+                        assert!(x.row < y.row, "{x:?} {y:?}");
+                        assert!(!out.contains(&(y.id, x.id)));
+                        out.insert((x.id, y.id));
+                    }
+                }
+            }
+            out
+        };
+        for round in 0..400 {
+            let (mut d, ids) = doc();
+            let mut ids = ids.to_vec();
+            for s in [1, 1, 2, 2] {
+                d.scene = s;
+                ids.push(d.insert(Element::Shape(ShapeKind::Rect), None, 0.0));
+            }
+            d.absorb();
+            for step in 0..25 {
+                let was = pairs(&d);
+                let id = ids[dice(ids.len() as u64) as usize];
+                let (start, row) = (dice(20) as f64 * 0.5, dice(7).checked_sub(1).map(|r| r as usize));
+                let before = places(&d.project);
+                let edge = dice(3) == 0;
+                if edge {
+                    d.trim_clip(id, Edge::End, start + 1.0);
+                } else {
+                    d.put_clip(id, start, row);
+                }
+                d.commit();
+                let now = pairs(&d);
+                let me = *places(&d.project).iter().find(|o| o.id == id).unwrap();
+                for (x, y) in was.iter().filter(|(x, y)| edge || *x != id && *y != id) {
+                    assert!(!now.contains(&(*y, *x)), "{round} {step} : {x} passe devant {y} ; {id} vers {start} {row:?} {edge}\n{before:#?}\n{:#?}", places(&d.project));
+                }
+                if edge {
+                    continue;
+                }
+                assert!((me.start - start).abs() < 1e-6);
+                for o in before.iter().filter(|o| o.id != id && o.meets(me.start, me.end)) {
+                    let over = row.is_some_and(|r| o.row <= r);
+                    let key = if over { (o.id, id) } else { (id, o.id) };
+                    assert!(now.contains(&key), "{round} {step} : {id} vers {start} {row:?}, et {o:?} ; {me:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -593,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_of_the_whole_film_offers_no_place_for_a_transition() {
+    fn a_layer_of_the_whole_film_offers_no_place_for_a_transition_between_scenes() {
         let (mut d, [_, _, c]) = doc();
         d.move_clip(c, 3.5, Some(2));
         assert_eq!(d.scene, WHOLE);

@@ -68,6 +68,23 @@ impl Monkey {
             self.past.push(name.into());
             self.app.add(Media::Video(Arc::new(v)), None, None);
         }
+        if self.dice.up_to(2) == 0
+            && let Some(id) = self.app.doc.sel.filter(|id| self.app.doc.project.layer(*id).is_some())
+        {
+            // Une vidéo longue, sous les scènes ou par-dessus.
+            let to = self.app.doc.project.duration() * self.dice.unit() as f64;
+            self.past.push(format!("allongé jusqu'à {to:.1}"));
+            self.app.doc.absorb();
+            self.app.doc.stretch_clip(id, motion_core::captions::Edge::End, to);
+            if self.dice.up_to(2) == 0 {
+                self.app.doc.aim_pass(motion_core::TransitionKind::Roll, to / 2.0);
+                let t = self.app.scene_time();
+                if let Some(j) = self.app.doc.near_joint(motion_core::TransitionKind::Roll, t) {
+                    self.past.push(format!("transition {j:?}"));
+                    self.app.join(motion_core::TransitionKind::Roll, j);
+                }
+            }
+        }
         if self.dice.up_to(3) == 0 {
             let long = 1 + self.dice.up_to(12);
             let pcm: Vec<[i16; 2]> = (0..8000 * long).map(|i| [((i as f64 * 0.2).sin() * 9000.0) as i16; 2]).collect();

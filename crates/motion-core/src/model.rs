@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 21;
+pub const FORMAT_VERSION: u32 = 22;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -880,6 +880,9 @@ pub struct Layer {
     /// Piste de la timeline où on l'a posé, depuis le bas. Rien : la plus basse où il y a de la place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<u8>,
+    /// Pour un calque de tout le film : il passe sous ceux des scènes qui sont sur une piste plus haute.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub low: bool,
 
     pub pos: Anim<Vec2>,
     /// 1 = 100 %.
@@ -1049,6 +1052,7 @@ impl Layer {
             away: 0.0,
             still: false,
             track: None,
+            low: false,
             pos: vec2(0.0, 0.0).into(),
             scale: vec2(1.0, 1.0).into(),
             rot: 0.0.into(),

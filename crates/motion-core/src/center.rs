@@ -259,7 +259,8 @@ fn size_of(p: &Project, i: &ImageProps) -> Option<(f32, f32)> {
 
 /// Temps pendant lequel un calque peut se voir dans sa scène, compté depuis son début.
 pub(crate) fn extent(p: &Project, l: &Layer) -> f64 {
-    let end = crate::follow::scene_of(p, l.id).map_or(f64::MAX, |s| s.duration - l.start);
+    // Un calque qui passe sous ceux des scènes en traverse plusieurs : aucune ne l'arrête.
+    let end = crate::follow::scene_of(p, l.id).filter(|_| !l.low).map_or(f64::MAX, |s| s.duration - l.start);
     l.len().min(end).max(0.0)
 }
 

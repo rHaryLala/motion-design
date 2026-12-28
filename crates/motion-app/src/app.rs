@@ -1594,10 +1594,13 @@ impl App {
         }
         match item {
             Drag::Camera(m) => self.film(m),
-            Drag::Pass(k) => match self.doc.near_joint(k, self.scene_time()) {
-                Some(at) => self.join(k, at),
-                None => self.fail(NO_CUT),
-            },
+            Drag::Pass(k) => {
+                self.doc.aim_pass(k, self.time);
+                match self.doc.near_joint(k, self.scene_time()) {
+                    Some(at) => self.join(k, at),
+                    None => self.fail(NO_CUT),
+                }
+            }
             // Un second clic arrête un son long ; un bruitage repart du début.
             Drag::Sfx(_) | Drag::Mine(_) => match self.mine.ear.take() {
                 Some((d, since, secs)) if d == item && secs > 4.0 && since.elapsed().as_secs_f64() < secs => self.player.hush(),

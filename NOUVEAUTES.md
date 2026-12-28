@@ -2,6 +2,12 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.4.1
+
+- Une longue vidéo passe sous les modèles et leurs titres, d'une scène à l'autre, sans être coupée
+- Une transition se pose au-dessus d'une vidéo qui traverse les scènes, et change de piste à la souris
+- Quand deux clips se touchent, chacun garde son bord : on n'attrape plus le voisin
+
 ## 1.4.0
 
 - Tout s'enregistre tout seul, sans Ctrl+S

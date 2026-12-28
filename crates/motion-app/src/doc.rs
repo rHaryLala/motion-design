@@ -1388,6 +1388,17 @@ impl Doc {
 
     fn stack_one(&mut self, up: bool, far: bool) {
         let Some(id) = self.layer().map(|l| l.id) else { return };
+        if self.project.whole.is_some() {
+            // Il croise des calques d'une autre partie : ce sont les pistes qui comptent.
+            let all = crate::track::places(&self.project);
+            let Some(me) = all.iter().find(|o| o.id == id) else { return };
+            let met = all.iter().filter(|o| o.id != id && o.meets(me.start, me.end) && (o.row > me.row) == up).map(|o| o.row);
+            let Some(to) = (if up == far { met.max() } else { met.min() }) else { return };
+            let row = if up { Some(to) } else { to.checked_sub(1) };
+            self.put_clips(&[(id, me.start, row)]);
+            self.enter(id);
+            return;
+        }
         let ls = &mut self.scene_mut().layers;
         let Some(i) = ls.iter().position(|l| l.id == id) else { return };
         let last = ls.len() - 1;

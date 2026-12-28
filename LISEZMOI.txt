@@ -68,6 +68,8 @@ les pistes V1, V2, V3… la caméra, le fond, puis les sons.
 - Un titre ou une photo qu'on ajoute commence à la tête de lecture. Tu peux aussi le glisser sur une piste,
   à l'instant voulu, comme un fichier depuis l'Explorateur.
 - Une deuxième vidéo se met à la suite de la première. Glisse-la sur une piste plus haute pour la voir par-dessus.
+- Une vidéo peut passer sous plusieurs scènes sans être coupée : tire son bout, ou glisse-la tout en bas.
+  Les titres et les modèles restent devant. Sur une piste au-dessus de tout, elle les cache.
 - L'œil et le cadenas, à gauche, cachent ou protègent toute la piste.
 - La ligne « Fond » montre les scènes l'une après l'autre. Tire le bout d'une scène pour changer sa durée :
   la suite se décale. Glisse-la pour changer l'ordre. La pastille à son bout choisit la transition.
@@ -170,6 +172,7 @@ Dans une scène, là où une photo ou une vidéo en remplace une autre : glisse-
 Elle s'y colle, et devient un calque : tire ses bords pour la rendre plus longue, elle reste au milieu de la coupe.
 Si tu déplaces la coupe, elle la suit. Ce qui est placé au-dessus d'elle (un titre, un logo) n'est pas touché.
 Une vidéo d'un seul morceau : coupe-la d'abord en deux (Ctrl+K), puis pose la transition sur la coupe.
+Elle se met au-dessus de la vidéo. Glisse-la sur une autre piste pour la faire passer plus haut ou plus bas.
 Un simple clic la pose toute seule à l'endroit le plus proche de la tête de lecture.
 À droite, ou en cliquant sur la pastille au bout de la scène, sur la ligne « Fond » : le style, le sens, la couleur, la durée, le bruitage.
 « Pop-up » : la personne ou l'objet du plan suivant surgit, découpé, puis son décor arrive derrière.

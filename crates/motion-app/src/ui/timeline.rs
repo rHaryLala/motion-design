@@ -701,8 +701,8 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
     }
     if let Drag::Pass(k) = item {
         // Une transition vise une coupe du plan sous la souris.
-        let i = app.doc.project.locate(t).map_or(0, |l| l.0);
-        app.doc.scene = i;
+        app.doc.aim_pass(k, t);
+        let i = app.doc.scene;
         let start = app.doc.project.scene_start(i);
         let (ax, dur) = (ax.since(start), app.doc.scene().duration);
         let t = (t - start).within(0.0, dur);
@@ -966,6 +966,8 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     let snap = |t: f64| pull(t).unwrap_or(grid(t));
     let dur = app.doc.scene().duration;
     let body = ui.interact(bar.intersect(zone), ui.scope_id().with(("barre", id)), Sense::click_and_drag());
+    // Surtout du côté du clip : quand deux clips se touchent, chacun garde son bord.
+    let inside = (bar.width() / 6.0).min(3.5);
     let edge = |x: f32| Rect::from_center_size(pos2(x, r.center().y), vec2(10.0, ROW)).intersect(zone);
     let sense = Sense::click_and_drag();
     let pass = matches!(l.kind, Kind::Pass(_));
@@ -999,6 +1001,11 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         app.doc.commit();
         let m = press(ui);
         ui.data_mut(|d| d.insert_temp(body.id, (whole.t(m.x) - o.start, o.row, g.at(foot, m.y))));
+    } else if body.drag_started() {
+        app.doc.commit();
+        let m = press(ui);
+        // Vrai dès qu'elle a changé de piste.
+        ui.data_mut(|d| d.insert_temp(body.id, (whole.t(m.x) - o.start, o.row, g.at(foot, m.y), false)));
     }
     if body.dragged() && roams {
         app.timeline.pulled = true;
@@ -1034,19 +1041,28 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         // Il a pu passer au-dessus de tout, hors de la vue.
         app.timeline.seen = None;
     } else if body.dragged() {
-        let v = origin(ui, &body, l.start) + moved(&body);
+        let grip = ui.data(|d| d.get_temp::<(f64, usize, Option<usize>, bool)>(body.id));
+        let (held, row, pressed, away) = grip.unwrap_or((0.0, o.row, None, false));
+        let v = if grip.is_some() { whole.t(mouse.x) - held - from } else { l.start };
         let len = l.len();
         // Une transition se met au milieu de la coupe qu'elle recouvre.
         let cut = || nearest(app.doc.inner_cuts().into_iter(), v + len / 2.0, len / 2.0).filter(|_| !free);
         let to = cut().or_else(|| pull(v + len / 2.0)).map(|m| m - len / 2.0);
         let s = to.unwrap_or(grid(v)).within(0.0, (dur - len).max(0.0));
-        change = Some(Box::new(move |l| {
-            l.start = s;
-            l.end = s + len;
-        }));
+        let at = g.at(foot, mouse.y);
+        if grip.is_some() && (away || at != pressed) {
+            // Elle passe au-dessus d'un plan, ou en dessous.
+            app.doc.move_clip(id, from + s, if at == pressed { Some(row) } else { at });
+            ui.data_mut(|d| d.insert_temp(body.id, (held, row, pressed, true)));
+        } else {
+            change = Some(Box::new(move |l| {
+                l.start = s;
+                l.end = s + len;
+            }));
+        }
     }
-    let left = ui.interact(edge(bar.left()), ui.scope_id().with(("debut", id)), sense);
-    let right = ui.interact(edge(bar.right()), ui.scope_id().with(("bout", id)), sense);
+    let left = ui.interact(edge(bar.left() + inside), ui.scope_id().with(("debut", id)), sense);
+    let right = ui.interact(edge(bar.right() - inside), ui.scope_id().with(("bout", id)), sense);
     for (side, resp, at) in [(Edge::Start, &left, l.start), (Edge::End, &right, stop)] {
         if resp.drag_started() {
             app.doc.commit();
@@ -1070,10 +1086,9 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
             let mid = (l.start + l.end) / 2.0;
             let half = if side == Edge::Start { mid - (t - from) } else { t - from - mid };
             change = Some(Box::new(move |l| spread(l, half.max(0.0) * 2.0, dur)));
-        } else if app.doc.stretch_clip(id, side, t) {
-            note = app.doc.layer().map(|l| format!("{:.2} s", l.len()));
         } else {
-            note = Some("Sa scène finit ici : allonge-la sur la ligne « Fond »".into());
+            app.doc.stretch_clip(id, side, t);
+            note = app.doc.layer().map(|l| format!("{:.2} s", l.len()));
         }
     }
     let knob = |x: f32, key: &str, tip: &str| {

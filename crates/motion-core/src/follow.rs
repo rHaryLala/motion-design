@@ -107,7 +107,8 @@ pub fn anchor(p: &Project, l: &Layer, t: f64) -> Option<Anchor> {
     let f = l.follow.as_ref()?;
     let middle = Anchor { at: vec2(p.width as f32 / 2.0, p.height as f32 / 2.0), scale: 1.0, seen: 1.0 };
     let Some(s) = scene_of(p, l.id) else { return Some(middle) };
-    let st = l.start + t;
+    // Compté dans la partie où on l'a trouvé : pour le dessin, un calque de tout le film est prêté aux scènes.
+    let st = s.layer(l.id).map_or(l.start, |l| l.start) + t;
     let now = carrier(s, f, st);
     // Hors du passage montré, là où l'objet a été vu en dernier.
     let Some(v) = now.or_else(|| s.layers.iter().find(|l| l.id == f.on && carries(l))) else { return Some(middle) };
