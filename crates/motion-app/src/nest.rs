@@ -22,6 +22,12 @@ pub(crate) struct Outer {
     seen: Project,
 }
 
+impl Outer {
+    pub(crate) fn steps(&mut self) -> impl Iterator<Item = &mut Project> {
+        self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.project, &mut self.seen])
+    }
+}
+
 /// Pourquoi rien n'a été fusionné.
 pub const FEW: &str = "Choisis d'abord plusieurs calques : clique dessus en tenant Maj, ou tire un cadre autour";
 
@@ -247,7 +253,10 @@ impl App {
         let Some(zero) = self.doc.open_block(id) else { return };
         self.views.push(std::mem::take(&mut self.timeline));
         self.new_ground();
-        self.seek((self.time - zero).clamp(from, (from + len - self.frame_len()).max(from)));
+        // Hors du bloc, on va là où tout est en place.
+        let (here, last) = (self.time - zero, (from + len - self.frame_len()).max(from));
+        let to = if (from..=from + len).contains(&here) { here } else { crate::app::pose(self.doc.scene()) };
+        self.seek(to.clamp(from, last));
         self.land();
     }
 
@@ -391,6 +400,18 @@ mod tests {
         d.close_block();
         assert!(!d.dirty() && !d.inside());
         assert_eq!(d.project.find(ids[2]).unwrap().pos.v.y, 200.0);
+    }
+
+    #[test]
+    fn a_film_can_be_resized_and_recoloured_with_its_blocks() {
+        let (mut d, ids, _) = doc();
+        let mut plain = d.project.clone();
+        d.choose_many(vec![ids[1], ids[2]]);
+        d.merge().unwrap();
+        for p in [&mut plain, &mut d.project] {
+            p.set_size(1080, 1920);
+        }
+        [1.5, 3.0, 5.5].iter().for_each(|t| assert!(at(&d.project, *t) == at(&plain, *t), "à {t}"));
     }
 
     #[test]

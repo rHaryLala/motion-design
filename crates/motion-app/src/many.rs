@@ -645,6 +645,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_that_cuts_nothing_is_not_a_step() {
+        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let id = d.insert(Element::Shape(ShapeKind::Rect), None, 0.0);
+        d.scene_mut().layer_mut(id).unwrap().end = 2.0;
+        d.tidy();
+        d.commit();
+        let old = d.project.clone();
+        d.choose(Some(id));
+        d.split(3.0);
+        assert!(!d.commit() && d.project == old);
+        d.undo();
+        assert!(d.project.layer(id).is_none());
+    }
+
+    #[test]
     fn a_choice_grows_shrinks_and_is_forgotten_with_its_anchor() {
         let (mut d, [a, b, c, s]) = doc();
         d.choose(Some(b));

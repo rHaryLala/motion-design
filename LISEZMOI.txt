@@ -66,6 +66,17 @@ les pistes V1, V2, V3… la caméra, le fond, puis les sons.
   la suite se décale. Glisse-la pour changer l'ordre. La pastille à son bout choisit la transition.
 - Ctrl + molette agrandit la timeline ; la touche \ la montre en entier.
 
+PLUSIEURS CLIPS À LA FOIS
+- Tire un cadre autour d'eux, en partant d'un endroit vide de la timeline. Maj + clic ajoute ou retire un clip.
+  Ctrl+A choisit tout. La touche A, puis un clic : tout ce qui suit est choisi.
+- Ensuite, tout se fait d'un coup : glisser, couper (Ctrl+K), copier, dupliquer, effacer.
+  Alt + glisser laisse l'original et emporte une copie. Alt + flèches décale image par image.
+- « Lier » (Ctrl+L, ou clic droit) les garde ensemble : en déplacer un déplace les autres. La même touche les délie.
+  Alt + clic prend un seul des clips liés.
+- « Fusionner » (Ctrl+G) fait de plusieurs calques un seul bloc vert : un effet ou une animation posé dessus
+  agit sur l'ensemble. Double-clique pour l'ouvrir et changer ce qu'il contient ; Échap revient à la vidéo.
+  « Défusionner » (Ctrl+Maj+G) rend chaque calque à sa piste.
+
 LES MODÈLES
 Ils sont rangés par famille : Université Zurcher, À poser sur ta vidéo,
 Intros de logo, Hooks, Histoires, Affiches, Titres, News.

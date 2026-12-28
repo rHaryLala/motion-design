@@ -223,6 +223,8 @@ pub struct App {
     pub ctx: Context,
     after_save: Option<Next>,
     typed: Option<Instant>,
+    /// La dernière touche décalait un clip ou un calque.
+    pub sliding: bool,
     autosave: (Instant, Project),
     quit: bool,
 }
@@ -308,6 +310,7 @@ impl App {
             ctx: cc.egui_ctx.clone(),
             after_save: None,
             typed: None,
+            sliding: false,
             autosave: (Instant::now(), Project::empty("", 1, 1)),
             quit: false,
         };
@@ -1295,13 +1298,13 @@ impl App {
     /// Ce qu'accompagne un bruitage, en toutes lettres.
     pub fn hook_name(&self, h: Hook) -> String {
         let layer = |id: u64| {
-            let l = self.doc.project.layer(id);
+            let l = self.doc.project.find(id);
             let name = l.map_or("ce calque", |l| l.name.lines().next().unwrap_or_default());
             let short: String = name.chars().take(28).collect();
             if short.len() < name.len() { format!("{short}…") } else { short }
         };
         match h {
-            Hook::Enter(id) if self.doc.project.layer(id).is_some_and(|l| matches!(l.kind, Kind::Pass(_))) => {
+            Hook::Enter(id) if self.doc.project.find(id).is_some_and(|l| matches!(l.kind, Kind::Pass(_))) => {
                 format!("avec la transition « {} »", layer(id))
             }
             Hook::Enter(id) => format!("à l'arrivée de « {} »", layer(id)),

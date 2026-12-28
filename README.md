@@ -16,7 +16,7 @@ Logiciel de motion design écrit en Rust, pour Windows et Mac, avec export 4K. T
    **La couleur du modèle** : rien de sélectionné, clique à droite sur une pastille de « Couleur du modèle ». Toute la vidéo change, photos teintées comprises ; les noirs, les gris et le logo gardent leurs couleurs.
    **Les intros de logo** (en relief, dessiné, cinéma, rapide) s'ouvrent avec le logo de l'université. Remplace-le par une autre image : il change dans toutes les scènes, perd son fond blanc et prend la même place. Sur un décor sombre, ses parties noires passent en blanc.
    **Les bandeaux de nom** sont dans « Éléments » : glisse-en un sur une vidéo, écris le nom et la fonction. Il s'adapte au texte, entre et repart tout seul.
-4. **Une seule timeline** pour toute la vidéo, avec des pistes V1, V2… : un bloc se glisse n'importe où, d'une piste à l'autre, et se rogne par ses bords. La ligne « Fond » montre les scènes, leur durée et leurs transitions. Celles de l'onglet **Transitions** se glissent entre deux scènes, ou sur une coupe.
+4. **Une seule timeline** pour toute la vidéo, avec des pistes V1, V2… : un bloc se glisse n'importe où, d'une piste à l'autre, et se rogne par ses bords. La ligne « Fond » montre les scènes, leur durée et leurs transitions. Celles de l'onglet **Transitions** se glissent entre deux scènes, ou sur une coupe. Plusieurs clips se choisissent d'un cadre ou avec Maj+clic, puis se glissent, se coupent, se copient, se **lient** (Ctrl+L) ou se **fusionnent** en un bloc (Ctrl+G) qu'un double-clic ouvre.
 5. Ajoute tes vidéos : clique sur **Vidéo**, ou glisse un fichier MP4, MOV ou MKV (H.264 ou H.265) sur l'image. Lâchée sur une photo, la vidéo la remplace. Ses bords se tirent dans la timeline ; à droite, on choisit le passage montré, la vitesse, le volume, la boucle, et on adapte la scène à sa durée. Le projet retient où est le fichier, sans le copier.
 6. Ralentis ou accélère une vidéo, de 0,1× à 10× : boutons et curseur à droite, ou effets « Ralenti » et « Accéléré » à glisser dessus. Le son suit sans changer la voix. **Ctrl+K** coupe la vidéo en deux, et chaque morceau a sa vitesse.
    Pour que la vitesse change pendant la lecture, choisis un mouvement : « Ralenti sur l'action », « Départ lent », « Arrivée lente » ou « À-coups ». Tire le repère sur le moment à montrer au ralenti, puis dose la force.
@@ -46,7 +46,7 @@ Pour publier une version : augmenter `version` dans `Cargo.toml`, puis créer su
 
 ## Venir de Premiere Pro ou d'After Effects
 
-Les touches des deux logiciels marchent en même temps : C et V (lame, sélection), Ctrl+K ou Ctrl+Maj+D (couper), Q et W ou Alt+[ et Alt+] (rogner), J K L, Haut et Bas (coupes), Page préc. et Page suiv. (images), P S R T (montrer un réglage), F9 (adoucir une image clé), [ et ] (amener un calque à la tête de lecture), Ctrl+[ et Ctrl+] (ordre des calques), Ctrl+I, Ctrl+M. Le bouton « ? » a une page pour chacun : ce qu'on cherche, et où c'est ici.
+Les touches des deux logiciels marchent en même temps : C et V (lame, sélection), Ctrl+K ou Ctrl+Maj+D (couper), Q et W ou Alt+[ et Alt+] (rogner), J K L, Haut et Bas (coupes), Page préc. et Page suiv. (images), P S R T (montrer un réglage), F9 (adoucir une image clé), [ et ] (amener un calque à la tête de lecture), Ctrl+[ et Ctrl+] (ordre des calques), Ctrl+L (lier), A (tout ce qui suit), Alt+flèches (décaler), Ctrl+G ou Ctrl+Maj+C (fusionner), Ctrl+I, Ctrl+M. Le bouton « ? » a une page pour chacun : ce qu'on cherche, et où c'est ici.
 
 Les vidéos en VP9 ou AV1, comme celles de YouTube, ne se lisent pas.
 

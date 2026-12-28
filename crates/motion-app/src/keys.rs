@@ -155,6 +155,11 @@ impl Do {
         matches!(self, Do::Undo | Do::Redo | Do::Arrow(..) | Do::Frames(_) | Do::Zoom(_) | Do::Back | Do::Nudge(_) | Do::Rise(_))
     }
 
+    /// Déplace petit à petit.
+    fn slides(self) -> bool {
+        matches!(self, Do::Arrow(..) | Do::Nudge(_) | Do::Rise(_))
+    }
+
     /// Marche aussi pendant qu'on écrit.
     fn always(self) -> bool {
         matches!(self, Do::Save | Do::SaveAs | Do::Open | Do::Export)
@@ -180,7 +185,13 @@ impl App {
                 false
             });
         });
-        todo.into_iter().for_each(|d| self.perform(d));
+        let free = !menu && !ctx.input(|i| i.pointer.any_down());
+        for d in todo {
+            if free {
+                self.new_step(Some(d));
+            }
+            self.perform(d);
+        }
         if busy {
             return;
         }
@@ -193,6 +204,9 @@ impl App {
                 has(|e| matches!(e, Event::Paste(_) | Event::PasteImage(_))),
             )
         });
+        if free && (cut || paste || copy) {
+            self.new_step(None);
+        }
         // Ctrl+Maj+C : la précomposition d'After Effects.
         if copy && ctx.input(|i| i.modifiers.shift) {
             return self.merge();
@@ -206,6 +220,16 @@ impl App {
         if paste {
             self.paste();
         }
+    }
+
+    /// Deux touches frappées vite s'annulent l'une après l'autre. Seuls des décalages qui se suivent n'en font qu'un.
+    fn new_step(&mut self, d: Option<Do>) {
+        let slides = d.is_some_and(Do::slides);
+        if !(slides && self.sliding) {
+            self.doc.settle_captions();
+            self.doc.commit();
+        }
+        self.sliding = slides;
     }
 
     pub fn perform(&mut self, d: Do) {

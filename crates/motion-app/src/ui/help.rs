@@ -14,10 +14,12 @@ pub enum Page {
     After,
 }
 
-const HINTS: [&str; 21] = [
+const HINTS: [&str; 23] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
+    "Plusieurs clips à la fois : tire un cadre autour d'eux dans le vide de la timeline, ou clique en tenant Maj. Ils se déplacent, se coupent et s'effacent ensemble.",
+    "« Lier » (Ctrl+L) les garde toujours ensemble. « Fusionner » (Ctrl+G) en fait un seul bloc, avec ses propres effets : double-clique dessus pour l'ouvrir.",
     "Double-clique sur un texte pour l'écrire.",
     "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
     "« Sous-titres automatiques » : le logiciel écoute la voix et écrit ce qu'elle dit. Clique sur un texte pour le corriger, tire les blocs de la timeline pour changer leur moment.",
@@ -38,11 +40,16 @@ const HINTS: [&str; 21] = [
     "Le losange à côté d'un réglage pose une image clé : change la valeur plus loin et le mouvement se crée.",
 ];
 
-const KEYS: [(&str, &str); 12] = [
+const KEYS: [(&str, &str); 17] = [
     ("Espace", "Lire ou mettre en pause"),
     ("Ctrl+Z  /  Ctrl+Y", "Annuler, rétablir"),
     ("Ctrl+C, Ctrl+V, Ctrl+D", "Copier, coller, dupliquer"),
     ("Suppr", "Supprimer ce qui est choisi"),
+    ("Maj+clic, Ctrl+A", "Choisir plusieurs clips, tout choisir"),
+    ("A", "Choisir tout ce qui suit le clic"),
+    ("Ctrl+L", "Lier ou délier ce qui est choisi"),
+    ("Ctrl+G  /  Ctrl+Maj+G", "Fusionner en un bloc, défusionner"),
+    ("Alt+flèches", "Décaler les clips d'une image, ou d'une piste"),
     ("Ctrl+K", "Couper à la tête de lecture"),
     ("C, puis V", "Prendre la lame et cliquer pour couper, puis la ranger"),
     ("Q  /  W", "Rogner le début ou la fin jusqu'à la tête de lecture"),
@@ -59,7 +66,12 @@ type Row = (&'static str, &'static str);
 const PREMIERE: &[Row] = &[
     ("Les mêmes touches", ""),
     ("Lame (C), Sélection (V)", "C et V. La lame est aussi au-dessus des pistes."),
-    ("Ajouter un montage (Ctrl+K)", "Ctrl+K coupe ce qui est choisi à la tête de lecture."),
+    ("Ajouter un montage (Ctrl+K)", "Ctrl+K coupe ce qui est choisi à la tête de lecture. Ctrl+Maj+K coupe toutes les pistes."),
+    ("Choisir plusieurs clips", "Un cadre tiré dans le vide de la timeline, Maj+clic pour ajouter ou retirer, Ctrl+A pour tout."),
+    ("Sélection de piste en aval (A)", "A, puis un clic : tout ce qui suit est choisi. Avec Maj, une seule piste."),
+    ("Lier, dissocier (Ctrl+L)", "Ctrl+L, ou un clic droit. Alt+clic choisit un seul des clips liés."),
+    ("Copier en glissant (Alt)", "Tiens Alt et glisse : une copie part, l'original reste."),
+    ("Décaler (Alt+flèches)", "Une image à gauche ou à droite, cinq avec Maj. En haut ou en bas : une piste."),
     ("Rogner (Q, W)", "Q rogne le début, W la fin. Tu peux aussi tirer les bords d'une barre."),
     ("J, K, L", "Recule d'une seconde, arrête, lit."),
     ("Haut, Bas", "Coupe précédente, coupe suivante."),
@@ -68,6 +80,7 @@ const PREMIERE: &[Row] = &[
     ("Où c'est ici", ""),
     ("Séquence", "Une seule timeline, du début à la fin. La ligne « Fond » montre les scènes, leur durée et leurs transitions."),
     ("Pistes V1, V2…", "Les mêmes. La plus haute passe devant ; un bloc va de l'une à l'autre en le glissant."),
+    ("Imbriquer", "« Fusionner en un bloc », Ctrl+G ou clic droit. Double-clique sur le bloc pour l'ouvrir ; Échap en sort."),
     ("Pistes audio", "Tout en bas, communes à toute la vidéo."),
     ("Options d'effet", "Les réglages, à droite."),
     ("Chronomètre, images clés", "Le losange à côté de chaque réglage."),
@@ -76,7 +89,7 @@ const PREMIERE: &[Row] = &[
     ("Stabilisation de déformation", "L'effet « Stabiliser »."),
     ("Recadrage automatique", "L'effet « Garder au centre »."),
     ("Audio essentiel : dialogue, réduire le bruit", "« Améliorer la voix », à droite, sur un son ou une vidéo."),
-    ("Dissocier l'audio et la vidéo", "Clic droit sur la vidéo, « Séparer le son »."),
+    ("Dissocier l'audio et la vidéo", "Clic droit sur la vidéo, « Séparer le son ». Lie-les ensuite si tu veux qu'ils restent ensemble."),
     ("Transcrire, créer des sous-titres", "Onglet « Sous-titres ». Leur piste est en haut de la timeline."),
     ("Objets graphiques essentiels", "Onglets « Éléments » pour les titres, « Modèles » pour les modèles prêts."),
     ("Proxies, rendu de la séquence", "Tout seul. Le trait vert de la règle montre ce qui est prêt."),
@@ -92,6 +105,7 @@ const AFTER: &[Row] = &[
     ("I, O", "Vont au début, à la fin du calque."),
     ("Scinder le calque (Ctrl+Maj+D)", "La même chose, ou Ctrl+K."),
     ("Ctrl+[  et  Ctrl+]", "Reculent ou avancent le calque. Avec Maj, tout au bout."),
+    ("Précomposer (Ctrl+Maj+C)", "La même chose, ou Ctrl+G. Double-clique sur le bloc pour l'ouvrir ; Échap en sort."),
     ("Page préc., Page suiv.", "Image par image. Avec Maj, dix par dix."),
     ("Entrée", "Renomme le calque."),
     ("Où c'est ici", ""),
@@ -110,7 +124,7 @@ const AFTER: &[Row] = &[
     ("Flou de mouvement", "L'effet « Flou de vitesse »."),
     ("Modes de fusion", "« Fusion », dans « Position »."),
     ("Aperçu", "Espace. Le trait vert de la règle montre ce qui est prêt."),
-    ("Précompositions, expressions", "Il n'y en a pas ici. « Boucle » remplace les expressions les plus courantes."),
+    ("Expressions", "Il n'y en a pas ici. « Boucle » remplace les plus courantes."),
 ];
 
 pub fn show(app: &mut App, ctx: &Context) {

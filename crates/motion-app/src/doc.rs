@@ -364,9 +364,12 @@ impl Doc {
     /// Enregistre l'état courant comme une étape annulable. À appeler une fois le geste fini.
     pub fn commit(&mut self) -> bool {
         self.project.place_cues();
+        // Un numéro pris pour rien n'est pas un changement.
+        let next = std::mem::replace(&mut self.project.next_id, self.committed.next_id);
         if self.project == self.committed {
             return false;
         }
+        self.project.next_id = next;
         self.undo.push(std::mem::replace(&mut self.committed, self.project.clone()));
         if self.undo.len() > HISTORY {
             self.undo.remove(0);
@@ -1094,9 +1097,10 @@ impl Doc {
         }
     }
 
-    /// Le projet, et toutes ses étapes à annuler ou à rétablir.
+    /// Le projet, et toutes ses étapes à annuler ou à rétablir ; dans un bloc, celles du film aussi.
     pub(crate) fn steps(&mut self) -> impl Iterator<Item = &mut Project> {
-        self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.project, &mut self.committed])
+        let left = self.outer.iter_mut().flat_map(Outer::steps);
+        self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.project, &mut self.committed]).chain(&mut self.kept).chain(left)
     }
 
     /// Remet à sa place une vidéo retrouvée, y compris dans les étapes d'annulation.

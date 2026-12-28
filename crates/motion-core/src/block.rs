@@ -273,7 +273,11 @@ impl Project {
         let mut plans = layers.iter().filter(|l| !matches!(l.kind, Kind::Pass(_))).map(|l| (l.away, l.depth, l.still));
         let first = plans.next().unwrap_or((0.0, None, false));
         let (away, depth, still) = if plans.all(|p| p == first) { first } else { (0.0, None, true) };
-        layers.iter_mut().for_each(|l| (l.start, l.end) = (l.start - start, l.end - start));
+        let low = layers.iter().filter_map(|l| l.track).min().unwrap_or(0);
+        for l in &mut layers {
+            // Dans le bloc, la piste la plus basse est la première.
+            (l.start, l.end, l.track) = (l.start - start, l.end - start, l.track.map(|t| t - low));
+        }
         let mut b = Block { layers, from: 0.0, pivot, area: [0.0; 4] };
         b.measure(self);
         let n = 1 + self.every().iter().filter_map(|l| l.block().and(l.name.strip_prefix("Bloc ")?.parse::<u32>().ok())).max().unwrap_or(0);
@@ -300,7 +304,8 @@ impl Project {
         s.layers[i].block()?;
         let l = s.layers.remove(i);
         let Kind::Block(b) = &l.kind else { unreachable!() };
-        let low = b.layers.iter().filter_map(|m| m.track).min().unwrap_or(0);
+        // Le plus haut reprend la piste du bloc.
+        let high = b.layers.iter().filter_map(|m| m.track).max().unwrap_or(0);
         let mut out = Vec::new();
         for m in &b.layers {
             let mut m = m.clone();
@@ -314,7 +319,7 @@ impl Project {
                 m.trim_start(l.start);
                 m.enter = None;
             }
-            m.track = l.track.zip(m.track).map(|(a, b)| a.saturating_add(b - low));
+            m.track = l.track.zip(m.track).map(|(a, b)| a.max(high) - (high - b));
             m.visible &= l.visible;
             m.locked |= l.locked;
             if !l.is_loose() {
@@ -670,6 +675,15 @@ mod tests {
         let old = p.clone();
         let id = p.merge(&[red, title, blue]).unwrap();
         assert_eq!(p.unmerge(id), Some(vec![red, title, blue]));
+        assert!(p.scenes == old.scenes);
+        // Sur leurs pistes aussi.
+        for (id, t) in [(red, 2), (title, 3), (blue, 4)] {
+            p.scenes[0].layer_mut(id).unwrap().track = Some(t);
+        }
+        let old = p.clone();
+        let id = p.merge(&[red, title, blue]).unwrap();
+        assert_eq!((p.layer(id).unwrap().track, p.find(red).unwrap().track), (Some(4), Some(0)));
+        p.unmerge(id);
         assert_eq!((p.scenes == old.scenes, p.unmerge(red)), (true, None));
         let id = p.merge(&[red, title, blue]).unwrap();
         let l = p.scenes[0].layer_mut(id).unwrap();

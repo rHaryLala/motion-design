@@ -149,15 +149,18 @@ impl Doc {
             let waits = |l: &Layer| {
                 l.id == back && matches!(&l.kind, Kind::Image(ImageProps { asset, back_of: Some(b), .. }) if *asset == known && b.asset != known)
             };
-            if !p.layers().any(waits) {
+            if !p.every().into_iter().any(waits) {
                 continue;
             }
             let asset = new.clone().map_or(known, |n| p.keep_asset(n));
-            for l in p.parts_mut().flat_map(|s| &mut s.layers).filter(|l| waits(l)) {
-                if let Kind::Image(k) = &mut l.kind {
+            p.parts_mut().flat_map(|s| &mut s.layers).for_each(|l| l.each_deep(&mut |l| {
+                let on = waits(l);
+                if let Kind::Image(k) = &mut l.kind
+                    && on
+                {
                     (k.asset, k.back_of) = (asset, k.back_of.map(|b| BackOf { asset: known, ..b }));
                 }
-            }
+            }));
         }
     }
 
