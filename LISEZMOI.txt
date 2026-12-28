@@ -1,7 +1,7 @@
-﻿MOTION DESIGN
+﻿HETSIKA
 
 SUR WINDOWS
-Ouvre le fichier zip, puis « Installer Motion Design ». C'est à faire une seule fois.
+Ouvre le fichier zip, puis « Installer Hetsika ». C'est à faire une seule fois.
 Le logiciel est ensuite dans le menu Démarrer et sur le Bureau, et un projet s'ouvre d'un double-clic.
 Aucun mot de passe d'administrateur n'est demandé.
 
@@ -9,12 +9,14 @@ Windows peut afficher « Windows a protégé votre ordinateur »,
 car le programme n'est pas signé par un éditeur enregistré.
 Clique sur « Informations complémentaires », puis « Exécuter quand même ».
 
-Pour le retirer : Paramètres de Windows > Applications > Motion Design > Désinstaller.
+Pour le retirer : Paramètres de Windows > Applications > Hetsika > Désinstaller.
 Tes projets et tes vidéos exportées ne sont jamais effacés.
-Si tu avais un ancien MotionDesign.exe extrait d'un zip, tu peux le supprimer : tes réglages et tes sons sont repris.
+Si tu as encore MotionDesign.exe, l'ancien nom du logiciel, tu peux le supprimer :
+tes réglages, tes sons et tes projets sont repris.
 
 SUR MAC
-Ouvre MotionDesign-Mac (.dmg ou .zip), puis glisse Motion Design dans le dossier Applications.
+Ouvre Hetsika-Mac (.dmg ou .zip), puis glisse Hetsika dans le dossier Applications.
+Si l'ancienne application « Motion Design » y est encore, mets-la à la corbeille : tes réglages et tes sons sont repris.
 Le même fichier convient aux Mac à puce Apple et aux Mac Intel, à partir de macOS 11.
 
 Au premier lancement, le Mac refuse de l'ouvrir, car le programme n'est pas enregistré auprès d'Apple.

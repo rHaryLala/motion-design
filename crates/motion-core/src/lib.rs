@@ -1,4 +1,4 @@
-//! Moteur de Motion Design : modèle du projet, animation, rendu, export et templates.
+//! Moteur de Hetsika : modèle du projet, animation, rendu, export et templates.
 //! Aucune dépendance à l'interface, tout est testable sans fenêtre.
 
 pub mod anim;

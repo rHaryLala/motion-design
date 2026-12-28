@@ -20,19 +20,19 @@ jobs:
       - run: sh tools/mac.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: MotionDesign-Mac
-          path: dist/MotionDesign-Mac.dmg
+          name: Hetsika-Mac
+          path: dist/Hetsika-Mac.dmg
           compression-level: 0
           if-no-files-found: error
       # Installée comme on le fait chez soi : depuis l'image disque, puis ouverte.
       - name: Ouvrir l'application
         run: |
-          hdiutil attach -quiet -nobrowse dist/MotionDesign-Mac.dmg
-          cp -R "/Volumes/Motion Design/Motion Design.app" /Applications/
-          open "/Applications/Motion Design.app"
+          hdiutil attach -quiet -nobrowse dist/Hetsika-Mac.dmg
+          cp -R "/Volumes/Hetsika/Hetsika.app" /Applications/
+          open "/Applications/Hetsika.app"
           sleep 25
           screencapture -x ecran.png
-          pgrep -x MotionDesign
+          pgrep -x Hetsika
           # La capture, en petit, dans le journal : on la relit sans télécharger de fichier.
           sips -s format jpeg -s formatOptions 60 --resampleWidth 900 ecran.png --out petit.jpg >/dev/null
           echo "=== capture"; base64 -b 120 -i petit.jpg; echo "=== fin"

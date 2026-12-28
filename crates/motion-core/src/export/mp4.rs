@@ -287,7 +287,7 @@ fn media(
         u32s(b, &[0, 0]);
         b.extend(kind);
         b.extend([0; 12]);
-        b.extend(b"Motion Design\0");
+        b.extend(b"Hetsika\0");
     });
     let url = atom(b"url ", |b| u32s(b, &[1]));
     let dref = atom(b"dref", |b| {

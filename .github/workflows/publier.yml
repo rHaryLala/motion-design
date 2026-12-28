@@ -40,7 +40,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: paquet-mac, path: dist/*.maj, compression-level: 0, if-no-files-found: error }
       - if: github.event_name == 'release'
-        run: gh release upload "$TAG" dist/MotionDesign-Mac.dmg dist/*.maj --clobber
+        run: gh release upload "$TAG" dist/Hetsika-Mac.dmg dist/*.maj --clobber
   windows:
     needs: numero
     runs-on: ubuntu-24.04
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: paquet-windows, path: dist/*.maj, compression-level: 0, if-no-files-found: error }
       - if: github.event_name == 'release'
-        run: gh release upload "$TAG" dist/MotionDesign-Windows.zip dist/*.maj --clobber
+        run: gh release upload "$TAG" dist/Hetsika-Windows.zip dist/*.maj --clobber
   annonce:
     needs: [mac, windows]
     runs-on: ubuntu-24.04
@@ -70,7 +70,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ -z "$TAG" ] && : > notes || gh release view "$TAG" --json body --jq .body > notes
           cargo run --release -q -p motion-update --bin paquet -- annonce "$version" notes \
-            "mac=paquets/MotionDesign-$version-mac.maj" "windows=paquets/MotionDesign-$version-windows.maj" > mise-a-jour.json
+            "mac=paquets/Hetsika-$version-mac.maj" "windows=paquets/Hetsika-$version-windows.maj" > mise-a-jour.json
           cat mise-a-jour.json
       - if: github.event_name == 'release'
         run: gh release upload "$TAG" mise-a-jour.json --clobber

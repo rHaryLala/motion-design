@@ -1,4 +1,4 @@
-# Motion Design
+# Hetsika
 
 Logiciel de motion design écrit en Rust, pour Windows et Mac, avec export 4K. Tout se calcule sur l'ordinateur, sans connexion ; Internet ne sert qu'à chercher une mise à jour. On part d'un modèle, on glisse des effets et des animations sur les calques, on exporte.
 
@@ -57,7 +57,7 @@ Sous Windows, avec [Rust](https://rustup.rs) et les outils C++ de Visual Studio 
 cargo build --release -p motion-app
 ```
 
-Le programme se trouve ensuite dans `target\release\MotionDesign.exe`. Il n'a besoin d'aucun autre fichier.
+Le programme se trouve ensuite dans `target\release\Hetsika.exe`. Il n'a besoin d'aucun autre fichier.
 
 Depuis Linux, `tools/windows.sh` fabrique le même programme et son installateur (`tools/installateur.nsi`) dans `dist/`. Sur un Mac, `tools/mac.sh` fabrique l'application pour les puces Apple et Intel ; GitHub le fait et l'essaie tout seul à chaque changement (`.github/workflows/mac.yml`). Pour compiler sous Linux, il faut `libasound2-dev` ; pour l'exécuter, `libxkbcommon-x11`.
 

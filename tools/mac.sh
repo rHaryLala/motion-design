@@ -9,33 +9,36 @@ export CARGO_TARGET_DIR="$PWD/target"
 bins=
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
     cargo build --release --target $t -p motion-app
-    bins="$bins target/$t/release/MotionDesign"
+    bins="$bins target/$t/release/Hetsika"
 done
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 box=dist/mac
-app="$box/Motion Design.app"
-rm -rf "$box" dist/MotionDesign-Mac.dmg dist/*-mac.maj
+app="$box/Hetsika.app"
+rm -rf "$box" dist/Hetsika-Mac.dmg dist/*-mac.maj
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-lipo -create $bins -output "$app/Contents/MacOS/MotionDesign"
+lipo -create $bins -output "$app/Contents/MacOS/Hetsika"
 cp crates/motion-voice/pieces/voix-*.bin crates/motion-core/models/*.bin "$app/Contents/Resources/"
 # L'icône, dans toutes les tailles que demande le Finder.
 icons=$(mktemp -d)/icone.iconset
 mkdir "$icons"
 for n in 16 32 128; do
-    sips -z $n $n crates/motion-app/assets/icone.png --out "$icons/icon_${n}x$n.png" >/dev/null
-    sips -z $((n * 2)) $((n * 2)) crates/motion-app/assets/icone.png --out "$icons/icon_${n}x$n@2x.png" >/dev/null
+    sips -z $n $n crates/motion-app/assets/icone-mac.png --out "$icons/icon_${n}x$n.png" >/dev/null
+    sips -z $((n * 2)) $((n * 2)) crates/motion-app/assets/icone-mac.png --out "$icons/icon_${n}x$n@2x.png" >/dev/null
 done
-cp crates/motion-app/assets/icone.png "$icons/icon_256x256.png"
+sips -z 256 256 crates/motion-app/assets/icone-mac.png --out "$icons/icon_256x256.png" >/dev/null
+sips -z 512 512 crates/motion-app/assets/icone-mac.png --out "$icons/icon_256x256@2x.png" >/dev/null
+sips -z 512 512 crates/motion-app/assets/icone-mac.png --out "$icons/icon_512x512.png" >/dev/null
+cp crates/motion-app/assets/icone-mac.png "$icons/icon_512x512@2x.png"
 iconutil -c icns "$icons" -o "$app/Contents/Resources/icone.icns"
 cat > "$app/Contents/Info.plist" <<FIN
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Motion Design</string>
-    <key>CFBundleDisplayName</key><string>Motion Design</string>
-    <key>CFBundleIdentifier</key><string>local.motion-design</string>
-    <key>CFBundleExecutable</key><string>MotionDesign</string>
+    <key>CFBundleName</key><string>Hetsika</string>
+    <key>CFBundleDisplayName</key><string>Hetsika</string>
+    <key>CFBundleIdentifier</key><string>local.hetsika</string>
+    <key>CFBundleExecutable</key><string>Hetsika</string>
     <key>CFBundleIconFile</key><string>icone</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
@@ -52,14 +55,14 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 # Une bibliothèque absente d'un Mac tout neuf empêcherait le démarrage : on refuse de livrer.
-if otool -L "$app/Contents/MacOS/MotionDesign" | grep '^	' | grep -vE '/usr/lib/|/System/Library/'; then
+if otool -L "$app/Contents/MacOS/Hetsika" | grep '^	' | grep -vE '/usr/lib/|/System/Library/'; then
     echo "bibliothèque étrangère à macOS, voir ci-dessus" >&2
     exit 1
 fi
 cp LISEZMOI.txt LICENCES.txt "$box/"
 ln -s /Applications "$box/Applications"
-hdiutil create -quiet -volname "Motion Design" -srcfolder "$box" -format UDZO -ov dist/MotionDesign-Mac.dmg
+hdiutil create -quiet -volname "Hetsika" -srcfolder "$box" -format UDZO -ov dist/Hetsika-Mac.dmg
 # De quoi mettre à jour une application déjà installée.
 cargo run --release --target "$(rustc -vV | sed -n 's/^host: //p')" -p motion-update --bin paquet -- \
-    faire "$version" "$app" "Motion Design.app/Contents/MacOS/MotionDesign" "dist/MotionDesign-$version-mac.maj"
+    faire "$version" "$app" "Hetsika.app/Contents/MacOS/Hetsika" "dist/Hetsika-$version-mac.maj"
 ls -l dist

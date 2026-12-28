@@ -1,6 +1,6 @@
 """Sert un dossier comme GitHub sert les versions publiées, par morceaux : pour essayer une mise à jour sans rien publier.
 
-python3 -I tools/site.py <dossier> <port>, puis lancer le logiciel avec MOTION_DESIGN_ESSAI=http://127.0.0.1:<port>
+python3 -I tools/site.py <dossier> <port>, puis lancer le logiciel avec HETSIKA_ESSAI=http://127.0.0.1:<port>
 """
 import http.server
 import os

@@ -66,7 +66,7 @@ pub fn tend(app: &mut App, ctx: &Context) {
         ctx.request_repaint();
         if s.shown == 3 && let Some(notes) = s.updater.as_ref().and_then(|u| u.settle()) {
             let notes = brief(&notes);
-            app.say(format!("Motion Design est à jour : version {}.{}{notes}", Version::now(), if notes.is_empty() { "" } else { " " }));
+            app.say(format!("Hetsika est à jour : version {}.{}{notes}", Version::now(), if notes.is_empty() { "" } else { " " }));
         }
         return;
     }
@@ -173,7 +173,7 @@ pub fn go() {
     if let Err(e) = restart(project.as_deref()) {
         eprintln!("{e}");
         let text = "La mise à jour est prête, mais le logiciel n'a pas pu se relancer seul. Ouvre-le comme d'habitude.";
-        rfd::MessageDialog::new().set_title("Motion Design").set_description(text).show();
+        rfd::MessageDialog::new().set_title("Hetsika").set_description(text).show();
     }
 }
 

@@ -25,32 +25,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "$FABRICATION" -n MotionDesign-Mac -R "$GITHUB_REPOSITORY"
-          hdiutil attach -quiet -nobrowse MotionDesign-Mac.dmg
-          cp -R "/Volumes/Motion Design/Motion Design.app" /Applications/
+          gh run download "$FABRICATION" -n Hetsika-Mac -R "$GITHUB_REPOSITORY"
+          hdiutil attach -quiet -nobrowse Hetsika-Mac.dmg
+          cp -R "/Volumes/Hetsika/Hetsika.app" /Applications/
           sw_vers; uname -m
-          codesign --verify --deep --strict -vv "/Applications/Motion Design.app" || true
-          spctl -a -t exec -vv "/Applications/Motion Design.app" || true
+          codesign --verify --deep --strict -vv "/Applications/Hetsika.app" || true
+          spctl -a -t exec -vv "/Applications/Hetsika.app" || true
       - name: L'ouvrir telle quelle
         run: |
-          open "/Applications/Motion Design.app" || true
+          open "/Applications/Hetsika.app" || true
           sleep 20
           screencapture -x a.png
-          if pgrep -x MotionDesign; then echo "OUVERTE"; else
+          if pgrep -x Hetsika; then echo "OUVERTE"; else
             echo "FERMÉE"
-            ("/Applications/Motion Design.app/Contents/MacOS/MotionDesign" & p=$!; sleep 10; kill $p) 2>&1 | head -40 || true
+            ("/Applications/Hetsika.app/Contents/MacOS/Hetsika" & p=$!; sleep 10; kill $p) 2>&1 | head -40 || true
           fi
           find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -name "*otion*" -exec head -c 6000 {} \; 2>/dev/null || true
-          pkill -x MotionDesign || true
+          pkill -x Hetsika || true
       - name: L'ouvrir comme un fichier téléchargé
         if: always()
         run: |
-          xattr -r -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" "/Applications/Motion Design.app"
+          xattr -r -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" "/Applications/Hetsika.app"
           # Le Mac attend une réponse à son message : on n'attend pas la commande.
-          open "/Applications/Motion Design.app" >/dev/null 2>&1 &
+          open "/Applications/Hetsika.app" >/dev/null 2>&1 &
           sleep 15
           screencapture -x b.png
-          pgrep -x MotionDesign && echo "OUVERTE" || echo "BLOQUÉE"
+          pgrep -x Hetsika && echo "OUVERTE" || echo "BLOQUÉE"
       - name: Les captures, en petit
         if: always()
         run: |

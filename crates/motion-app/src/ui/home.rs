@@ -99,7 +99,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.set_width(ui.available_width() - 14.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(strong("Motion Design", 30.0));
+                    ui.horizontal(|ui| {
+                        logo(ui, 32.0);
+                        ui.add_space(4.0);
+                        ui.label(strong("Hetsika", 30.0));
+                    });
                     ui.label(weak("Choisis un format, puis un modèle à personnaliser. Tout reste sur ton ordinateur."));
                 });
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {

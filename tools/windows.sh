@@ -17,7 +17,7 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$libs -C link-arg
 export CARGO_TARGET_DIR="$PWD/target"
 unset $(env | sed -n 's/^\(CARGO_PROFILE_[A-Z0-9_]*\)=.*/\1/p') CARGO_INCREMENTAL 2>/dev/null || true
 cargo build --release --target $t -p motion-app
-exe=target/$t/release/MotionDesign.exe
+exe=target/$t/release/Hetsika.exe
 # Une DLL absente de Windows empêcherait le démarrage : on refuse de livrer.
 if x86_64-w64-mingw32-objdump -p "$exe" | grep -iE 'DLL Name: (lib|.*pthread)'; then
     echo "DLL étrangère à Windows, voir ci-dessus" >&2
@@ -30,10 +30,10 @@ cp LISEZMOI.txt dist/
 { printf '\357\273\277'; sed 's/$/\r/' LICENCES.txt; } > dist/LICENCES.txt
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # Un seul fichier dans l'archive : on l'ouvre, puis on ouvre l'installateur, sans rien extraire.
-setup="Installer Motion Design.exe"
-rm -f dist/*-windows.maj dist/MotionDesign-Windows.zip "dist/$setup"
+setup="Installer Hetsika.exe"
+rm -f dist/*-windows.maj dist/Hetsika-Windows.zip "dist/$setup"
 makensis -V2 -INPUTCHARSET UTF8 -DVERSION="$version" -DSORTIE="../dist/$setup" tools/installateur.nsi
-(cd dist && zip -q -1 MotionDesign-Windows.zip "$setup")
+(cd dist && zip -q -1 Hetsika-Windows.zip "$setup")
 # De quoi mettre à jour un programme déjà installé.
-cargo run --release -q -p motion-update --bin paquet -- faire "$version" dist/MotionDesign.exe MotionDesign.exe "dist/MotionDesign-$version-windows.maj"
+cargo run --release -q -p motion-update --bin paquet -- faire "$version" dist/Hetsika.exe Hetsika.exe "dist/Hetsika-$version-windows.maj"
 ls -l dist

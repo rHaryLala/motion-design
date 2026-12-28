@@ -632,3 +632,19 @@ pub fn checker(p: &Painter, r: Rect, step: f32) {
         }
     }
 }
+
+/// Le logo : un H dont la barre est une courbe d'animation. Mêmes proportions que `assets/logo.svg`.
+pub fn logo(ui: &mut Ui, height: f32) {
+    let k = height / 322.0;
+    let (r, _) = ui.allocate_exact_size(vec2(290.0, 322.0) * k, Sense::hover());
+    let p = ui.painter();
+    let at = |x: f32, y: f32| r.center() + vec2(x - 256.0, y - 256.0) * k;
+    let thick = 66.0 * k;
+    for x in [144.0, 368.0] {
+        let bar = Rect::from_two_pos(at(x, 128.0), at(x, 384.0)).expand(thick / 2.0);
+        p.rect_filled(bar, thick / 2.0, Color32::from_rgb(0xF6, 0xF1, 0xE7));
+    }
+    let line = [at(144.0, 304.0), at(264.0, 304.0), at(248.0, 208.0), at(368.0, 208.0)];
+    p.add(epaint::CubicBezierShape::from_points_stroke(line, false, Color32::TRANSPARENT, Stroke::new(thick, LIME)));
+    [line[0], line[3]].into_iter().for_each(|c| _ = p.circle_filled(c, thick / 2.0, LIME));
+}

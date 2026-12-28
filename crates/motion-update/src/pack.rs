@@ -317,11 +317,11 @@ mod tests {
         let d = room("paquet-mac");
         let (known, ..) = scene(&d);
         let make_app = |home: &str, n: u64| {
-            let app = d.join(home).join("Motion Design.app/Contents");
+            let app = d.join(home).join("Hetsika.app/Contents");
             std::fs::create_dir_all(app.join("MacOS")).unwrap();
             std::fs::create_dir_all(app.join("Resources")).unwrap();
             std::fs::create_dir_all(app.join("_CodeSignature")).unwrap();
-            std::fs::write(app.join("MacOS/MotionDesign"), noise(n, 60_000)).unwrap();
+            std::fs::write(app.join("MacOS/Hetsika"), noise(n, 60_000)).unwrap();
             std::fs::write(app.join("_CodeSignature/CodeResources"), noise(n + 1, 500)).unwrap();
             std::fs::write(app.join("Resources/vide"), []).unwrap();
             known.iter().for_each(|k| _ = std::fs::copy(k, app.join("Resources").join(k.file_name().unwrap())).unwrap());
@@ -329,10 +329,10 @@ mod tests {
         };
         let (old, new) = (make_app("a", 10), make_app("n", 20));
         let v = Version(2, 0, 0);
-        let program = "Motion Design.app/Contents/MacOS/MotionDesign";
+        let program = "Hetsika.app/Contents/MacOS/Hetsika";
         make(&new, program, v, &known, &d.join("p")).unwrap();
         assert!(std::fs::metadata(d.join("p")).unwrap().len() < 70_000);
-        let exe = open(&d.join("p"), &sources(&old.join("Contents/MacOS/MotionDesign")), &d.join("mis"), v, &|| true).unwrap();
+        let exe = open(&d.join("p"), &sources(&old.join("Contents/MacOS/Hetsika")), &d.join("mis"), v, &|| true).unwrap();
         assert_eq!(exe, program);
         assert!(all(&d.join("mis")) == all(&d.join("n")));
         #[cfg(unix)]

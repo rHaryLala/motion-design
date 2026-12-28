@@ -20,9 +20,9 @@ use std::time::Duration;
 /// Les versions publiées de ce logiciel.
 const SITE: &str = "https://github.com/rharylala/motion-design/releases";
 /// Programme installé, donné par lui à la version qu'il lance.
-const HOME: &str = "MOTION_DESIGN_INSTALLE";
+const HOME: &str = "HETSIKA_INSTALLE";
 /// Adresse d'essai. Seul cet ordinateur peut y répondre.
-const TRIAL: &str = "MOTION_DESIGN_ESSAI";
+const TRIAL: &str = "HETSIKA_ESSAI";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
@@ -303,7 +303,7 @@ fn adopt(me: &Path, old: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn declare(now: Version) {
     use winreg::{RegKey, enums::*};
-    let path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MotionDesign";
+    let path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Hetsika";
     if let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(path, KEY_SET_VALUE) {
         _ = k.set_value("DisplayVersion", &now.to_string());
     }

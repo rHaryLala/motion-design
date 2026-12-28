@@ -8,16 +8,16 @@ SetCompressor lzma
 !include MUI2.nsh
 !include FileFunc.nsh
 
-!define NOM "Motion Design"
-!define EXE "MotionDesign.exe"
-!define FICHE "Software\Microsoft\Windows\CurrentVersion\Uninstall\MotionDesign"
-!define GENRE "MotionDesign.Projet"
+!define NOM "Hetsika"
+!define EXE "Hetsika.exe"
+!define FICHE "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hetsika"
+!define GENRE "Hetsika.Projet"
 ; Dossier où le logiciel range ce qu'il garde.
-!define DONNEES "$LOCALAPPDATA\Motion Design\data"
+!define DONNEES "$LOCALAPPDATA\Hetsika\data"
 
 Name "${NOM}"
 OutFile "${SORTIE}"
-InstallDir "$LOCALAPPDATA\Programs\Motion Design"
+InstallDir "$LOCALAPPDATA\Programs\Hetsika"
 InstallDirRegKey HKCU "${FICHE}" "InstallLocation"
 BrandingText "${NOM} ${VERSION}"
 VIProductVersion "${VERSION}.0"
@@ -31,7 +31,7 @@ VIAddVersionKey /LANG=1036 "LegalCopyright" "${NOM}"
 !define MUI_UNICON "..\crates\motion-app\assets\icone.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "installateur.bmp"
 !define MUI_WELCOMEPAGE_TITLE "Installer ${NOM}"
-!define MUI_WELCOMEPAGE_TEXT "Motion Design sera ajouté au menu Démarrer et sur ton Bureau, et tes projets s'ouvriront d'un double-clic.$\r$\n$\r$\nTu n'auras à le faire qu'une fois : ensuite, le logiciel se met à jour tout seul.$\r$\n$\r$\nTes projets et tes réglages sont conservés."
+!define MUI_WELCOMEPAGE_TEXT "Hetsika sera ajouté au menu Démarrer et sur ton Bureau, et tes projets s'ouvriront d'un double-clic.$\r$\n$\r$\nTu n'auras à le faire qu'une fois : ensuite, le logiciel se met à jour tout seul.$\r$\n$\r$\nTes projets et tes réglages sont conservés."
 !define MUI_FINISHPAGE_TITLE "${NOM} est installé"
 !define MUI_FINISHPAGE_TEXT "Tu le retrouveras dans le menu Démarrer et sur ton Bureau."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
@@ -106,7 +106,7 @@ Section Uninstall
     RMDir /r "${DONNEES}\apercus"
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Effacer aussi tes réglages et les sons rangés dans « Mes sons » ?$\r$\n$\r$\nTes projets et tes vidéos exportées ne sont jamais effacés." /SD IDNO IDNO garde
     RMDir /r "${DONNEES}"
-    RMDir "$LOCALAPPDATA\Motion Design"
+    RMDir "$LOCALAPPDATA\Hetsika"
 garde:
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd

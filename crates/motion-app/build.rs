@@ -4,8 +4,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("assets/icone.ico")
-            .set("ProductName", "Motion Design")
-            .set("FileDescription", "Motion Design")
+            .set("ProductName", "Hetsika")
+            .set("FileDescription", "Hetsika")
             .compile()
             .expect("icône de l'exécutable");
     }

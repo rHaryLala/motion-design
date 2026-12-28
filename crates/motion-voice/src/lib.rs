@@ -42,9 +42,9 @@ fn resources(exe: &std::path::Path) -> Option<std::path::PathBuf> {
 mod tests {
     #[test]
     fn data_is_found_beside_the_program_or_in_the_sources() {
-        let exe = std::path::Path::new("/Applications/Motion Design.app/Contents/MacOS/MotionDesign");
+        let exe = std::path::Path::new("/Applications/Hetsika.app/Contents/MacOS/Hetsika");
         let dir = super::resources(exe).unwrap();
-        assert_eq!(dir, std::path::Path::new("/Applications/Motion Design.app/Contents/Resources"));
+        assert_eq!(dir, std::path::Path::new("/Applications/Hetsika.app/Contents/Resources"));
         let home = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces");
         let all = super::pieces().unwrap();
         assert!(super::resource("voix-6.bin", home).unwrap() == *all[5]);

@@ -53,7 +53,7 @@ impl Site {
             .tls_config(tls)
             .https_only(secret)
             .http_status_as_error(false)
-            .user_agent("MotionDesign")
+            .user_agent("Hetsika")
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_global(Some(Duration::from_secs(180)))
             .build()

@@ -17,7 +17,7 @@ use motion_core::{Aspect, Asset, Audio, CutMode, Hook, ImageProps, Kind, Layer, 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Lecture en cours, entre deux instants du projet.
@@ -225,10 +225,27 @@ pub struct App {
     quit: bool,
 }
 
+/// Dossier où le logiciel garde ses réglages, les sons de « Mes sons » et ses copies de travail.
 pub fn data_dir() -> Option<PathBuf> {
-    let d = directories::ProjectDirs::from("", "", "Motion Design")?.data_local_dir().to_path_buf();
-    std::fs::create_dir_all(&d).ok()?;
-    Some(d)
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let at = |name| Some(directories::ProjectDirs::from("", "", name)?.data_local_dir().to_path_buf());
+    // Avant la version 1.0, le logiciel s'appelait « Motion Design ».
+    DIR.get_or_init(|| settle_in(&at("Motion Design")?, &at("Hetsika")?)).clone()
+}
+
+/// Le dossier `new`, prêt à servir, avec tout ce que contenait `old`.
+fn settle_in(old: &Path, new: &Path) -> Option<PathBuf> {
+    if !new.exists() && old.is_dir() {
+        std::fs::create_dir_all(new.parent()?).ok()?;
+        // Un ancien logiciel encore ouvert peut l'empêcher : on continue alors à l'ancienne place, sans rien perdre.
+        if std::fs::rename(old, new).is_err() {
+            return Some(old.into());
+        }
+        // Sous Windows, il reste un dossier vide autour.
+        _ = old.parent().map(std::fs::remove_dir);
+    }
+    std::fs::create_dir_all(new).ok()?;
+    Some(new.into())
 }
 
 /// Copies légères des vidéos. Elles se refont toutes seules si on les efface.
@@ -517,7 +534,7 @@ impl App {
 
     pub fn ask_open(&mut self) {
         self.ask(|d, tx| {
-            let d = d.set_title("Ouvrir un projet").add_filter("Projet Motion Design", &["motion"]);
+            let d = d.set_title("Ouvrir un projet").add_filter("Projet Hetsika", &["motion"]);
             if let Some(p) = d.pick_file() {
                 _ = tx.send(FileMsg::Open(p));
             }
@@ -756,7 +773,7 @@ impl App {
     /// Le système n'annonce « coller » que si son presse-papiers est rempli : on y met le nom.
     pub fn copy(&mut self, ctx: &egui::Context) {
         if let Some(name) = self.doc.copy(self.scene_time()) {
-            ctx.copy_text(if name.is_empty() { "Motion Design".into() } else { name });
+            ctx.copy_text(if name.is_empty() { "Hetsika".into() } else { name });
         }
     }
 
@@ -835,7 +852,7 @@ impl App {
         self.ask(move |d, tx| {
             let d = d
                 .set_title("Enregistrer le projet")
-                .add_filter("Projet Motion Design", &["motion"])
+                .add_filter("Projet Hetsika", &["motion"])
                 .set_file_name(name);
             if let Some(p) = d.save_file() {
                 _ = tx.send(FileMsg::Save(p.with_extension("motion")));
@@ -2190,6 +2207,24 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use motion_core::templates;
+
+    #[test]
+    fn a_new_name_keeps_the_old_settings() {
+        let d = std::env::temp_dir().join(format!("hetsika-nom-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        let (old, new) = (d.join("Motion Design/data"), d.join("Hetsika/data"));
+        std::fs::create_dir_all(old.join("sons")).unwrap();
+        std::fs::write(old.join("sons/a.wav"), "a").unwrap();
+        assert_eq!(settle_in(&old, &new), Some(new.clone()));
+        assert!(new.join("sons/a.wav").exists() && !d.join("Motion Design").exists());
+        // Un ancien logiciel rouvert plus tard ne reprend pas la main.
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(settle_in(&old, &new), Some(new.clone()));
+        assert!(new.join("sons/a.wav").exists() && old.exists());
+        // Sur un ordinateur neuf, le dossier est créé.
+        assert!(settle_in(&d.join("absent"), &d.join("neuf")).unwrap().is_dir());
+        _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_folder_of_photos_is_read_in_order_and_spoiled_files_are_left_out() {

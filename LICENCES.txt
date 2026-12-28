@@ -1,6 +1,6 @@
-LICENCES DES COMPOSANTS DE MOTION DESIGN
+LICENCES DES COMPOSANTS DE HETSIKA
 
-Motion Design contient des composants écrits par d'autres, compilés dans le programme.
+Hetsika contient des composants écrits par d'autres, compilés dans le programme.
 
 - Encodage du son : Fraunhofer FDK AAC Codec Library for Android. Texte complet plus bas.
   Code source gratuit : https://crates.io/crates/fdk-aac-sys (version 0.5.0, non modifiée).
@@ -15,13 +15,13 @@ Motion Design contient des composants écrits par d'autres, compilés dans le pr
   Réseau d'origine : https://github.com/ZhengPeng7/BiRefNet
 - Reconnaissance des personnes dans une vidéo : MODNet, Zhanghan Ke et al., licence Apache 2.0. Texte plus bas.
   Réseau d'origine : https://github.com/ZHKKKe/MODNet
-  Ces deux réseaux ont été modifiés pour Motion Design : poids ramenés à 8 bits, calculs réécrits
+  Ces deux réseaux ont été modifiés pour Hetsika : poids ramenés à 8 bits, calculs réécrits
   pour demander moins de mémoire (voir tools/modeles.py dans le code source).
 - Écoute de la voix : Parakeet TDT 0.6b v3, NVIDIA, licence CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/),
   réentraîné par moondream sous le nom « Parakeet Ultra », exporté au format ONNX par Olicorne.
   Réseau d'origine : https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
   Version utilisée : https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx
-  Il a été modifié pour Motion Design : poids arrondis sur 7 bits et compressés, calculs réécrits
+  Il a été modifié pour Hetsika : poids arrondis sur 7 bits et compressés, calculs réécrits
   (voir tools/voix.py dans le code source). Ses auteurs ne cautionnent ni ce logiciel ni ces modifications.
 - Calcul de ces réseaux : rten, Robert Knight, licences MIT et Apache 2.0. Textes plus bas.
 - Mises à jour, connexion protégée : AWS-LC, licences Apache 2.0, ISC, MIT et BSD. Textes plus bas.
