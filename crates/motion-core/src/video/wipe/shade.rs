@@ -255,25 +255,32 @@ impl<'a> Study<'a> {
         out[start..].iter_mut().for_each(|l| (0..3).for_each(|c| l.d[c] -= gain[c]));
     }
 
+    /// Les comparaisons de chaque paire d'images, toujours dans le même ordre : leur somme dépend un peu de l'ordre où on
+    /// les prend, et un même trait doit toujours donner le même résultat.
     fn links(&self) -> Vec<Vec<Link>> {
         let keys: Vec<&Key> = self.keys.iter().filter(|k| k.ready && !k.weak).collect();
         let n = keys.len();
         let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| GAPS.iter().filter(move |g| i + **g < n).flat_map(move |g| [(i, i + g), (i + g, i)])).collect();
         let next = AtomicUsize::new(0);
-        std::thread::scope(|s| {
+        let mut all: Vec<(usize, Vec<Link>)> = std::thread::scope(|s| {
             let jobs: Vec<_> = (0..threads())
                 .map(|_| {
                     s.spawn(|| {
                         let mut out = Vec::new();
-                        while let Some((a, b)) = pairs.get(next.fetch_add(1, Relaxed)) {
-                            self.compare(keys[*a], keys[*b], &mut out);
+                        loop {
+                            let k = next.fetch_add(1, Relaxed);
+                            let Some((a, b)) = pairs.get(k) else { return out };
+                            let mut links = Vec::new();
+                            self.compare(keys[*a], keys[*b], &mut links);
+                            out.push((k, links));
                         }
-                        out
                     })
                 })
                 .collect();
-            jobs.into_iter().filter_map(|j| j.join().ok()).collect()
-        })
+            jobs.into_iter().filter_map(|j| j.join().ok()).flatten().collect()
+        });
+        all.sort_by_key(|l| l.0);
+        all.into_iter().map(|l| l.1).collect()
     }
 
     /// Trouve l'assombrissement qui contente au mieux toutes les comparaisons. `soft` : à quel point le lisser.

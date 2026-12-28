@@ -62,7 +62,8 @@ fn ready(v: &Video, w: &Wipe, dir: Option<&Path>) {
     v.find_wipes(For::Preview, vec![(w.clone(), (0, last))], None, dir);
     let since = Instant::now();
     while v.wipe_progress(For::Preview).is_some() {
-        assert!(since.elapsed().as_secs() < 60);
+        // Large : un vieux Mac met plus d'une minute quand tous les essais tournent ensemble.
+        assert!(since.elapsed().as_secs() < 240);
         std::thread::sleep(Duration::from_millis(3));
     }
     assert_eq!(v.wipe_error(), None);
@@ -430,4 +431,19 @@ fn an_older_project_opens_and_a_new_one_keeps_its_strokes() {
     let old = Project::from_json(&old.to_string()).unwrap();
     let Kind::Image(i) = &old.scenes[0].layers[0].kind else { unreachable!() };
     assert!(i.wipe.is_none());
+}
+
+/// Le même trait donne deux fois la même image, au point près, quel que soit l'ordre où les cœurs finissent.
+#[test]
+fn the_same_stroke_always_gives_the_same_picture() {
+    let once = |file: &str, n: usize| {
+        let v = open(file);
+        ready(&v, &wipe(n), None);
+        let a = v.picture_cut(n as f64 / 30.0, 1.0, &Cut::default(), Some(&wipe(n))).unwrap();
+        a.image.data().to_vec()
+    };
+    for file in ["objet.mp4", "ombre.mp4"] {
+        let first = once(file, 20);
+        assert!((0..2).all(|_| once(file, 20) == first), "{file}");
+    }
 }
