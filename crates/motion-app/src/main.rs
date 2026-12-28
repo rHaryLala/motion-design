@@ -1,6 +1,7 @@
 // Sous Windows, pas de console noire derrière la fenêtre.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod alone;
 mod app;
 mod camera;
 mod doc;
@@ -24,12 +25,20 @@ mod ui;
 use eframe::egui::ViewportBuilder;
 
 fn main() {
-    // Une version plus récente, déjà prête, prend la place de celle-ci.
+    // Un projet ouvert par double-clic arrive en argument.
+    let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let knock = || match app::data_dir().map(|d| alone::knock(&d, file.as_deref())) {
+        Some(alone::Door::Told) => std::process::exit(0),
+        Some(alone::Door::Free(place)) => Some(place),
+        _ => None,
+    };
+    // La place se rend le temps de laisser une version plus récente, déjà prête, prendre celle de ce programme.
+    drop(knock());
     if let Some(d) = ui::update::versions() {
         motion_update::hand_over(&d);
     }
-    // Un projet ouvert par double-clic arrive en argument.
-    let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let place = knock();
+    let calls = place.as_ref();
     // Dans le Dock, une icône a une marge autour d'elle.
     #[cfg(target_os = "macos")]
     let icon = include_bytes!("../assets/icone-mac.png");
@@ -46,7 +55,7 @@ fn main() {
         centered: true,
         ..Default::default()
     };
-    let run = eframe::run_native("Hetsika", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, file)))));
+    let run = eframe::run_native("Hetsika", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, file.clone(), calls)))));
     if let Err(e) = run {
         // Sans console, une erreur au démarrage passerait inaperçue.
         eprintln!("{e}");
@@ -58,5 +67,7 @@ fn main() {
             ))
             .show();
     }
+    // Rendue avant de repartir : la nouvelle fenêtre ne doit pas appeler celle-ci.
+    drop(place);
     ui::update::go();
 }

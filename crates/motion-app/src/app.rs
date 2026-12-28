@@ -1,5 +1,6 @@
 //! État de l'application et enchaînement des écrans.
 
+use crate::alone::Place;
 use crate::doc::{Doc, Drag, Effect, Element, Media};
 use crate::engine::{Engine, preview_fps};
 use crate::hear::Listening;
@@ -227,6 +228,8 @@ pub struct App {
     pub sliding: bool,
     autosave: (Instant, Project),
     quit: bool,
+    /// Ce que demandent les autres lancements du logiciel.
+    calls: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
 }
 
 /// Dossier où le logiciel garde ses réglages, les sons de « Mes sons » et ses copies de travail.
@@ -261,6 +264,13 @@ pub fn recovery_file() -> Option<PathBuf> {
     Some(data_dir()?.join("recuperation.motion"))
 }
 
+/// Le projet mis de côté pendant un redémarrage, et de quoi le rouvrir comme il était.
+const ASIDE: &str = "reprise.motion";
+const AGAIN: &str = "reprise.json";
+
+/// Son fichier, l'instant affiché, et vrai si ce qui est de côté est plus récent que ce fichier, ou n'en a pas.
+type Again = (Option<PathBuf>, f64, bool);
+
 /// Tout est enregistré ou abandonné : il n'y a plus rien à récupérer.
 fn forget_recovery() {
     if let Some(f) = recovery_file() {
@@ -269,8 +279,9 @@ fn forget_recovery() {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, arg: Option<PathBuf>) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, arg: Option<PathBuf>, place: Option<&Place>) -> App {
         setup(&cc.egui_ctx);
+        let ctx = cc.egui_ctx.clone();
         let mut app = App {
             doc: Doc::new(Project::blank(Aspect::Tall), None),
             open: false,
@@ -313,9 +324,12 @@ impl App {
             sliding: false,
             autosave: (Instant::now(), Project::empty("", 1, 1)),
             quit: false,
+            calls: place.map(|p| p.calls(move || ctx.request_repaint())),
         };
         if let Some(p) = arg {
             app.load(&p);
+        } else {
+            app.resume();
         }
         app
     }
@@ -508,6 +522,61 @@ impl App {
                 self.home.remember(path);
             }
             Err(e) => self.fail(e),
+        }
+    }
+
+    /// Range tout ce qui est ouvert, enregistré ou non, pour le retrouver après un redémarrage.
+    fn set_aside(&self) -> Result<(), String> {
+        let dir = data_dir().ok_or("aucun dossier où ranger le projet")?;
+        if self.doc.dirty() || self.doc.path.is_none() {
+            let mut p = self.doc.full().into_owned();
+            p.drop_unused_assets();
+            p.save(&dir.join(ASIDE))?;
+        }
+        let again: Again = (self.doc.path.clone(), self.time, self.doc.dirty() || self.doc.path.is_none());
+        let text = serde_json::to_vec(&again).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(AGAIN), text).map_err(|e| e.to_string())
+    }
+
+    /// Rouvre ce qu'un redémarrage avait mis de côté.
+    fn resume(&mut self) {
+        let Some(dir) = data_dir() else { return };
+        let Ok(text) = std::fs::read(dir.join(AGAIN)) else { return };
+        _ = std::fs::remove_file(dir.join(AGAIN));
+        let Ok((path, time, newer)) = serde_json::from_slice::<Again>(&text) else { return };
+        if newer {
+            let aside = dir.join(ASIDE);
+            match Project::load(&aside) {
+                Ok(p) => {
+                    self.start(p, path);
+                    self.doc.mark_unsaved();
+                }
+                Err(e) => return self.fail(e),
+            }
+            // Pas encore enregistré : il devient la copie de secours, jusqu'à ce qu'il le soit.
+            if let Some(f) = recovery_file() {
+                _ = std::fs::rename(aside, f);
+            }
+            self.home.recovery = false;
+        } else if let Some(p) = path {
+            self.load(&p);
+        }
+        if self.open {
+            self.seek(time);
+        }
+    }
+
+    /// Un autre lancement du logiciel : la fenêtre revient devant, avec le projet demandé.
+    fn answer(&mut self, ctx: &Context) {
+        let Some(asked) = self.calls.as_ref().and_then(|c| c.try_iter().last()) else { return };
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        if let Some(p) = asked.filter(|p| !self.open || self.doc.path.as_ref() != Some(p)) {
+            if self.export.busy() {
+                self.say("Un export est en cours : attends qu'il finisse, puis ouvre l'autre projet.");
+            } else {
+                self.leave(Next::Open(p));
+            }
         }
     }
 
@@ -905,7 +974,9 @@ impl App {
 
     /// Quitte le document courant, après avoir proposé d'enregistrer.
     pub fn leave(&mut self, next: Next) {
-        if self.open && self.doc.dirty() {
+        // Un redémarrage rouvre le travail tel quel : rien à demander, sauf s'il n'a pas pu être mis de côté.
+        let kept = matches!(next, Next::Restart) && self.open && self.set_aside().is_ok();
+        if self.open && self.doc.dirty() && !kept {
             self.dialog = Dialog::Unsaved(next);
         } else {
             self.proceed(next);
@@ -924,7 +995,8 @@ impl App {
             Next::Open(p) => self.load(&p),
             Next::Quit => self.quit = true,
             Next::Restart => {
-                update::again(self.doc.path.clone().filter(|_| self.open));
+                let aside = data_dir().is_some_and(|d| d.join(AGAIN).exists());
+                update::again(self.doc.path.clone().filter(|_| self.open && !aside));
                 self.quit = true;
             }
         }
@@ -2155,6 +2227,7 @@ impl eframe::App for App {
         }
         update::tend(self, &ctx);
         self.receive(&ctx);
+        self.answer(&ctx);
         self.hear();
         self.captions.typing = false;
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.open && self.doc.dirty() {

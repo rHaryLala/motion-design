@@ -114,7 +114,7 @@ fn more(s: &News) -> String {
 pub fn button(app: &mut App, ui: &mut Ui) {
     let News::Ready(v, notes) = app.update.news() else { return };
     let b = Button::new(RichText::new("Redémarrer pour mettre à jour").color(LIME)).stroke(Stroke::new(1.0, LIME)).min_size(vec2(0.0, 28.0));
-    let project = if app.open { " Ton projet se rouvrira tout seul." } else { "" };
+    let project = if app.open { " Ton projet se rouvrira tout seul, là où tu en es." } else { "" };
     let news = brief(&notes);
     let tip = format!("La version {v} est prête.{project}{}{news}", if news.is_empty() { "" } else { "\n\nNouveau : " });
     if ui.add(b).on_hover_text(tip).clicked() {
