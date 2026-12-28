@@ -86,7 +86,8 @@ pub fn act(key: Key, m: Modifiers) -> Option<Do> {
         (true, false, false, Key::A) => All,
         (true, false, true, Key::A) => None,
         (true, false, false, Key::L) => Link,
-        (true, false, false, Key::G) => Merge,
+        // Ctrl+Maj+C : la précomposition d'After Effects.
+        (true, false, false, Key::G) | (true, false, true, Key::C) => Merge,
         (true, false, true, Key::G) => Unmerge,
         (false, true, _, Key::ArrowLeft) => Nudge(if m.shift { -5.0 } else { -1.0 }),
         (false, true, _, Key::ArrowRight) => Nudge(if m.shift { 5.0 } else { 1.0 }),
@@ -206,10 +207,6 @@ impl App {
         });
         if free && (cut || paste || copy) {
             self.new_step(None);
-        }
-        // Ctrl+Maj+C : la précomposition d'After Effects.
-        if copy && ctx.input(|i| i.modifiers.shift) {
-            return self.merge();
         }
         if copy || cut {
             self.copy(ctx);
@@ -374,6 +371,7 @@ mod tests {
         assert_eq!(act(Key::I, ctrl), Some(Do::Import));
         assert_eq!([act(Key::A, ctrl), act(Key::A, ctrl | shift), act(Key::A, no)], [Some(Do::All), Some(Do::None), Some(Do::After)]);
         assert_eq!([act(Key::L, ctrl), act(Key::K, ctrl | shift)], [Some(Do::Link), Some(Do::CutAll)]);
+        assert_eq!([act(Key::G, ctrl), act(Key::C, ctrl | shift), act(Key::G, ctrl | shift)], [Some(Do::Merge), Some(Do::Merge), Some(Do::Unmerge)]);
         assert_eq!([act(Key::ArrowLeft, alt), act(Key::ArrowRight, alt | shift)], [Some(Do::Nudge(-1.0)), Some(Do::Nudge(5.0))]);
         assert_eq!([act(Key::ArrowUp, alt), act(Key::ArrowDown, alt)], [Some(Do::Rise(1)), Some(Do::Rise(-1))]);
         // After Effects.

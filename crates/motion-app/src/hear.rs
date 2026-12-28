@@ -156,6 +156,10 @@ impl App {
 
     /// Range les mots de la voix qu'on vient de finir d'écouter.
     pub fn hear(&mut self) {
+        // Un bloc est ouvert : les sous-titres sont ceux de la vidéo, ils attendent qu'on y revienne.
+        if self.doc.inside() {
+            return;
+        }
         let Some(words) = self.listening.as_ref().and_then(|l| l.ear.done()) else { return };
         let Some(Listening { now, rest, written, .. }) = self.listening.take() else { return };
         let words = match words {
