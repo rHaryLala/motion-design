@@ -14,7 +14,7 @@ pub enum Page {
     After,
 }
 
-const HINTS: [&str; 23] = [
+const HINTS: [&str; 24] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
