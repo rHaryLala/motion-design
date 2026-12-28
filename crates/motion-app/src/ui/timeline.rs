@@ -816,7 +816,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     let bar = Rect::from_min_max(pos2(ax.x(l.start), r.top() + 3.0), pos2(ax.x(stop), r.bottom() - 3.0));
     let fill = if l.visible { col.gamma_multiply(if on { 1.0 } else { 0.72 }) } else { CARD };
     p.rect_filled(bar, 6, fill);
-    let film = l.take().copied().zip(app.doc.scene().layer(id).and_then(|l| app.doc.video_of(l)).cloned());
+    let film = l.take().cloned().zip(app.doc.scene().layer(id).and_then(|l| app.doc.video_of(l)).cloned());
     if let Some((k, v)) = &film {
         let seen = bar.shrink(2.0);
         // L'instant 0 du fichier est à gauche de la barre quand on a coupé le début.

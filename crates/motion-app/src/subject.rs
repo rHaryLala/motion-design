@@ -76,7 +76,7 @@ impl Doc {
         let [_, _, w, h] = self.laid(id)?;
         let l = self.scene().layer(id)?;
         let Kind::Image(i) = &l.kind else { return None };
-        let kind = Kind::Image(ImageProps { video: i.video, wipe: i.wipe.clone(), ..ImageProps::new(i.asset, vec2(w, h)) });
+        let kind = Kind::Image(ImageProps { video: i.video.clone(), wipe: i.wipe.clone(), ..ImageProps::new(i.asset, vec2(w, h)) });
         let mut only = Layer::new(id, &l.name, kind, l.start, l.end);
         only.pos = vec2(self.project.width as f32 / 2.0, self.project.height as f32 / 2.0).into();
         let mut p = self.project.clone();

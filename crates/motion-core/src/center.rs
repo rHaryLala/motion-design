@@ -304,8 +304,8 @@ fn plan_of(p: &Project, l: &Layer, i: &ImageProps, share: (f32, f32)) -> Option<
     // Un calque qui grossit peu à peu ne change pas de cadrage à chaque image.
     let near = |v: f32| (v * 64.0).round().max(1.0) / 64.0;
     let share = (near(share.0), near(share.1));
-    let key = Key { center: c.clone(), take: i.video, steady: i.steady, len: extent(p, l), share };
-    let film = i.video.and_then(|_| p.videos.get(&i.asset));
+    let key = Key { center: c.clone(), take: i.video.clone().map(|t| Take { volume: 1.0.into(), ..t }), steady: i.steady, len: extent(p, l), share };
+    let film = i.video.as_ref().and_then(|_| p.videos.get(&i.asset));
     let photo = p.assets.get(&i.asset).filter(|_| i.video.is_none());
     let same = |w: &Whose| match (w, film, photo) {
         (Whose::Film(w), Some(v), _) => w.as_ptr() == Arc::as_ptr(v),
@@ -319,7 +319,7 @@ fn plan_of(p: &Project, l: &Layer, i: &ImageProps, share: (f32, f32)) -> Option<
     let (raw, done) = match (film, photo) {
         (Some(v), _) => {
             let calm = steady::plan(p, l);
-            let (raw, done) = on_film(v, c, &i.video?, key.len, share.0, calm.as_deref());
+            let (raw, done) = on_film(v, c, i.video.as_ref()?, key.len, share.0, calm.as_deref());
             (raw, done && (calm.is_some() || i.steady.is_none() || v.sway_error().is_some()))
         }
         (_, Some(a)) => on_photo(a, c, share.0),

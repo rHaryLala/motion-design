@@ -684,7 +684,7 @@ impl Build<'_> {
         let (a, hit) = cue::ready(s);
         let id = self.p.keep_audio(a.clone());
         let mut sound = Sound::cue(self.p.new_id(), id, &a, hit, 0.0);
-        sound.volume = volume;
+        sound.volume = volume.into();
         if let Some(c) = &mut sound.cue {
             (c.on, c.nudge) = (Some(on), nudge);
         }

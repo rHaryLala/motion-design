@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 20;
+pub const FORMAT_VERSION: u32 = 21;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -586,7 +586,7 @@ impl ImageProps {
 pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.1..=10.0;
 
 /// Passage d'une vidéo montré par un calque, sa vitesse et son volume.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Take {
     /// Début du passage dans le fichier.
     pub from: f64,
@@ -602,7 +602,9 @@ pub struct Take {
     /// Variation de la vitesse pendant la lecture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ramp: Option<Ramp>,
-    pub volume: f32,
+    /// 1 : volume d'origine. Ses images clés comptent depuis le début du calque.
+    #[serde(with = "crate::anim::level")]
+    pub volume: Anim<f32>,
     #[serde(default)]
     pub muted: bool,
     /// Fond les images entre elles quand un ralenti en manque.
@@ -616,7 +618,7 @@ fn one() -> f64 {
 
 impl Default for Take {
     fn default() -> Take {
-        Take { from: 0.0, skip: 0.0, looped: false, speed: 1.0, ramp: None, volume: 1.0, muted: false, smooth: true }
+        Take { from: 0.0, skip: 0.0, looped: false, speed: 1.0, ramp: None, volume: 1.0.into(), muted: false, smooth: true }
     }
 }
 
@@ -714,7 +716,7 @@ impl Take {
         (self.from, self.skip) = (ok(self.from).max(0.0), ok(self.skip));
         self.speed = if self.speed.is_nan() { 1.0 } else { self.speed.clamp(*SPEEDS.start(), *SPEEDS.end()) };
         self.ramp.iter_mut().for_each(Ramp::sanitize);
-        self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 4.0) } else { 1.0 };
+        self.volume.sane_level();
     }
 }
 
@@ -940,10 +942,11 @@ pub enum Prop {
     Size,
     Sweep,
     Light,
+    Volume,
 }
 
 impl Prop {
-    pub const ALL: [Prop; 12] = [
+    pub const ALL: [Prop; 13] = [
         Prop::Pos,
         Prop::Size,
         Prop::Scale,
@@ -956,6 +959,7 @@ impl Prop {
         Prop::Color2,
         Prop::Sweep,
         Prop::Light,
+        Prop::Volume,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -971,6 +975,7 @@ impl Prop {
             Prop::Size => "Taille",
             Prop::Sweep => "Portion",
             Prop::Light => "Lumière",
+            Prop::Volume => "Volume",
         }
     }
 }
@@ -991,6 +996,7 @@ macro_rules! with_prop {
             Prop::Size => match $layer.size { Some($a) => $body, None => $none },
             Prop::Sweep => match $layer.sweep { Some($a) => $body, None => $none },
             Prop::Light => match $layer.light { Some($a) => $body, None => $none },
+            Prop::Volume => match $layer.volume { Some($a) => $body, None => $none },
         }
     };
 }
@@ -1008,6 +1014,7 @@ struct PropsRef<'a> {
     size: Option<&'a Anim<Vec2>>,
     sweep: Option<&'a Anim<f32>>,
     light: Option<&'a Anim<f32>>,
+    volume: Option<&'a Anim<f32>>,
 }
 
 struct PropsMut<'a> {
@@ -1023,6 +1030,7 @@ struct PropsMut<'a> {
     size: Option<&'a mut Anim<Vec2>>,
     sweep: Option<&'a mut Anim<f32>>,
     light: Option<&'a mut Anim<f32>>,
+    volume: Option<&'a mut Anim<f32>>,
 }
 
 impl Layer {
@@ -1115,6 +1123,7 @@ impl Layer {
     }
 
     fn props(&self) -> PropsRef<'_> {
+        let volume = self.take().map(|t| &t.volume);
         let (size, sweep, light) = match &self.kind {
             Kind::Shape(s) => (Some(&s.size), Some(&s.sweep), None),
             Kind::Image(i) => (Some(&i.size), None, i.relief.as_ref().map(|r| &r.angle)),
@@ -1133,14 +1142,15 @@ impl Layer {
             size,
             sweep,
             light,
+            volume,
         }
     }
 
     fn props_mut(&mut self) -> PropsMut<'_> {
-        let (size, sweep, light) = match &mut self.kind {
-            Kind::Shape(s) => (Some(&mut s.size), Some(&mut s.sweep), None),
-            Kind::Image(i) => (Some(&mut i.size), None, i.relief.as_mut().map(|r| &mut r.angle)),
-            _ => (None, None, None),
+        let (size, sweep, light, volume) = match &mut self.kind {
+            Kind::Shape(s) => (Some(&mut s.size), Some(&mut s.sweep), None, None),
+            Kind::Image(i) => (Some(&mut i.size), None, i.relief.as_mut().map(|r| &mut r.angle), i.video.as_mut().map(|t| &mut t.volume)),
+            _ => (None, None, None, None),
         };
         PropsMut {
             pos: &mut self.pos,
@@ -1155,6 +1165,7 @@ impl Layer {
             size,
             sweep,
             light,
+            volume,
         }
     }
 
@@ -3056,7 +3067,7 @@ mod tests {
         assert_eq!(q.sounds[0].start, 1.5);
         // Le son ne change rien aux images déjà calculées.
         let mut r = q.clone();
-        r.sounds[0].volume = 0.2;
+        r.sounds[0].volume = 0.2.into();
         assert!(r != q && r.same_picture(&q));
     }
 

@@ -362,12 +362,12 @@ mod tests {
         d.speak("un deux\ntrois", &[1.0, 1.5, 2.5], Some(a.clone()), None).unwrap();
         assert_eq!((d.project.scenes.len(), d.scene, d.sel), (2, 0, None));
         let first = d.project.voice().unwrap().clone();
-        d.sound_mut(first.id).unwrap().volume = 0.5;
+        d.sound_mut(first.id).unwrap().volume = 0.5.into();
         // Le même enregistrement, une autre phrase : le son reste le même.
         d.speak("un\ndeux\ntrois", &[1.0, 1.5, 2.5], Some(a), Some(first.id)).unwrap();
         d.speak("un\ndeux", &[1.0, 2.0], Some(voice(5.0)), Some(first.id)).unwrap();
         let now = d.project.voice().unwrap();
-        assert_eq!((now.id, now.volume, now.audio == first.audio), (first.id, 0.5, false));
+        assert_eq!((now.id, now.volume.clone(), now.audio == first.audio), (first.id, 0.5.into(), false));
         assert_eq!(d.project.sounds.iter().filter(|s| s.cue.is_none()).count(), 1);
         for _ in 0..4 {
             d.undo();

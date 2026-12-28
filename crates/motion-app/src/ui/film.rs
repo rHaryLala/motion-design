@@ -1,7 +1,7 @@
 //! Vidéos dans l'interface : bande d'images et réglages du calque.
 
 use super::{captions, care};
-use super::inspector::{num, section};
+use super::inspector::{At, num, section, volume};
 use crate::app::App;
 use crate::doc::{Drag, Effect};
 use crate::theme::*;
@@ -79,7 +79,7 @@ pub fn times(speed: f64) -> String {
 }
 
 /// Réglages propres à une vidéo. `l` est la copie de travail du calque choisi.
-pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
+pub(super) fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer, at: At) -> Option<Ask> {
     let v = app.doc.video()?.clone();
     let (id, total, len) = (l.id, v.duration, l.len());
     let (scene, end) = (app.doc.scene().duration, app.doc.film_end().map_or(0.0, |e| e.1));
@@ -130,8 +130,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer) -> Option<Ask> {
         } else if !v.has_sound() {
             ui.label(weak(if v.is_lost() { "Il reviendra avec le fichier." } else { "Cette vidéo n'a pas de son." }));
         } else {
-            num(ui, "Volume", &mut t.volume, 0.0..=200.0, 100.0, " %");
-            t.volume = t.volume.clamp(0.0, 4.0);
+            volume(ui, &mut t.volume, at);
             switch(ui, "Couper le son", &mut t.muted);
             care::tools(app, ui, asset);
             ui.add_space(4.0);

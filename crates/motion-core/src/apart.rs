@@ -77,7 +77,7 @@ impl Audio {
         }
         let pace = t.pace();
         let paced: Option<Arc<Paced>> = if pace.is_plain() { None } else { v.paced(pace) };
-        let mix = Mix::take(v, &Take { volume: 1.0, ..*t }, all.clone(), paced, len);
+        let mix = Mix::take(v, &Take { volume: 1.0.into(), ..t.clone() }, all.clone(), paced, len);
         let mut out = vec![[0.0; 2]; (len.max(0.0) * RATE as f64).round() as usize];
         mix.read(0, &mut out);
         let pcm = crate::audio::to_i16(&out).collect();

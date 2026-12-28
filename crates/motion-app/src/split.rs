@@ -127,7 +127,7 @@ impl Doc {
                 k.mount = front.mount;
                 if let Some(t) = &mut k.video {
                     // Une vidéo ne se rebouche pas : les deux plans restent collés, et le titre passe entre eux.
-                    (t.volume, k.back_of, l.away) = (0.0, None, away);
+                    (t.volume, k.back_of, l.away) = (0.0.into(), None, away);
                     continue;
                 }
                 match assets.get(&front.asset) {

@@ -499,7 +499,7 @@ fn wait(app: &App, Sheet { part, lt, cam }: Sheet, p: &Painter) {
     // Ce qu'on stabilise, ce qu'on cherche à garder au milieu, et ce qui s'efface.
     for l in scene.layers.iter().filter(|l| l.active_at(lt)) {
         let Kind::Image(i) = &l.kind else { continue };
-        let film = i.video.and_then(|_| d.videos.get(&i.asset));
+        let film = i.video.as_ref().and_then(|_| d.videos.get(&i.asset));
         let photo = d.assets.get(&i.asset).filter(|_| i.video.is_none());
         let mut said = Vec::new();
         if let Some(v) = film.filter(|_| i.steady.is_some()) {
@@ -1246,7 +1246,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     let n = app.doc.scene().layers.len();
     let t = app.scene_time();
     let ctx = ui.ctx().clone();
-    let take = app.doc.layer().and_then(|l| l.take()).copied();
+    let take = app.doc.layer().and_then(|l| l.take()).cloned();
     let (shown, locked) = app.doc.layer().map_or((true, false), |l| (l.visible, l.locked));
     let fits = app.doc.film_end().is_some();
     let asset = app.doc.layer().and_then(|l| if let Kind::Image(i) = &l.kind { Some(i.asset) } else { None });

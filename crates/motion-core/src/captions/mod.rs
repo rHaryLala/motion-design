@@ -812,7 +812,7 @@ mod tests {
         let end = p.subtitles().last().unwrap().end;
         // Le volume ne change rien à l'image ; la fin de la voix, si.
         let mut q = p.clone();
-        q.sounds[0].volume = 0.5;
+        q.sounds[0].volume = 0.5.into();
         assert!(q.same_picture(&p) && changes(&p, &q).is_empty());
         q.sounds[0].len = 3.0;
         assert!(!q.same_picture(&p));
@@ -1140,7 +1140,7 @@ mod tests {
         use crate::ramp::{Ramp, RampKind};
         let (mut p, _, l) = project();
         take(&mut p, l).ramp = Some(Ramp::new(RampKind::Action, 0.0, 10.0, Some(5.0)));
-        let t = *take(&mut p, l);
+        let t = take(&mut p, l).clone();
         let s = p.subtitles();
         for (s, first) in s.iter().zip([1.0, 5.0]) {
             assert!((t.source(s.start, 10.0) - first).abs() < 1e-6);

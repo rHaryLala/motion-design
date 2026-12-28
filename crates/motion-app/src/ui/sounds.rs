@@ -1,6 +1,6 @@
 //! Les sons : leurs pistes en bas de la timeline, et leurs réglages à droite.
 
-use super::inspector::{num, section, slide64};
+use super::inspector::{At, ease_grid, num, section, slide64, volume};
 use super::{captions, care, dropped, group, hovering, stage};
 use super::timeline::{Axis, nearest, stick, thinned};
 use motion_core::captions::Edge;
@@ -11,7 +11,8 @@ use crate::keys::say;
 use crate::theme::*;
 use eframe::egui::{self, *};
 use motion_core::cue::{self, arrives};
-use motion_core::{Audio, Beat, Hook, Sound, Source};
+use motion_core::talk::UNDER;
+use motion_core::{Anim, Audio, Beat, Hook, Sound, Source};
 use motion_core::audio::MIN_SOUND;
 use std::sync::Arc;
 
@@ -168,7 +169,7 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
     let quiet = s.muted || app.doc.project.unheard(s);
     let base = if quiet { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
-    p.add(wave(s, &heard(app, s.audio, &audio), end, seen, bar, |x| ax.t(x), base));
+    p.add(wave(s, &heard(app, s.audio, &audio), end, seen, bar, |x| ax.t(x), &|t| s.volume.at(t), base));
     // Le moment fort.
     let x = x_of(hit);
     let ink = if quiet { WEAK } else { Color32::WHITE };
@@ -308,6 +309,7 @@ fn pick_sound(app: &mut App, ui: &mut Ui) -> Option<Drag> {
 fn cue_panel(app: &mut App, ui: &mut Ui, s: &mut Sound) {
     let id = s.id;
     let Some(c) = s.cue else { return };
+    let at = moment(app, s);
     section(ui, "Bruitage", |ui| {
         ui.horizontal(|ui| {
             if primary(ui, "Écouter", 30.0).on_hover_text("Joue ce moment de la vidéo, avec le son").clicked() {
@@ -325,8 +327,7 @@ fn cue_panel(app: &mut App, ui: &mut Ui, s: &mut Sound) {
                 }
             });
         });
-        num(ui, "Volume", &mut s.volume, 0.0..=200.0, 100.0, " %");
-        s.volume = s.volume.clamp(0.0, 4.0);
+        volume(ui, &mut s.volume, at);
         switch(ui, "Couper le son", &mut s.muted);
     });
     let mut on = c.on;
@@ -469,6 +470,20 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
         care::toggle(app, of);
         ui.close();
     }
+    let spoken = app.doc.sound().is_some_and(|s| s.voice);
+    let under = app.doc.sound().is_some_and(|s| s.under.is_some());
+    if cue.is_none() && !spoken {
+        let name = if under { "Ne plus baisser quand quelqu'un parle" } else { "Baisser quand quelqu'un parle" };
+        if ui.button(name).clicked() {
+            app.doc.sound_mut(id).into_iter().for_each(|s| s.under = (!under).then_some(UNDER));
+            ui.close();
+        }
+    }
+    if ui.button("Image clé de volume à la tête de lecture").clicked() {
+        let t = app.doc.sound().map_or(0.0, |s| moment(app, s).t);
+        app.doc.sound_mut(id).into_iter().for_each(|s| s.volume.toggle_key(t));
+        ui.close();
+    }
     if cue.is_some() && ui.button("Écouter").clicked() {
         app.preview_sound(id);
         ui.close();
@@ -526,7 +541,10 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     }
     let base = if s.muted { Color32::from_gray(90) } else { SOUND };
     p.rect_filled(bar, 6, base.gamma_multiply(if on { 0.42 } else { 0.28 }));
-    p.add(wave(s, &heard(app, s.audio, &audio), end, seen, bar, |x| ax.t(x), base));
+    let dip = app.doc.project.ducking(s, false);
+    // Volume entendu `t` secondes après le début du son.
+    let loud = |t: f64| s.volume.at(t) * dip.as_ref().map_or(1.0, |d| d.at(s.start + t));
+    p.add(wave(s, &heard(app, s.audio, &audio), end, seen, bar, |x| ax.t(x), &loud, base));
     // Les temps de la musique.
     for t in thinned(&app.doc.project.beats(s, end), ax.px) {
         let x = x_of(t);
@@ -577,6 +595,12 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     // Un bord hors de l'écran n'a pas de poignée.
     let edge = |x: f32| Rect::from_center_size(pos2(x, r.center().y), vec2(10.0, ROW)).intersect(zone);
     let left = ui.interact(edge(bar.left()), k_left, sense);
+    if body.double_clicked() && let Some(at) = body.interact_pointer_pos() {
+        let f = app.frame_len();
+        let t = ((ax.t(at.x) / f).round() * f - s.start).clamp(0.0, end - s.start);
+        let v = s.volume.at(t);
+        new.volume.put_key(t, v);
+    }
     if left.dragged() {
         let v = origin(ui, &left, s.start) + moved(&left);
         new.trim_start(snap(v).unwrap_or(v), total);
@@ -603,6 +627,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
         }
     }
     let len = end - s.start;
+    let points = level(app, ui, &p, s, &dip, bar, seen, ax, on, &mut new);
     let knob = |x: f32, k: Id, tip: &str| {
         let q = Rect::from_center_size(pos2(x, bar.top() + 5.0), vec2(13.0, 13.0)).intersect(zone);
         let k = ui.interact(q, k, sense);
@@ -627,7 +652,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
         _ if right.dragged() => Some(format!("{:.2} s", new.end())),
         _ if a.dragged() => Some(format!("{:.1} s", new.fade_in)),
         _ if b.dragged() => Some(format!("{:.1} s", new.fade_out)),
-        _ => None,
+        _ => points,
     };
     if let Some(n) = note {
         let at = pos2(seen.center().x, bar.center().y);
@@ -643,13 +668,74 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     body.context_menu(|ui| menu(app, ui, id));
 }
 
+/// Hauteur d'un volume sur la barre d'un son, de rien à 200 %. Les volumes faibles, plus délicats, ont plus de place.
+fn height_of(v: f32, bar: Rect) -> f32 {
+    bar.bottom() - 4.0 - (bar.height() - 8.0) * (v / 2.0).clamp(0.0, 1.0).sqrt()
+}
+
+fn level_at(y: f32, bar: Rect) -> f32 {
+    2.0 * ((bar.bottom() - 4.0 - y) / (bar.height() - 8.0)).clamp(0.0, 1.0).powi(2)
+}
+
+/// La ligne du volume et ses points : ils se tirent dans tous les sens, un double-clic sur le son en pose un.
+/// Rend ce qu'il faut écrire pendant le geste.
+#[allow(clippy::too_many_arguments)]
+fn level(app: &mut App, ui: &Ui, p: &Painter, s: &Sound, dip: &Option<Anim<f32>>, bar: Rect, seen: Rect, ax: Axis, on: bool, new: &mut Sound) -> Option<String> {
+    let len = app.doc.sound_end(s) - s.start;
+    let soft = |t: f64| dip.as_ref().map_or(1.0, |d| d.at(s.start + t));
+    if !on && !s.volume.animated() && dip.is_none() {
+        return None;
+    }
+    let line: Vec<Pos2> = (seen.left() as i32..=seen.right() as i32).step_by(2).map(|x| {
+        let t = (ax.t(x as f32) - s.start).clamp(0.0, len);
+        pos2(x as f32, height_of(s.volume.at(t) * soft(t), bar))
+    }).collect();
+    p.add(egui::Shape::line(line, Stroke::new(1.5, if on { LIME } else { Color32::from_white_alpha(170) })));
+    let mut note = None;
+    for (i, k) in s.volume.keys.iter().enumerate().filter(|(_, k)| (0.0..=len + 1e-6).contains(&k.t)) {
+        let c = pos2(ax.x(s.start + k.t), height_of(k.v * soft(k.t), bar));
+        let q = Rect::from_center_size(c, Vec2::splat(13.0)).intersect(seen.expand(4.0));
+        if !q.is_positive() {
+            continue;
+        }
+        let r = ui.interact(q, ui.scope_id().with(("volume", s.id, i)), Sense::click_and_drag());
+        let hot = r.hovered() || r.dragged();
+        let here = (app.time - s.start - k.t).abs() < app.frame_len() * 0.6;
+        let size = Rect::from_center_size(c, Vec2::splat(if hot { 14.0 } else { 11.0 }));
+        icon(p, size, Icon::DiamondFull, if here { LIME } else { Color32::WHITE });
+        icon(p, size, Icon::Diamond, DARK);
+        if r.drag_started() {
+            ui.data_mut(|d| d.insert_temp(r.id, (k.t, c.y)));
+        }
+        if r.dragged() {
+            let (t, y): (f64, f32) = ui.data(|d| d.get_temp(r.id)).unwrap_or((k.t, c.y));
+            let pull = r.total_drag_delta().unwrap_or_default();
+            // Un geste bien droit ne change que le volume, ou que le moment.
+            let (dx, dy) = (if pull.x.abs() < 4.0 { 0.0 } else { pull.x }, if pull.y.abs() < 3.0 { 0.0 } else { pull.y });
+            let lo = i.checked_sub(1).map_or(0.0, |j| s.volume.keys[j].t + 0.02);
+            let hi = s.volume.keys.get(i + 1).map_or(len, |n| n.t - 0.02);
+            let t = (t + (dx / ax.px) as f64).clamp(lo, hi.max(lo));
+            let v = if dy == 0.0 { k.v } else { level_at(y + dy, bar) / soft(t).max(0.05) };
+            // Le volume d'origine s'attrape facilement.
+            let v = if dy != 0.0 && (v - 1.0).abs() < 0.07 { 1.0 } else { (v.min(2.0) * 100.0).round() / 100.0 };
+            (new.volume.keys[i].t, new.volume.keys[i].v) = (t, if dy == 0.0 { k.v } else { v });
+            note = Some(format!("{:.0} %", new.volume.keys[i].v * 100.0));
+        } else if r.clicked() {
+            app.doc.choose(Some(s.id));
+            app.seek(s.start + k.t);
+        }
+        r.on_hover_text("Volume : tire en hauteur pour le changer, sur le côté pour le décaler. Clic : y aller.");
+    }
+    note
+}
+
 /// Ce qu'on entend vraiment de ce fichier : la voix améliorée, sauf quand on écoute l'original pour comparer.
 fn heard(app: &App, id: u64, audio: &Arc<Audio>) -> Arc<Audio> {
     app.doc.project.care_of(id).filter(|_| app.raw != Some(id)).map_or(audio.clone(), |c| audio.cared_near(c))
 }
 
 /// Dessin de l'onde, à la hauteur réellement entendue : volume et fondus compris.
-fn wave(s: &Sound, a: &Audio, end: f64, seen: Rect, bar: Rect, t_of: impl Fn(f32) -> f64, c: Color32) -> Mesh {
+fn wave(s: &Sound, a: &Audio, end: f64, seen: Rect, bar: Rect, t_of: impl Fn(f32) -> f64, loud: &dyn Fn(f64) -> f32, c: Color32) -> Mesh {
     let mut m = Mesh::default();
     let (total, mid, half) = (a.duration(), bar.center().y, bar.height() / 2.0 - 2.0);
     let step = 2.0;
@@ -659,7 +745,7 @@ fn wave(s: &Sound, a: &Audio, end: f64, seen: Rect, bar: Rect, t_of: impl Fn(f32
         let (f, g) = (s.source(t - s.start, total), s.source(next - s.start, total));
         let v = if g >= f { a.peak(f, g) } else { a.peak(f, total).max(a.peak(0.0, g)) };
         let k = |d: f64, len: f32| if len > 0.0 { (d as f32 / len).clamp(0.0, 1.0) } else { 1.0 };
-        let v = (v * s.volume * k(next - s.start, s.fade_in) * k(end - t, s.fade_out)).min(1.0);
+        let v = (v * loud(t - s.start) * k(next - s.start, s.fade_in) * k(end - t, s.fade_out)).min(1.0);
         // Les passages calmes restent lisibles.
         let h = (v.powf(0.7) * half).max(0.75);
         let r = Rect::from_min_max(pos2(x, mid - h), pos2(x + step * 0.75, mid + h)).intersect(seen);
@@ -720,6 +806,53 @@ fn fades(ui: &mut Ui, s: &mut Sound) {
     });
 }
 
+/// L'instant de ce son sous la tête de lecture.
+fn moment(app: &App, s: &Sound) -> At {
+    At { t: (app.time - s.start).clamp(0.0, s.len), rec: app.rec }
+}
+
+/// L'image clé de volume sous la tête de lecture : son allure, et de quoi la retirer.
+fn volume_key(ui: &mut Ui, s: &mut Sound, t: f64, frame: f64) {
+    let Some(i) = s.volume.keys.iter().position(|k| (k.t - t).abs() < frame * 0.6) else { return };
+    section(ui, "Image clé", |ui| {
+        ui.label(weak("Volume, jusqu'à l'image clé suivante"));
+        if let Some(e) = ease_grid(ui, Some(s.volume.keys[i].ease)) {
+            s.volume.keys[i].ease = e;
+        }
+        if ui.button("Retirer cette image clé").clicked() {
+            s.volume.remove_key(i);
+        }
+    });
+}
+
+/// Ce que fait ce son pendant qu'on parle. Vrai si on veut en faire des images clés.
+fn duck(app: &App, ui: &mut Ui, s: &mut Sound) -> bool {
+    let mut on = s.under.is_some();
+    if switch(ui, "Baisser ce son", &mut on) {
+        s.under = on.then_some(UNDER);
+    }
+    let Some(low) = &mut s.under else {
+        ui.label(weak("Pour une musique : elle laisse la place à la voix, puis remonte toute seule."));
+        return false;
+    };
+    num(ui, "Volume", low, 0.0..=100.0, 100.0, " %");
+    *low = low.clamp(0.0, 1.0);
+    let (list, late) = app.doc.project.spoken(false);
+    let (from, to) = (s.start, app.doc.sound_end(s));
+    let n = list.iter().filter(|p| p[1] > from && p[0] < to).count();
+    ui.label(weak(match n {
+        _ if late => "J'écoute où l'on parle…".into(),
+        0 => "Personne ne parle pendant ce son : il ne baisse pas.".into(),
+        1 => "Une prise de parole trouvée. Déplace la voix : la baisse la suit.".into(),
+        n => format!("{n} prises de parole trouvées. Déplace une voix : la baisse la suit."),
+    }));
+    if late {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    let b = Button::new("Transformer en images clés").min_size(vec2(ui.available_width(), 30.0));
+    n > 0 && !late && ui.add(b).on_hover_text("Pour retoucher chaque baisse à la main. Elle ne suivra plus la voix.").clicked()
+}
+
 /// Réglages du son choisi.
 pub fn panel(app: &mut App, ui: &mut Ui) {
     let Some(mut s) = app.doc.sound().cloned() else { return };
@@ -755,15 +888,20 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
         return;
     }
+    let at = moment(app, &s);
+    let mut settle = false;
     section(ui, "Son", |ui| {
         let b = Button::new("Remplacer le son…").min_size(vec2(ui.available_width(), 30.0));
         replace = ui.add(b).on_hover_text("Le nouveau son garde la place et les réglages").clicked();
-        num(ui, "Volume", &mut s.volume, 0.0..=200.0, 100.0, " %");
-        s.volume = s.volume.clamp(0.0, 4.0);
+        volume(ui, &mut s.volume, at);
         switch(ui, "Couper le son", &mut s.muted);
         switch(ui, "Répéter jusqu'à la fin de la vidéo", &mut looped);
         ui.label(weak(format!("Fichier de {}", clock(total))));
     });
+    volume_key(ui, &mut s, at.t, app.frame_len());
+    if !s.voice {
+        section(ui, "Quand quelqu'un parle", |ui| settle = duck(app, ui, &mut s));
+    }
     let mut words = false;
     section(ui, "Voix", |ui| {
         care::tools(app, ui, s.audio);
@@ -835,6 +973,9 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
     if looped != before.looped {
         app.doc.loop_sound(id, looped);
+    }
+    if settle && app.doc.project.settle_ducking(id) {
+        app.say("La baisse est devenue des images clés : tire les points sur le son pour les changer.");
     }
     if hit {
         tap(app, id);

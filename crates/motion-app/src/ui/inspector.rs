@@ -23,9 +23,9 @@ use std::time::Instant;
 
 /// Instant et mode d'édition des réglages animables.
 #[derive(Clone, Copy)]
-struct At {
-    t: f64,
-    rec: bool,
+pub(super) struct At {
+    pub t: f64,
+    pub rec: bool,
 }
 
 /// Action à lancer une fois le calque relâché.
@@ -250,6 +250,18 @@ fn anum(ui: &mut Ui, name: &str, a: &mut Anim<f32>, at: At, range: RangeInclusiv
     });
 }
 
+/// Volume d'un son ou d'une vidéo, qui peut changer en cours de route.
+pub(super) fn volume(ui: &mut Ui, a: &mut Anim<f32>, at: At) {
+    anum(ui, "Volume", a, at, 0.0..=200.0, 100.0, " %");
+    a.map(|v| *v = v.clamp(0.0, 4.0));
+    let text = if a.animated() {
+        "Place la tête de lecture, puis règle le volume : une image clé se pose toute seule."
+    } else {
+        "Pour qu'il change en cours de route, clique sur le losange."
+    };
+    ui.label(weak(text));
+}
+
 /// Deux valeurs liées à une même image clé : position, taille.
 fn apair(ui: &mut Ui, name: &str, a: &mut Anim<motion_core::Vec2>, at: At, tags: [&str; 2], keep: bool) {
     ui.horizontal(|ui| {
@@ -407,7 +419,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             return;
         }
         key_section(ui, &mut l, at, app.frame_len());
-        match film::panel(app, ui, &mut l) {
+        match film::panel(app, ui, &mut l, at) {
             None => {}
             Some(film::Ask::Replace) => act = Some(Act::Replace),
             Some(film::Ask::Find) => act = Some(Act::Find),

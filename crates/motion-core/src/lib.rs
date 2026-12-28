@@ -36,6 +36,7 @@ pub mod sfx;
 pub mod steady;
 pub mod studio;
 pub mod sync;
+pub mod talk;
 pub mod templates;
 pub mod text;
 mod texture;

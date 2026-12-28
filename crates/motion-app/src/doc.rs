@@ -984,8 +984,9 @@ impl Doc {
         p.center.iter_mut().for_each(|c| c.marks.clear());
         // Une autre vidéo se montre depuis son début, avec les mêmes réglages de son et de vitesse.
         let total = if let Media::Video(v) = m { Some(v.duration) } else { None };
+        let old = p.video.take();
         p.video = total.map(|total| {
-            let old = p.video.unwrap_or_default();
+            let old = old.unwrap_or_default();
             let to = if old.looped { total } else { total.min(len * old.speed) };
             let ramp = old.ramp.map(|r| Ramp { force: r.force, ..Ramp::new(r.kind, 0.0, to, None) });
             Take { from: 0.0, skip: 0.0, ramp, ..old }
@@ -1320,6 +1321,9 @@ impl Doc {
             let from = self.project.scene_start(self.scene);
             return c.keys(self.scene().duration).into_iter().map(|k| from + k.t).collect();
         }
+        if let Some(s) = self.sound() {
+            return s.volume.keys.iter().map(|k| s.start + k.t).filter(|t| *t <= s.end()).collect();
+        }
         let Some(l) = self.layer() else { return Vec::new() };
         let from = self.project.scene_start(self.scene) + l.start;
         let mut out: Vec<f64> = Prop::ALL.iter().flat_map(|p| l.key_times(*p)).map(|t| from + t).collect();
@@ -1343,6 +1347,13 @@ impl Doc {
         if self.camera().is_some() {
             let Some(i) = self.pose_key(t, frame) else { return false };
             self.ease_pose(i, Ease::Smooth);
+            return true;
+        }
+        let from = self.project.scene_start(self.scene);
+        if let Some(s) = self.sel.and_then(|id| self.sound_mut(id)) {
+            let at = from + t - s.start;
+            let Some(i) = s.volume.keys.iter().position(|k| (k.t - at).abs() < frame * 0.6) else { return false };
+            s.volume.keys[i.saturating_sub(1)..=i].iter_mut().for_each(|k| k.ease = Ease::Smooth);
             return true;
         }
         let Some(l) = self.layer_mut().filter(|l| !l.locked) else { return false };
@@ -1662,7 +1673,8 @@ impl Doc {
         let part = self.project.part_of(id)?;
         let (from, long) = (self.project.scene_start(part), self.project.part(part).duration);
         let l = self.project.layer(id)?;
-        let (cut, end, volume) = (l.start.max(0.0), l.end.min(long), l.take()?.volume);
+        let (cut, end, mut volume) = (l.start.max(0.0), l.end.min(long), l.take()?.volume.clone());
+        volume.shift_keys(l.start - cut);
         let audio = self.keep_audio(a.clone());
         let mut s = Sound::new(self.project.new_id(), audio, &a, from + cut);
         (s.start, s.offset, s.volume) = (from + cut, offset, volume);
@@ -2397,7 +2409,7 @@ mod tests {
         d.move_clip(id, 3.0, None);
         let l = d.layer_mut().unwrap();
         l.end = l.start + 0.5;
-        l.take_mut().unwrap().volume = 0.8;
+        l.take_mut().unwrap().volume = 0.8.into();
         d.absorb();
         let (a, offset) = Audio::of_take(&v, &Take { from: 0.25, ..Take::default() }, 0.5, "Vœux").unwrap();
         let a = Arc::new(a);
@@ -2412,7 +2424,7 @@ mod tests {
         let s = d.detach(id, a.clone(), offset, true, None).unwrap();
         let s = d.sound_mut(s).unwrap().clone();
         assert_eq!(d.project.care_of(s.audio), Some(&Care::default()));
-        assert_eq!((s.name.as_str(), s.start, s.offset, s.len, s.volume, s.fade_out), ("Vœux", 3.0, 0.25, 0.5, 0.8, 0.0));
+        assert_eq!((s.name.as_str(), s.start, s.offset, s.len, s.volume.v, s.fade_out), ("Vœux", 3.0, 0.25, 0.5, 0.8, 0.0));
         assert!(d.project.layer(id).unwrap().take().unwrap().muted);
         assert_eq!(d.sel, Some(s.id));
         d.commit();
@@ -2507,11 +2519,11 @@ mod tests {
         assert_eq!((l.pos.v, l.enter, l.start, l.end), (before.pos.v, before.enter, before.start, before.end));
         assert_eq!(l.take(), Some(&Take::default()));
         let k = d.layer_mut().unwrap().take_mut().unwrap();
-        (k.from, k.volume, k.looped) = (0.4, 0.3, true);
+        (k.from, k.volume, k.looped) = (0.4, 0.3.into(), true);
         // Une autre vidéo se montre depuis son début, avec le même volume.
         d.import(Media::Video(video("ecran.mkv")), Some(id), None, 0.0);
-        let k = *d.layer().unwrap().take().unwrap();
-        assert_eq!((k.from, k.volume, k.looped), (0.0, 0.3, true));
+        let k = d.layer().unwrap().take().unwrap();
+        assert_eq!((k.from, k.volume.v, k.looped), (0.0, 0.3, true));
         d.import(Media::Image(templates::object(1)), Some(id), None, 0.0);
         assert!(d.layer().unwrap().take().is_none() && d.video().is_none());
         d.project.drop_unused_assets();
@@ -2568,7 +2580,7 @@ mod tests {
         let l = d.scene_mut().layer_mut(id).unwrap();
         (l.start, l.end, l.take_mut().unwrap().from) = (0.5, 2.0, 0.25);
         d.commit();
-        let take = |d: &Doc| *d.layer().unwrap().take().unwrap();
+        let take = |d: &Doc| d.layer().unwrap().take().unwrap().clone();
         let ramp = |d: &Doc| take(d).ramp.unwrap();
         // 1,3 s dans la scène : 1,05 s du fichier. Hors de la barre : le milieu du passage.
         assert_eq!(d.apply(id, action, 1.3), None);
@@ -2771,12 +2783,19 @@ mod tests {
     fn replacing_a_sound_keeps_its_settings() {
         let mut d = doc();
         let id = d.add_sound(noise(1.0), None, 1.5);
-        d.sound_mut(id).unwrap().volume = 0.4;
+        // Ses images clés de volume se parcourent et s'adoucissent comme celles d'un calque.
+        let at = d.sound().unwrap().start;
+        d.sound_mut(id).unwrap().volume.put_key(0.2, 1.0);
+        d.sound_mut(id).unwrap().volume.put_key(0.6, 0.2);
+        d.sound_mut(id).unwrap().volume.keys[0].ease = Ease::Linear;
+        assert!(d.has_keys() && (d.next_key(at, true, 0.04).unwrap() - at - 0.2).abs() < 1e-9);
+        assert!(d.soften(at + 0.6, 0.04) && d.sound().unwrap().volume.keys[0].ease == Ease::Smooth);
+        d.sound_mut(id).unwrap().volume = 0.4.into();
         // Le tempo, lui, appartenait à l'ancienne musique.
         d.sound_mut(id).unwrap().beat = Some(motion_core::Beat { bpm: 100.0, first: 0.0 });
         d.add_sound(noise(2.0), Some(id), 0.0);
         let s = d.sound().unwrap();
-        assert_eq!((s.id, s.start, s.volume, s.len, s.beat), (id, 1.5, 0.4, 2.0, None));
+        assert_eq!((s.id, s.start, s.volume.v, s.len, s.beat), (id, 1.5, 0.4, 2.0, None));
         assert_eq!(d.project.sounds.len(), 1);
     }
 
@@ -2858,11 +2877,11 @@ mod tests {
         let id = cue_on(&mut d, Sfx::Pop, Some(Hook::Enter(l)), 0.0);
         let at = d.sound().unwrap().struck().unwrap();
         d.strike(id, at + 0.3);
-        d.sound_mut(id).unwrap().volume = 0.5;
+        d.sound_mut(id).unwrap().volume = 0.5.into();
         let (a, hit) = cue::ready(Sfx::Riser);
         d.swap_cue(id, a, hit);
         let s = d.sound().unwrap();
-        assert!((s.struck().unwrap() - at - 0.3).abs() < 1e-9 && s.volume == 0.5 && s.name == "Montée");
+        assert!((s.struck().unwrap() - at - 0.3).abs() < 1e-9 && s.volume.v == 0.5 && s.name == "Montée");
         // Un fichier choisi à la main prend la place du bruitage de la même façon.
         d.add_sound(noise(1.0), Some(id), 0.0);
         assert!((d.sound().unwrap().struck().unwrap() - at - 0.3).abs() < 1e-9);

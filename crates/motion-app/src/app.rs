@@ -55,7 +55,7 @@ pub enum Then {
 
 /// Réponse d'une boîte de dialogue du système ou d'un chargement en tâche de fond.
 /// Un clip dont on prend le son : ce qu'il était à ce moment, et ce qu'on en fait.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Apart {
     id: u64,
     take: Take,
@@ -493,7 +493,7 @@ impl App {
         for (id, v) in &p.videos {
             let all = p.every();
             let takes = all.iter().filter_map(|l| match &l.kind {
-                Kind::Image(i) if i.asset == *id => i.video,
+                Kind::Image(i) if i.asset == *id => i.video.clone(),
                 _ => None,
             });
             v.tune(&takes.map(|t| t.pace()).collect::<Vec<_>>(), p.care_of(*id));
@@ -887,7 +887,7 @@ impl App {
     pub fn take_sound(&mut self, id: u64, keep: bool, at: Option<f64>) {
         let l = self.doc.project.layer(id);
         let Some((l, v)) = l.and_then(|l| Some((l, self.doc.video_of(l)?.clone()))) else { return };
-        let Some(take) = l.take().copied() else { return };
+        let Some(take) = l.take().cloned() else { return };
         if !v.has_sound() {
             return self.fail(if v.is_lost() { "Retrouve d'abord le fichier de cette vidéo." } else { "Cette vidéo n'a pas de son." });
         }
@@ -905,7 +905,7 @@ impl App {
             Ok(r) => r,
             Err(e) => return self.fail(e),
         };
-        let Some(now) = self.doc.project.layer(job.id).and_then(|l| Some((*l.take()?, l.len()))) else { return };
+        let Some(now) = self.doc.project.layer(job.id).and_then(|l| Some((l.take()?.clone(), l.len()))) else { return };
         // Réglé entre-temps : ce qu'on a pris n'est plus ce qu'on entend.
         if now != (job.take, job.len) {
             return self.take_sound(job.id, job.keep, job.at);
@@ -1179,7 +1179,7 @@ impl App {
                 self.preview(from - 0.2, from + m.dur as f64 + 0.8);
             }
             Drag::Effect(Effect::Ramp(_)) => {
-                let Some((t, total)) = l.take().copied().zip(self.doc.video().map(|v| v.duration)) else { return };
+                let Some((t, total)) = l.take().cloned().zip(self.doc.video().map(|v| v.duration)) else { return };
                 let Some(r) = t.ramp else { return };
                 let (at, scene) = (start + t.when(r.at, total), self.doc.scene().duration);
                 self.show_film(r.at);

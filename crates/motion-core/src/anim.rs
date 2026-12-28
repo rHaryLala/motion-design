@@ -227,6 +227,44 @@ impl<T: Lerp> Anim<T> {
     }
 }
 
+/// Un volume s'écrit comme un simple nombre tant qu'il n'a pas d'image clé, comme dans les anciens projets.
+pub(crate) mod level {
+    use super::Anim;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Any {
+        Flat(f32),
+        Keyed(Anim<f32>),
+    }
+
+    pub fn serialize<S: Serializer>(a: &Anim<f32>, s: S) -> Result<S::Ok, S::Error> {
+        if a.animated() { a.serialize(s) } else { a.v.serialize(s) }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Anim<f32>, D::Error> {
+        Ok(match Any::deserialize(d)? {
+            Any::Flat(v) => v.into(),
+            Any::Keyed(a) => a,
+        })
+    }
+}
+
+impl Anim<f32> {
+    /// Plus grande valeur atteinte.
+    pub fn most(&self) -> f32 {
+        if self.keys.is_empty() { self.v } else { self.keys.iter().map(|k| k.v).fold(f32::MIN, f32::max) }
+    }
+
+    /// Un volume que rien ne peut faire hurler ni s'inverser.
+    pub(crate) fn sane_level(&mut self) {
+        self.map(|v| *v = if v.is_finite() { v.clamp(0.0, 4.0) } else { 1.0 });
+        self.keys.retain(|k| k.t.is_finite() && k.t.abs() < 1e6);
+        self.keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
