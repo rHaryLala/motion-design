@@ -1,0 +1,76 @@
+# Quand une version est publiée sur GitHub, fabrique les programmes Mac et Windows et les y joint, avec ce qu'il faut pour
+# que les logiciels déjà installés se mettent à jour seuls. L'annonce part en dernier : tant qu'il manque quelque chose,
+# personne ne voit la nouvelle version. Lancé à la main ou en changeant ces fichiers, il fabrique tout sans rien publier.
+name: Publier
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/publier.yml", "tools/windows.sh", "tools/gcc-windows.sh", "tools/installateur.nsi"]
+permissions:
+  contents: read
+concurrency:
+  group: publier-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  TAG: ${{ github.event.release.tag_name }}
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  numero:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Le numéro publié est bien celui du logiciel
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "logiciel : v$version, publié : ${TAG:-rien}"
+          [ -z "$TAG" ] || [ "$TAG" = "v$version" ]
+  mac:
+    needs: numero
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install nasm
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: sh tools/mac.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: paquet-mac, path: dist/*.maj, compression-level: 0, if-no-files-found: error }
+      - if: github.event_name == 'release'
+        run: gh release upload "$TAG" dist/MotionDesign-Mac.dmg dist/*.maj --clobber
+  windows:
+    needs: numero
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix nsis zip nasm libasound2-dev
+      - run: rustup target add x86_64-pc-windows-gnu
+      - run: sh tools/windows.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: paquet-windows, path: dist/*.maj, compression-level: 0, if-no-files-found: error }
+      - if: github.event_name == 'release'
+        run: gh release upload "$TAG" dist/MotionDesign-Windows.zip dist/*.maj --clobber
+  annonce:
+    needs: [mac, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: paquets, merge-multiple: true }
+      - name: Écrire l'annonce
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ -z "$TAG" ] && : > notes || gh release view "$TAG" --json body --jq .body > notes
+          cargo run --release -q -p motion-update --bin paquet -- annonce "$version" notes \
+            "mac=paquets/MotionDesign-$version-mac.maj" "windows=paquets/MotionDesign-$version-windows.maj" > mise-a-jour.json
+          cat mise-a-jour.json
+      - if: github.event_name == 'release'
+        run: gh release upload "$TAG" mise-a-jour.json --clobber

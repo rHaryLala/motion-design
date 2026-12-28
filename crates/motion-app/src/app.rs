@@ -9,7 +9,7 @@ use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, export, ground, help, home, inspector, library, retouch, sounds, stage, timeline, voice};
+use crate::ui::{captions, export, ground, help, home, inspector, library, retouch, sounds, stage, timeline, update, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -111,6 +111,8 @@ pub enum Next {
     Home,
     Open(PathBuf),
     Quit,
+    /// Quitter, puis revenir au même projet avec la nouvelle version.
+    Restart,
 }
 
 #[derive(PartialEq)]
@@ -199,6 +201,7 @@ pub struct App {
     pub mine: mine::State,
     pub export: export::State,
     pub home: home::State,
+    pub update: update::State,
     pub dialog: Dialog,
     pub retouch: Option<retouch::State>,
     pub voice: Option<voice::State>,
@@ -269,6 +272,7 @@ impl App {
             mine: Default::default(),
             export: Default::default(),
             home: home::State::new(),
+            update: update::State::new(&cc.egui_ctx),
             dialog: Dialog::None,
             retouch: None,
             voice: None,
@@ -878,6 +882,10 @@ impl App {
             }
             Next::Open(p) => self.load(&p),
             Next::Quit => self.quit = true,
+            Next::Restart => {
+                update::again(self.doc.path.clone().filter(|_| self.open));
+                self.quit = true;
+            }
         }
     }
 
@@ -1749,6 +1757,7 @@ impl App {
                 if ui.button("?").on_hover_text("Aide et raccourcis").clicked() {
                     self.dialog = Dialog::Shortcuts;
                 }
+                update::button(self, ui);
             });
         });
     }
@@ -2070,6 +2079,7 @@ impl eframe::App for App {
             let t = ctx.load_texture(&k, img, TextureOptions::LINEAR);
             self.thumbs.0.insert(k, Some(t));
         }
+        update::tend(self, &ctx);
         self.receive(&ctx);
         self.hear();
         self.captions.typing = false;

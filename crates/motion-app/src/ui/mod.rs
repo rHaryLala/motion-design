@@ -15,6 +15,7 @@ pub mod rub;
 pub mod sounds;
 pub mod stage;
 pub mod timeline;
+pub mod update;
 pub mod voice;
 
 use crate::doc::Drag;

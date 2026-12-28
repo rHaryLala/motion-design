@@ -2,6 +2,7 @@
 
 use crate::app::{App, Next, data_dir, recovery_file};
 use crate::theme::*;
+use crate::ui::update;
 use eframe::egui::{self, *};
 use motion_core::{Aspect, Project, templates};
 use std::path::{Path, PathBuf};
@@ -105,6 +106,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     if ui.add(Button::new("Ouvrir un projet…").min_size(vec2(130.0, 34.0))).clicked() {
                         app.ask_open();
                     }
+                    ui.add_space(8.0);
+                    update::line(app, ui);
                 });
             });
             if app.home.recovery {

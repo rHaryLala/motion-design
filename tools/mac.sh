@@ -14,7 +14,7 @@ done
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 box=dist/mac
 app="$box/Motion Design.app"
-rm -rf "$box" dist/MotionDesign-Mac.dmg
+rm -rf "$box" dist/MotionDesign-Mac.dmg dist/*-mac.maj
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create $bins -output "$app/Contents/MacOS/MotionDesign"
 cp crates/motion-voice/pieces/voix-*.bin crates/motion-core/models/*.bin "$app/Contents/Resources/"
@@ -59,4 +59,7 @@ fi
 cp LISEZMOI.txt LICENCES.txt "$box/"
 ln -s /Applications "$box/Applications"
 hdiutil create -quiet -volname "Motion Design" -srcfolder "$box" -format UDZO -ov dist/MotionDesign-Mac.dmg
+# De quoi mettre à jour une application déjà installée.
+cargo run --release --target "$(rustc -vV | sed -n 's/^host: //p')" -p motion-update --bin paquet -- \
+    faire "$version" "$app" "Motion Design.app/Contents/MacOS/MotionDesign" "dist/MotionDesign-$version-mac.maj"
 ls -l dist

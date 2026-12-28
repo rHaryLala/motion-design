@@ -3,6 +3,7 @@
 use crate::app::{App, Dialog};
 use crate::keys::say;
 use crate::theme::*;
+use crate::ui::update;
 use eframe::egui::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -117,7 +118,7 @@ pub fn show(app: &mut App, ctx: &Context) {
         segmented(ui, &mut app.help, &pages);
         ui.add_space(4.0);
         // Un petit écran de portable ne montre pas tout : le reste défile, et le bouton reste visible.
-        let tall = (ctx.content_rect().height() - 190.0).min(560.0);
+        let tall = (ctx.content_rect().height() - 240.0).min(560.0);
         ScrollArea::vertical().id_salt(app.help as u8).min_scrolled_height(tall).max_height(tall).show(ui, |ui| match app.help {
             Page::Start => {
                 for s in HINTS {
@@ -132,6 +133,8 @@ pub fn show(app: &mut App, ctx: &Context) {
             Page::Premiere => table(ui, PREMIERE),
             Page::After => table(ui, AFTER),
         });
+        ui.separator();
+        update::row(app, ui);
         ui.add_space(6.0);
         ui.button("Fermer").clicked()
     });

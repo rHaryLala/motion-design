@@ -22,6 +22,10 @@ mod ui;
 use eframe::egui::ViewportBuilder;
 
 fn main() {
+    // Une version plus récente, déjà prête, prend la place de celle-ci.
+    if let Some(d) = ui::update::versions() {
+        motion_update::hand_over(&d);
+    }
     // Un projet ouvert par double-clic arrive en argument.
     let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icone.png")).expect("icône");
@@ -47,4 +51,5 @@ fn main() {
             ))
             .show();
     }
+    ui::update::go();
 }

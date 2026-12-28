@@ -46,6 +46,10 @@ impl State {
         }
     }
 
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     fn png(&self) -> bool {
         self.settings.format == Format::Png
     }

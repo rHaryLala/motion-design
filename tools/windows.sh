@@ -1,11 +1,11 @@
 #!/bin/sh
-# Fabrique le .exe Windows depuis Linux et son archive dans dist/.
-# Outils : rustup target add x86_64-pc-windows-gnu ; apt install g++-mingw-w64-x86-64-posix zip
+# Fabrique le programme Windows depuis Linux, son installateur, et de quoi le mettre à jour, dans dist/.
+# Outils : rustup target add x86_64-pc-windows-gnu ; apt install g++-mingw-w64-x86-64-posix nsis zip
 set -eu
 cd "$(dirname "$0")/.."
 t=x86_64-pc-windows-gnu
 cxx=x86_64-w64-mingw32-g++-posix
-export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc-posix CXX_x86_64_pc_windows_gnu=$cxx
+export CC_x86_64_pc_windows_gnu="$PWD/tools/gcc-windows.sh" CXX_x86_64_pc_windows_gnu=$cxx
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$cxx
 # L'encodeur AAC définit deux fois une fonction avec ce compilateur ; ses types « LP64 » l'évitent.
 export CFLAGS_x86_64_pc_windows_gnu=-D__LP64__
@@ -28,5 +28,12 @@ cp "$exe" dist/
 cp LISEZMOI.txt dist/
 # Le Bloc-notes a besoin de la marque d'encodage et des fins de ligne de Windows.
 { printf '\357\273\277'; sed 's/$/\r/' LICENCES.txt; } > dist/LICENCES.txt
-(cd dist && rm -f MotionDesign-Windows.zip && zip -q -9 MotionDesign-Windows.zip MotionDesign.exe LISEZMOI.txt LICENCES.txt)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Un seul fichier dans l'archive : on l'ouvre, puis on ouvre l'installateur, sans rien extraire.
+setup="Installer Motion Design.exe"
+rm -f dist/*-windows.maj dist/MotionDesign-Windows.zip "dist/$setup"
+makensis -V2 -INPUTCHARSET UTF8 -DVERSION="$version" -DSORTIE="../dist/$setup" tools/installateur.nsi
+(cd dist && zip -q -1 MotionDesign-Windows.zip "$setup")
+# De quoi mettre à jour un programme déjà installé.
+cargo run --release -q -p motion-update --bin paquet -- faire "$version" dist/MotionDesign.exe MotionDesign.exe "dist/MotionDesign-$version-windows.maj"
 ls -l dist

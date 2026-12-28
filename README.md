@@ -1,6 +1,6 @@
 # Motion Design
 
-Logiciel de motion design écrit en Rust, pour Windows et Mac, entièrement hors ligne, avec export 4K. On part d'un modèle, on glisse des effets et des animations sur les calques, on exporte.
+Logiciel de motion design écrit en Rust, pour Windows et Mac, avec export 4K. Tout se calcule sur l'ordinateur, sans connexion ; Internet ne sert qu'à chercher une mise à jour. On part d'un modèle, on glisse des effets et des animations sur les calques, on exporte.
 
 ## Utiliser
 
@@ -37,6 +37,12 @@ Logiciel de motion design écrit en Rust, pour Windows et Mac, entièrement hors
 
 Pour un mouvement libre, active « Enregistrer un mouvement », avance dans le temps, puis déplace le calque. Le bouton « ? » rappelle les gestes et les raccourcis.
 
+## Mises à jour
+
+Le logiciel cherche seul une nouvelle version, la télécharge pendant qu'on travaille et propose « Redémarrer pour mettre à jour ». Seul ce qui change est transporté : les données de la voix et du détourage sont reprises dans le programme en place. Rien n'est envoyé.
+
+Pour publier une version : augmenter `version` dans `Cargo.toml`, puis créer sur GitHub une version nommée `v` suivi de ce numéro. `.github/workflows/publier.yml` fabrique alors les programmes Mac et Windows, les y joint, et annonce la mise à jour en dernier. Le texte de la version devient la liste des nouveautés.
+
 ## Venir de Premiere Pro ou d'After Effects
 
 Les touches des deux logiciels marchent en même temps : C et V (lame, sélection), Ctrl+K ou Ctrl+Maj+D (couper), Q et W ou Alt+[ et Alt+] (rogner), J K L, Haut et Bas (coupes), Page préc. et Page suiv. (images), P S R T (montrer un réglage), F9 (adoucir une image clé), [ et ] (amener un calque à la tête de lecture), Ctrl+[ et Ctrl+] (ordre des calques), Ctrl+I, Ctrl+M. Le bouton « ? » a une page pour chacun : ce qu'on cherche, et où c'est ici.
@@ -53,7 +59,7 @@ cargo build --release -p motion-app
 
 Le programme se trouve ensuite dans `target\release\MotionDesign.exe`. Il n'a besoin d'aucun autre fichier.
 
-Depuis Linux, `tools/windows.sh` fabrique le même programme et son archive dans `dist/`. Sur un Mac, `tools/mac.sh` fabrique l'application pour les puces Apple et Intel ; GitHub le fait et l'essaie tout seul à chaque changement (`.github/workflows/mac.yml`). Pour compiler sous Linux, il faut `libasound2-dev` ; pour l'exécuter, `libxkbcommon-x11`.
+Depuis Linux, `tools/windows.sh` fabrique le même programme et son installateur (`tools/installateur.nsi`) dans `dist/`. Sur un Mac, `tools/mac.sh` fabrique l'application pour les puces Apple et Intel ; GitHub le fait et l'essaie tout seul à chaque changement (`.github/workflows/mac.yml`). Pour compiler sous Linux, il faut `libasound2-dev` ; pour l'exécuter, `libxkbcommon-x11`.
 
 Les tests se lancent avec `cargo test`.
 
@@ -62,6 +68,7 @@ Les tests se lancent avec `cargo test`.
 - `crates/motion-core` : modèle, animations, rendu, modèles prêts à l'emploi, export. Aucune dépendance à l'interface.
 - `crates/motion-voice` : le réseau qui écoute la voix, en morceaux compressés.
 - `crates/motion-app` : l'application. L'aperçu et l'export passent par le même rendu et le même mélange du son.
+- `crates/motion-update` : la recherche, le téléchargement et la mise en place des mises à jour. `tools/site.py` permet de les essayer sans rien publier.
 - `docs/superpowers` : conception et plan.
 
 ## Ressources embarquées

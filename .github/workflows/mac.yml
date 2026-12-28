@@ -3,7 +3,7 @@ name: Version Mac
 on:
   workflow_dispatch:
   push:
-    paths: ["crates/**", "Cargo.*", "tools/mac.sh", "LISEZMOI.txt", ".github/workflows/mac.yml"]
+    paths: ["crates/**", "Cargo.*", "tools/mac.sh", "tools/essai-maj-mac.sh", "LISEZMOI.txt", ".github/workflows/mac.yml"]
 permissions:
   contents: read
 concurrency:
@@ -36,6 +36,10 @@ jobs:
           # La capture, en petit, dans le journal : on la relit sans télécharger de fichier.
           sips -s format jpeg -s formatOptions 60 --resampleWidth 900 ecran.png --out petit.jpg >/dev/null
           echo "=== capture"; base64 -b 120 -i petit.jpg; echo "=== fin"
+      - name: Se mettre à jour toute seule
+        run: |
+          brew install cliclick
+          sh tools/essai-maj-mac.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
