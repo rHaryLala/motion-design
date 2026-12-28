@@ -3,6 +3,7 @@
 //! Un bloc ouvert prend la place du film : la timeline, l'image et les réglages ne montrent plus que lui. Refermé, il
 //! rend ce qu'on y a changé, en une seule étape d'annulation.
 
+use motion_core::Within;
 use crate::app::App;
 use crate::doc::Doc;
 use crate::many::With;
@@ -256,7 +257,7 @@ impl App {
         // Hors du bloc, on va là où tout est en place.
         let (here, last) = (self.time - zero, (from + len - self.frame_len()).max(from));
         let to = if (from..=from + len).contains(&here) { here } else { crate::app::pose(self.doc.scene()) };
-        self.seek(to.clamp(from, last));
+        self.seek(to.within(from, last));
         self.land();
     }
 

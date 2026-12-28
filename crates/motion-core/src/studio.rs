@@ -2,6 +2,7 @@
 //! sifflantes, égaliser le volume. Tout se calcule d'avance, sur le fichier entier : on connaît la suite, ce qu'un
 //! appareil en direct ne peut pas faire. L'original n'est jamais changé.
 
+use crate::Within;
 use crate::audio::{Audio, RATE};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
@@ -612,11 +613,11 @@ fn balance(tone: &Tone, amount: f32) -> Vec<f32> {
             if d > 0.0 { d.min(9.0) * sure[i] } else { d.max(-10.0) }
         })
         .collect();
-    let near = |i: usize, d: isize| raw[(i as isize + d).clamp(0, raw.len() as isize - 1) as usize];
+    let near = |i: usize, d: isize| raw[(i as isize + d).within(0, raw.len() as isize - 1) as usize];
     let soft: Vec<f32> = (0..raw.len()).map(|i| 0.25 * near(i, -1) + 0.5 * raw[i] + 0.25 * near(i, 1)).collect();
     (0..BINS)
         .map(|k| {
-            let hz = (k as f32 * RATE as f32 / N as f32).clamp(TARGET[0].0, TARGET[22].0);
+            let hz = (k as f32 * RATE as f32 / N as f32).within(TARGET[0].0, TARGET[22].0);
             let i = TARGET.windows(2).position(|w| hz <= w[1].0).unwrap_or(TARGET.len() - 2);
             let t = (hz / TARGET[i].0).ln() / (TARGET[i + 1].0 / TARGET[i].0).ln();
             // Un peu de présence en plus : c'est là que se comprennent les consonnes.
@@ -723,7 +724,7 @@ fn even(pcm: &mut [[i16; 2]], amount: f32) {
     // Quelqu'un parle là où le son dépasse nettement les moments les plus calmes, même s'il parle tout bas.
     let mut calm: Vec<f32> = steps.iter().map(|e| lufs(*e)).collect();
     calm.sort_by(f32::total_cmp);
-    let least = (calm[calm.len() / 10] + 9.0).clamp(gate - 16.0, gate);
+    let least = (calm[calm.len() / 10] + 9.0).within(gate - 16.0, gate);
     let voiced: Vec<bool> = steps.iter().map(|e| lufs(*e) > least).collect();
     // Niveau de la phrase autour de chaque instant ; dans un silence, celui des phrases voisines.
     const FAR: isize = 30;
@@ -735,7 +736,7 @@ fn even(pcm: &mut [[i16; 2]], amount: f32) {
                 (sum, n) = (sum + w * steps[j], n + w);
             }
         }
-        (n > 0.5).then(|| (AIM - lufs(sum / n)).clamp(AIM - all - 9.0, AIM - all + 18.0))
+        (n > 0.5).then(|| (AIM - lufs(sum / n)).within(AIM - all - 9.0, AIM - all + 18.0))
     };
     let mut lift: Vec<Option<f32>> = (0..steps.len()).map(around).collect();
     fill(&mut lift, AIM - all);

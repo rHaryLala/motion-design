@@ -1,6 +1,7 @@
 //! Une image plate vue comme un objet en relief : ses bords et ses couleurs deviennent des pentes, qu'une lumière
 //! éclaire. Les surfaces plates gardent leur couleur.
 
+use crate::Within;
 use crate::anim::Anim;
 use crate::geom::M3;
 use crate::model::Color;
@@ -178,7 +179,7 @@ impl Slopes {
 
     /// Pente entre quatre points, comme la couleur de l'image au même endroit.
     pub fn at(&self, x: i32, y: i32, ax: f32, ay: f32) -> [f32; 2] {
-        let of = |x: i32, y: i32| self.data[y.clamp(0, self.h as i32 - 1) as usize * self.w + x.clamp(0, self.w as i32 - 1) as usize];
+        let of = |x: i32, y: i32| self.data[y.within(0, self.h as i32 - 1) as usize * self.w + x.within(0, self.w as i32 - 1) as usize];
         let (a, b, c, d) = (of(x, y), of(x + 1, y), of(x, y + 1), of(x + 1, y + 1));
         std::array::from_fn(|n| {
             let v = |p: [i16; 2]| p[n] as f32;

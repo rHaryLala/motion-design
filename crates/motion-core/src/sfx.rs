@@ -1,6 +1,7 @@
 //! Bruitages fabriqués par calcul : souffles, chocs, montées et petits sons. Aucun enregistrement, donc aucun
 //! droit à demander. Chaque son connaît son moment fort, celui qui doit tomber juste sur l'image.
 
+use crate::Within;
 use std::f32::consts::{PI, TAU};
 
 const RATE: f32 = 48_000.0;
@@ -358,7 +359,7 @@ fn limit(v: &mut [[f32; 2]]) {
     for i in 0..v.len() {
         sum += low[i] - if i >= ahead { low[i - ahead] } else { 1.0 };
         let k = sum / ahead as f32;
-        v[i] = v[i].map(|x| (x * k).clamp(-TOP, TOP));
+        v[i] = v[i].map(|x| (x * k).within(-TOP, TOP));
     }
 }
 

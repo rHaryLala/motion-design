@@ -1,5 +1,6 @@
 //! La traversée d'une scène : verser des photos et des vidéos dans le nuage, et les replacer.
 
+use motion_core::Within;
 use crate::doc::{Doc, Media};
 use motion_core::cloud::{self, Seat};
 use motion_core::paper::{Mount, MountStyle};
@@ -83,7 +84,7 @@ impl Doc {
         let travel = self.scene().travel.max(1.0);
         let (a, b) = cloud::span(travel);
         let own = self.cards().into_iter().filter(|id| *id != but).filter_map(|id| self.scene().layer(id)?.depth);
-        let mut all: Vec<f32> = [a, b].into_iter().chain(own.map(|d| d.clamp(a, b))).collect();
+        let mut all: Vec<f32> = [a, b].into_iter().chain(own.map(|d| d.within(a, b))).collect();
         all.sort_by(f32::total_cmp);
         let widest = all.windows(2).max_by(|x, y| (x[1] - x[0]).total_cmp(&(y[1] - y[0]))).unwrap();
         (widest[0] + widest[1]) / 2.0

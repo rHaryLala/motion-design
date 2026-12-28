@@ -6,6 +6,7 @@ mod draw;
 mod look;
 mod place;
 
+use crate::Within;
 pub use draw::area;
 pub(crate) use draw::draw;
 pub use look::{Look, SIZES, Style};
@@ -268,7 +269,7 @@ impl Project {
             let own = || passages[s.first..=s.last].iter().filter(|p| p.of == c.of);
             let u = (w[0] + w[1]) / 2.0;
             let p = own().find(|p| p.time(u) < p.end + 1e-6).or(own().last()).expect("un passage");
-            w.map(|u| p.time(u).clamp(s.start, s.end))
+            w.map(|u| p.time(u).within(s.start, s.end))
         };
         Shown {
             id: c.id,
@@ -465,11 +466,11 @@ impl Project {
         let t = match edge {
             Edge::Start => {
                 let lo = near.map_or(0.0, |n| n.start + LEAST).max(passages[s.first].start);
-                t.clamp(lo.min(s.start), (s.end - LEAST).max(s.start))
+                t.within(lo.min(s.start), (s.end - LEAST).max(s.start))
             }
             Edge::End => {
                 let hi = near.map_or(f64::MAX, |n| n.end - LEAST).min(passages[s.last].tail);
-                t.clamp((s.start + LEAST).min(s.end), hi.max(s.end))
+                t.within((s.start + LEAST).min(s.end), hi.max(s.end))
             }
         };
         let pushed = near.filter(|n| if edge == Edge::Start { n.end > t } else { n.start < t });
@@ -508,7 +509,7 @@ impl Project {
         for (a, b) in others.chain([(tail.tail, tail.tail)]) {
             let hi = a.min(tail.tail) - len;
             if hi >= free - 1e-6 {
-                let at = t.clamp(free, hi.max(free));
+                let at = t.within(free, hi.max(free));
                 if best.is_none_or(|x| (at - t).abs() < (x - t).abs()) {
                     best = Some(at);
                 }
@@ -543,7 +544,7 @@ impl Project {
         let track = self.captions.as_mut()?;
         let c = &mut track.items[s.item];
         let n = c.said.len();
-        let k = c.said.partition_point(|w| (w[0] + w[1]) / 2.0 < u).clamp(1, n - 1);
+        let k = c.said.partition_point(|w| (w[0] + w[1]) / 2.0 < u).within(1, n - 1);
         let mut b = Caption { id: new, text: part(&c.text, &(k..n)).to_string(), from: u, ..c.clone() };
         b.said = c.said.split_off(k);
         (c.text, c.to) = (part(&c.text, &(0..k)).to_string(), u);
@@ -607,7 +608,7 @@ impl Project {
     pub fn add_caption(&mut self, t: f64) -> Option<u64> {
         let total = self.duration();
         let passages = self.passages();
-        let (mut at, mut end, mut free) = (t.clamp(0.0, total), total, 0.0);
+        let (mut at, mut end, mut free) = (t.within(0.0, total), total, 0.0);
         for s in self.spots(&passages) {
             if s.end <= at + 1e-6 {
                 free = s.end;

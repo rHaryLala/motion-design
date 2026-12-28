@@ -1,7 +1,9 @@
 //! État de l'application et enchaînement des écrans.
 
+use motion_core::Within;
 use crate::alone::Place;
 use crate::doc::{Doc, Drag, Effect, Element, Media};
+use crate::keep;
 use crate::engine::{Engine, preview_fps};
 use crate::hear::Listening;
 use crate::join::Joint;
@@ -146,7 +148,19 @@ impl Toast {
 
 /// Petites images calculées en arrière-plan, rangées par nom.
 #[derive(Default)]
-pub struct Thumbs(HashMap<String, Option<TextureHandle>>);
+pub struct Thumbs {
+    all: HashMap<String, Thumb>,
+    now: u64,
+}
+
+struct Thumb {
+    tex: Option<TextureHandle>,
+    /// Dernière image de l'interface où elle a servi.
+    used: std::cell::Cell<u64>,
+}
+
+/// Mémoire des vignettes. Au-delà, celles qu'on ne regarde plus depuis longtemps s'en vont.
+const THUMBS: usize = 256 << 20;
 
 impl Thumbs {
     /// Renvoie l'image si elle est prête, sinon la demande.
@@ -156,22 +170,49 @@ impl Thumbs {
         key: &str,
         make: impl FnOnce() -> (Arc<Project>, f64, u32),
     ) -> Option<TextureHandle> {
-        if let Some(t) = self.0.get(key) {
-            return t.clone();
+        if let Some(t) = self.all.get(key) {
+            t.used.set(self.now);
+            return t.tex.clone();
         }
         let (p, t, w) = make();
         engine.thumb(key.into(), p, t, w);
-        self.0.insert(key.into(), None);
+        self.all.insert(key.into(), Thumb { tex: None, used: self.now.into() });
         None
+    }
+
+    fn put(&mut self, key: String, tex: TextureHandle) {
+        self.all.insert(key, Thumb { tex: Some(tex), used: self.now.into() });
+    }
+
+    /// Une image de plus : fait de la place s'il en faut.
+    fn turn(&mut self) {
+        self.now += 1;
+        let size = |t: &Thumb| t.tex.as_ref().map_or(0, |t| t.byte_size());
+        let mut sum: usize = self.all.values().map(size).sum();
+        if sum <= THUMBS {
+            return;
+        }
+        let mut old: Vec<(u64, usize, String)> = self.all.iter().map(|(k, t)| (t.used.get(), size(t), k.clone())).collect();
+        old.retain(|o| o.1 > 0 && o.0 + 2 < self.now);
+        old.sort();
+        for (_, n, k) in old {
+            if sum <= THUMBS * 3 / 4 {
+                break;
+            }
+            sum -= n;
+            self.all.remove(&k);
+        }
     }
 
     /// Oublie les images des fichiers du projet précédent.
     fn forget_files(&mut self) {
-        self.0.retain(|k, _| !k.starts_with("film:") && !k.starts_with("photo:"));
+        self.all.retain(|k, _| !k.starts_with("film:") && !k.starts_with("photo:"));
     }
 
     pub fn peek(&self, key: &str) -> Option<&TextureHandle> {
-        self.0.get(key)?.as_ref()
+        let t = self.all.get(key)?;
+        t.used.set(self.now);
+        t.tex.as_ref()
     }
 }
 
@@ -213,6 +254,8 @@ pub struct App {
     pub ppp: f32,
     scene_seen: HashMap<u64, Scene>,
     toast: Option<Toast>,
+    /// Champ de texte dont le menu est ouvert.
+    pub field: Option<crate::ui::field::Aimed>,
     /// La timeline de ce qu'on a quitté en ouvrant un bloc.
     pub views: Vec<timeline::State>,
     /// Calque dont le décor se rebouche.
@@ -222,11 +265,16 @@ pub struct App {
     picker: rfd::FileDialog,
     asking: bool,
     pub ctx: Context,
-    after_save: Option<Next>,
+    pub(crate) after_save: Option<Next>,
     typed: Option<Instant>,
     /// La dernière touche décalait un clip ou un calque.
     pub sliding: bool,
-    autosave: (Instant, Project),
+    pub(crate) keep: keep::State,
+    /// Erreurs de suite, et la dernière.
+    falls: (u32, Option<Instant>),
+    /// Dans un essai : combien d'images de suite se passent mal.
+    #[cfg(test)]
+    pub(crate) traps: u32,
     quit: bool,
     /// Ce que demandent les autres lancements du logiciel.
     calls: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
@@ -237,7 +285,14 @@ pub fn data_dir() -> Option<PathBuf> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     let at = |name| Some(directories::ProjectDirs::from("", "", name)?.data_local_dir().to_path_buf());
     // Avant la version 1.0, le logiciel s'appelait « Motion Design ».
-    DIR.get_or_init(|| settle_in(&at("Motion Design")?, &at("Hetsika")?)).clone()
+    let find = || {
+        // Un essai n'écrit jamais dans les vrais réglages.
+        if cfg!(test) {
+            return Some(std::env::temp_dir().join(format!("hetsika-essai-{}", std::process::id())));
+        }
+        settle_in(&at("Motion Design")?, &at("Hetsika")?)
+    };
+    DIR.get_or_init(find).clone()
 }
 
 /// Le dossier `new`, prêt à servir, avec tout ce que contenait `old`.
@@ -272,7 +327,7 @@ const AGAIN: &str = "reprise.json";
 type Again = (Option<PathBuf>, f64, bool);
 
 /// Tout est enregistré ou abandonné : il n'y a plus rien à récupérer.
-fn forget_recovery() {
+pub fn forget_recovery() {
     if let Some(f) = recovery_file() {
         _ = std::fs::remove_file(f);
     }
@@ -282,6 +337,11 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, arg: Option<PathBuf>, place: Option<&Place>) -> App {
         setup(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
+        // Ctrl+Q quitte d'un coup, et sur un clavier français Q est juste sous A : un « tout sélectionner » raté
+        // fermait le logiciel. Sur un Mac, c'est la touche du système, on la garde.
+        if !cfg!(target_os = "macos") {
+            ctx.options_mut(|o| o.quit_shortcuts.clear());
+        }
         let mut app = App {
             doc: Doc::new(Project::blank(Aspect::Tall), None),
             open: false,
@@ -313,6 +373,7 @@ impl App {
             ppp: 1.0,
             scene_seen: HashMap::new(),
             toast: None,
+            field: None,
             views: Vec::new(),
             splitting: None,
             files: channel(),
@@ -322,7 +383,10 @@ impl App {
             after_save: None,
             typed: None,
             sliding: false,
-            autosave: (Instant::now(), Project::empty("", 1, 1)),
+            keep: keep::State::new(),
+            falls: (0, None),
+            #[cfg(test)]
+            traps: 0,
             quit: false,
             calls: place.map(|p| p.calls(move || ctx.request_repaint())),
         };
@@ -347,6 +411,8 @@ impl App {
     // ------------------------------------------------------------ documents
 
     pub fn start(&mut self, p: Project, path: Option<PathBuf>) {
+        self.settle_keep();
+        self.keep = keep::State::of(&p, path.as_deref());
         self.engine.close();
         (self.listening, self.captions) = (None, Default::default());
         self.doc = Doc::new(p, path);
@@ -362,7 +428,6 @@ impl App {
         self.export.path = None;
         self.dialog = Dialog::None;
         (self.retouch, self.voice, self.cut_for) = (None, None, None);
-        self.autosave = (Instant::now(), self.doc.project.clone());
         self.go_scene(opening(&self.doc.project));
         self.prepare_videos();
         if !self.doc.project.lost_videos().is_empty() {
@@ -519,14 +584,14 @@ impl App {
         match Project::load(path) {
             Ok(p) => {
                 self.start(p, Some(path.into()));
-                self.home.remember(path);
+                self.home.remember(path, None);
             }
             Err(e) => self.fail(e),
         }
     }
 
     /// Range tout ce qui est ouvert, enregistré ou non, pour le retrouver après un redémarrage.
-    fn set_aside(&self) -> Result<(), String> {
+    pub(crate) fn set_aside(&self) -> Result<(), String> {
         let dir = data_dir().ok_or("aucun dossier où ranger le projet")?;
         if self.doc.dirty() || self.doc.path.is_none() {
             let mut p = self.doc.full().into_owned();
@@ -586,7 +651,7 @@ impl App {
             Ok(p) => {
                 self.start(p, None);
                 self.doc.mark_unsaved();
-                self.say("Travail récupéré. Pense à l'enregistrer.");
+                self.say("Travail récupéré.");
             }
             Err(e) => self.fail(e),
         }
@@ -710,7 +775,7 @@ impl App {
         self.scene_seen.clear();
         match self.doc.project.lost_videos().len() {
             0 => {
-                self.say("Tout est retrouvé. Pense à enregistrer le projet.");
+                self.say("Tout est retrouvé.");
                 if self.dialog == Dialog::Lost {
                     self.dialog = Dialog::None;
                 }
@@ -721,7 +786,7 @@ impl App {
     }
 
     /// Pose une image ou une vidéo dans la scène.
-    fn add(&mut self, m: Media, on: Option<u64>, at: Option<motion_core::Vec2>) {
+    pub(crate) fn add(&mut self, m: Media, on: Option<u64>, at: Option<motion_core::Vec2>) {
         match on {
             Some(_) => self.doc.choose(on),
             None => self.land(),
@@ -931,59 +996,19 @@ impl App {
         });
     }
 
-    pub fn save(&mut self, ask: bool) {
-        self.doc.commit();
-        if let Some(p) = self.doc.path.clone().filter(|_| !ask) {
-            self.save_to(p);
-            return;
-        }
-        let name = format!("{}.motion", file_name(&self.doc.project.name));
+    pub(crate) fn ask_save(&mut self, name: String, dir: Option<PathBuf>) {
         self.ask(move |d, tx| {
-            let d = d
-                .set_title("Enregistrer le projet")
-                .add_filter("Projet Hetsika", &["motion"])
-                .set_file_name(name);
+            let mut d = d.set_title("Enregistrer le projet").add_filter("Projet Hetsika", &["motion"]).set_file_name(name);
+            if let Some(dir) = dir {
+                d = d.set_directory(dir);
+            }
             if let Some(p) = d.save_file() {
                 _ = tx.send(FileMsg::Save(p.with_extension("motion")));
             }
         });
     }
 
-    fn save_to(&mut self, path: PathBuf) {
-        if !self.doc.inside() {
-            self.doc.project.drop_unused_assets();
-        }
-        let mut p = self.doc.full().into_owned();
-        p.drop_unused_assets();
-        match p.save(&path) {
-            Ok(()) => {
-                self.home.remember(&path);
-                self.doc.mark_saved(path);
-                self.say("Projet enregistré");
-                forget_recovery();
-                if let Some(n) = self.after_save.take() {
-                    self.proceed(n);
-                }
-            }
-            Err(e) => {
-                self.after_save = None;
-                self.fail(e);
-            }
-        }
-    }
-
-    /// Quitte le document courant, après avoir proposé d'enregistrer.
-    pub fn leave(&mut self, next: Next) {
-        // Un redémarrage rouvre le travail tel quel : rien à demander, sauf s'il n'a pas pu être mis de côté.
-        let kept = matches!(next, Next::Restart) && self.open && self.set_aside().is_ok();
-        if self.open && self.doc.dirty() && !kept {
-            self.dialog = Dialog::Unsaved(next);
-        } else {
-            self.proceed(next);
-        }
-    }
-
-    fn proceed(&mut self, next: Next) {
+    pub(crate) fn proceed(&mut self, next: Next) {
         self.dialog = Dialog::None;
         // Redémarrer depuis l'accueil ne règle rien : un travail retrouvé doit l'être encore après.
         if self.open || next != Next::Restart {
@@ -1021,7 +1046,7 @@ impl App {
         self.play = None;
         let f = self.frame_len();
         let last = (self.doc.project.duration() - f).max(0.0);
-        self.time = ((t / f).round() * f).clamp(0.0, last);
+        self.time = ((t / f).round() * f).within(0.0, last);
         self.follow();
     }
 
@@ -1030,7 +1055,7 @@ impl App {
         let i = self.doc.scene;
         let s = self.doc.project.scene_start(i);
         let d = self.doc.scene().duration;
-        self.seek(s + lt.clamp(0.0, (d - self.frame_len()).max(0.0)));
+        self.seek(s + lt.within(0.0, (d - self.frame_len()).max(0.0)));
         // Arrondie à l'image d'avant, elle montrerait la scène précédente.
         if self.time < s - 1e-9 {
             self.time += self.frame_len();
@@ -1105,7 +1130,7 @@ impl App {
     pub fn preview(&mut self, a: f64, b: f64) {
         let s = self.doc.project.scene_start(self.doc.scene);
         let d = self.doc.scene().duration;
-        let (a, b) = (s + a.clamp(0.0, d), s + b.clamp(0.0, d - 0.001));
+        let (a, b) = (s + a.within(0.0, d), s + b.within(0.0, d - 0.001));
         let back = self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time);
         self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(back), loud: false });
     }
@@ -1208,7 +1233,7 @@ impl App {
     pub fn show_film(&mut self, u: f64) {
         let Some((l, v)) = self.doc.layer().zip(self.doc.video()) else { return };
         let Some(t) = l.take() else { return };
-        let x = l.start + t.when(u, v.duration).clamp(0.0, (l.len() - self.frame_len()).max(0.0));
+        let x = l.start + t.when(u, v.duration).within(0.0, (l.len() - self.frame_len()).max(0.0));
         self.seek_in_scene(x);
     }
 
@@ -1810,21 +1835,6 @@ impl App {
         }
     }
 
-    fn keep_safe(&mut self) {
-        if !self.open || self.autosave.0.elapsed() < Duration::from_secs(15) {
-            return;
-        }
-        self.autosave.0 = Instant::now();
-        if self.doc.project == self.autosave.1 || !self.doc.dirty() {
-            return;
-        }
-        self.autosave.1 = self.doc.project.clone();
-        let p = self.doc.full().into_owned();
-        if let Some(f) = recovery_file() {
-            std::thread::spawn(move || _ = p.save(&f));
-        }
-    }
-
     // ------------------------------------------------------------ écran
 
     fn editor(&mut self, ui: &mut Ui) {
@@ -1895,14 +1905,7 @@ impl App {
                 if primary(ui, "Exporter", 32.0).on_hover_text(say("Vidéo MP4 jusqu'en 4K (Ctrl+E)")).clicked() {
                     self.open_export();
                 }
-                let dirty = self.doc.dirty();
-                let b = ui.button("Enregistrer").on_hover_text(say("Ctrl+S"));
-                if dirty {
-                    ui.painter().circle_filled(b.rect.right_top() + egui::vec2(-3.0, 3.0), 4.0, LIME);
-                }
-                if b.clicked() {
-                    self.save(false);
-                }
+                self.keep_button(ui);
                 if ui.button("?").on_hover_text("Aide et raccourcis").clicked() {
                     self.dialog = Dialog::Shortcuts;
                 }
@@ -1917,34 +1920,7 @@ impl App {
             Dialog::Export => export::show(self, ctx),
             Dialog::Unsaved(next) => {
                 let next = next.clone();
-                let mut act = 0;
-                Modal::new(Id::unique("enregistrer")).frame(modal()).show(ctx, |ui| {
-                    ui.set_width(380.0);
-                    ui.label(strong("Enregistrer les modifications ?", 17.0));
-                    ui.label(weak("Sinon, ce que tu as fait depuis le dernier enregistrement sera perdu."));
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if primary(ui, "Enregistrer", 30.0).clicked() {
-                            act = 1;
-                        }
-                        if ui.button("Ne pas enregistrer").clicked() {
-                            act = 2;
-                        }
-                        if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                            act = 3;
-                        }
-                    });
-                });
-                match act {
-                    1 => {
-                        self.dialog = Dialog::None;
-                        self.after_save = Some(next);
-                        self.save(false);
-                    }
-                    2 => self.proceed(next),
-                    3 => self.dialog = Dialog::None,
-                    _ => {}
-                }
+                self.unsaved_dialog(ctx, next);
             }
             Dialog::Lost => self.lost(ctx),
             Dialog::Retouch => retouch::show(self, ctx),
@@ -2190,12 +2166,12 @@ fn read_cards(from: &[PathBuf]) -> FileMsg {
                 true => read_media(p),
                 false => open_image(p).map(|a| Media::Image(Arc::new(a.lighter(side)))),
             };
-            found.lock().unwrap().push((i, one));
+            found.lock().unwrap_or_else(|e| e.into_inner()).push((i, one));
         }
     };
     // Trois à la fois : une grande photo occupe beaucoup de mémoire pendant sa lecture.
     std::thread::scope(|s| (0..3).for_each(|_| _ = s.spawn(work)));
-    let mut all = found.into_inner().unwrap();
+    let mut all = found.into_inner().unwrap_or_else(|e| e.into_inner());
     all.sort_by_key(|x| x.0);
     let (mut good, mut bad) = (Vec::new(), Vec::new());
     if list.is_empty() {
@@ -2220,23 +2196,98 @@ fn open_image(p: &Path) -> Result<Asset, String> {
     Asset::decode(&name, bytes)
 }
 
+#[cfg(test)]
+impl App {
+    /// Dans un essai, rien ne s'ouvre à l'écran et le logiciel ne se ferme pas.
+    pub(crate) fn no_dialogs(&mut self) {
+        (self.asking, self.quit) = (true, false);
+    }
+
+    /// Erreurs évitées depuis le début.
+    pub(crate) fn fallen(&self) -> bool {
+        self.falls.1.is_some()
+    }
+}
+
+impl App {
+    /// Une erreur imprévue vient d'arrêter l'interface en plein dessin. On lâche ce qui était en main et on continue ;
+    /// si elle revient aussitôt, on annule le dernier changement, puis on rentre à l'accueil.
+    fn fell(&mut self, ctx: &Context) {
+        let near = self.falls.1.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+        self.falls = (if near { self.falls.0 + 1 } else { 1 }, Some(Instant::now()));
+        Popup::close_all(ctx);
+        ctx.stop_dragging();
+        ctx.request_repaint();
+        (self.play, self.rec, self.show, self.dialog) = (None, false, None, Dialog::None);
+        (self.retouch, self.voice, self.listening, self.captions) = (None, None, None, Default::default());
+        self.doc.sel = None;
+        self.land();
+        match self.falls.0 {
+            1 => self.say("Hetsika a rencontré une erreur et l'a évitée. Ton travail est intact."),
+            2..=6 => self.doc.undo(),
+            7..=9 if self.open => {
+                if let Some(f) = recovery_file() {
+                    self.home.recovery = self.doc.full().save(&f).is_ok();
+                }
+                self.open = false;
+                self.engine.close();
+                self.say("Une erreur revenait sans cesse : le projet a été fermé.");
+            }
+            _ => {}
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.paint(ui)));
+        if let Err(e) = done {
+            // Rien n'y fait : mieux vaut s'arrêter que tourner sans fin.
+            if self.falls.0 > 20 {
+                std::panic::resume_unwind(e);
+            }
+            self.fell(&ui.ctx().clone());
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.settle_keep();
+        // Le système nous ferme sans prévenir : ce qui restait à écrire l'est ici.
+        if !self.quit && self.unsettled() && !self.write_now() {
+            return;
+        }
+        forget_recovery();
+    }
+
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
+        BG.to_normalized_gamma_f32()
+    }
+}
+
+impl App {
+    fn paint(&mut self, ui: &mut Ui) {
+        #[cfg(test)]
+        if self.traps > 0 {
+            self.traps -= 1;
+            panic!("piège");
+        }
         let ctx = ui.ctx().clone();
         self.ppp = ctx.pixels_per_point();
         for (k, img) in self.engine.thumbs_done() {
             let t = ctx.load_texture(&k, img, TextureOptions::LINEAR);
-            self.thumbs.0.insert(k, Some(t));
+            self.thumbs.put(k, t);
         }
+        self.thumbs.turn();
         update::tend(self, &ctx);
         self.receive(&ctx);
         self.answer(&ctx);
         self.hear();
         self.captions.typing = false;
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.open && self.doc.dirty() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.unsettled() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.leave(Next::Quit);
         }
+        crate::ui::field::show(self, &ctx);
         if self.open {
             self.advance();
             self.shortcuts(&ctx);
@@ -2327,13 +2378,6 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        forget_recovery();
-    }
-
-    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
-    }
 }
 
 #[cfg(test)]

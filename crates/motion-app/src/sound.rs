@@ -492,30 +492,42 @@ mod tests {
                 Ok(())
             })
         });
+        // Au temps réel, pas au nombre de tours : une machine chargée dort bien plus que demandé.
         let play = |ms: u64, beats: bool| {
-            for _ in 0..ms / 20 {
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(ms) {
                 shared.pulse.fetch_add(beats as u64, Relaxed);
                 std::thread::sleep(Duration::from_millis(20));
             }
             opened.load(Relaxed)
         };
+        let until = |n: u64| {
+            let since = Instant::now();
+            while opened.load(Relaxed) < n {
+                assert!(since.elapsed() < Duration::from_secs(20), "la carte n'est pas rouverte");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         tx.send(Msg::Open).unwrap();
         *lock(&shared.cue) = Some(cue(&note(), Instant::now(), 0.0));
         // Elle marche : on n'y touche pas, même si on relance la lecture.
+        until(1);
         assert_eq!(play(1800, true), 1);
         tx.send(Msg::Open).unwrap();
         assert_eq!(play(300, true), 1);
         // Elle s'arrête sans rien dire pendant la lecture.
-        assert_eq!(play(2300, false), 2);
+        until(2);
         // À l'arrêt, personne n'attend de son ; la lecture suivante la rouvre aussitôt.
         *lock(&shared.cue) = None;
-        assert_eq!(play(2300, false), 2);
+        let n = play(200, false);
+        assert_eq!(play(2300, false), n);
         tx.send(Msg::Open).unwrap();
-        assert_eq!(play(200, false), 3);
+        until(n + 1);
         // Débranchée : les demandes accumulées n'en font qu'une.
+        let n = play(200, false);
         tx.send(Msg::Lost).unwrap();
         tx.send(Msg::Lost).unwrap();
-        assert_eq!(play(900, true), 4);
+        assert_eq!(play(900, true), n + 1);
         drop(tx);
         t.join().unwrap();
     }

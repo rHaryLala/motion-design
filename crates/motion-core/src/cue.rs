@@ -1,6 +1,7 @@
 //! Bruitages accrochés : leur moment fort tombe quand un calque arrive ou part, ou au milieu d'une transition,
 //! et y reste quand la vidéo change.
 
+use crate::Within;
 use crate::audio::{Audio, MIN_SOUND, MUSIC, RATE, Sound, to_i16, wav};
 use crate::model::{Kind, Layer, Project, TransitionKind};
 use crate::presets::{Motion, Unit};
@@ -60,7 +61,7 @@ pub const NUDGE: f64 = 5.0;
 
 impl Cue {
     pub(crate) fn sane(mut self) -> Cue {
-        let ok = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { lo.max(0.0) };
+        let ok = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.within(lo, hi) } else { lo.max(0.0) };
         self.from = ok(self.from, 0.0, 36_000.0);
         self.to = ok(self.to, self.from + MIN_SOUND, 36_001.0);
         self.hit = ok(self.hit, 0.0, 36_000.0);
@@ -97,7 +98,7 @@ impl Sound {
     pub(crate) fn keep_part(&mut self) {
         let (from, to) = (self.offset, self.offset + self.len);
         if let Some(c) = &mut self.cue {
-            let hit = c.hit.clamp(from, to);
+            let hit = c.hit.within(from, to);
             c.nudge += hit - c.hit;
             (c.hit, c.from, c.to) = (hit, from, to);
         }
@@ -196,7 +197,7 @@ pub fn leaves(l: &Layer, scene: f64) -> f64 {
     let Some(m) = &l.exit else { return end };
     let n = parts(l, m);
     let own = m.dur * if n > 1 { 1.0 - m.stagger.clamp(0.0, 0.98) } else { 1.0 };
-    (l.end - (m.dur - own + m.lands(n)) as f64).clamp(l.start.min(end), end)
+    (l.end - (m.dur - own + m.lands(n)) as f64).within(l.start.min(end), end)
 }
 
 impl Project {

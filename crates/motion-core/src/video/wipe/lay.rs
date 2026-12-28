@@ -1,6 +1,7 @@
 //! Ce qu'on a trouvé pour un passage, et comment le poser sur une image : la lumière rendue là où passait une ombre,
 //! les morceaux rapportés là où était un objet.
 
+use crate::Within;
 use super::super::index::Bytes;
 use super::fill::Patch;
 use super::shade::{FLOOR, Shade};
@@ -138,7 +139,7 @@ impl Done {
         let areas = self.spots.iter().filter(on).filter_map(|s| Some(s.area(&s.places[i]?)));
         let b = areas.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
         let (w, h) = (pm.width() as usize, pm.height() as usize);
-        let cell = |v: f32, most: usize| (v / k).clamp(0.0, most as f32) as usize;
+        let cell = |v: f32, most: usize| (v / k).within(0.0, most as f32) as usize;
         let (x0, y0, x1, y1) = (cell(b[0], w), cell(b[1], h), cell(b[2] + k, w), cell(b[3] + k, h));
         for y in y0..y1 {
             let row = &mut pm.data_mut()[y * w * 4..][x0 * 4..x1 * 4];
@@ -171,7 +172,7 @@ impl Done {
         for s in &self.spots {
             let Some(p) = &s.places[i] else { continue };
             let b = s.area(p);
-            let cell = |v: f32, most: usize| (v / 2.0).clamp(0.0, most as f32) as usize;
+            let cell = |v: f32, most: usize| (v / 2.0).within(0.0, most as f32) as usize;
             let m = &mut out[matches!(s.cure, Cure::Keep) as usize];
             for y in cell(b[1], h)..cell(b[3] + 2.0, h) {
                 for x in cell(b[0], w)..cell(b[2] + 2.0, w) {
@@ -202,7 +203,7 @@ fn stick(pm: &mut Pixmap, p: &Patch, k: f32) {
     let (x0, y0) = (from(p.x).max(0), from(p.y).max(0));
     let (x1, y1) = ((((p.x as f32 + bw) / k).ceil() as i32).min(w), (((p.y as f32 + bh) / k).ceil() as i32).min(h));
     let near = |v: f32, n: usize| {
-        let v = v.clamp(0.0, n as f32 - 1.0);
+        let v = v.within(0.0, n as f32 - 1.0);
         (v as usize, (v as usize + 1).min(n - 1), v.fract())
     };
     for y in y0..y1 {

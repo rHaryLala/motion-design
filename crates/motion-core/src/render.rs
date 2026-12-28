@@ -1,6 +1,7 @@
 //! Le moteur de rendu : une image du projet à un instant donné, à n'importe quelle taille.
 //! L'aperçu et l'export passent par la même fonction.
 
+use crate::Within;
 use crate::camera;
 use crate::cloud::Lens;
 use crate::follow;
@@ -595,7 +596,7 @@ fn board(p: &Project, s: &Scene, l: &Layer, t: f64, view: View, dst: (u32, u32),
             (m.sx, x, y, on.x1.ceil() - x0, on.y1.ceil() - y0)
         }
         None => {
-            let k = proj.scale_near(cx, cy).clamp(view.k * 0.1, view.k * 2.0);
+            let k = proj.scale_near(cx, cy).within(view.k * 0.1, view.k * 2.0);
             let (x, y) = ((ink.x0 * k).floor(), (ink.y0 * k).floor());
             (k, x, y, (ink.x1 * k).ceil() - x, (ink.y1 * k).ceil() - y)
         }
@@ -697,7 +698,7 @@ fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View
                     sweep = Some(v);
                 } else {
                     let cap = if o.quality == Quality::Full { 20.0 } else { 5.0 };
-                    let n = (max / 2.0).ceil().clamp(2.0, cap) as usize;
+                    let n = (max / 2.0).ceil().within(2.0, cap) as usize;
                     samples = (1..n)
                         .map(|i| moved(open * i as f64 / n as f64))
                         .collect();
@@ -1020,12 +1021,12 @@ fn photo(
     let lit = relief.map(|r| (r, asset.slopes(img)));
     let side = area.w().max(area.h()) / pw.max(ph);
     let texel = |x: i32, y: i32| -> [f32; 4] {
-        let x = x.clamp(0, img.width() as i32 - 1) as usize;
-        let y = y.clamp(0, img.height() as i32 - 1) as usize;
+        let x = x.within(0, img.width() as i32 - 1) as usize;
+        let y = y.within(0, img.height() as i32 - 1) as usize;
         let i = (y * img.width() as usize + x) * 4;
         [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
     };
-    let radius = radius.clamp(0.0, area.w().min(area.h()) / 2.0);
+    let radius = radius.within(0.0, area.w().min(area.h()) / 2.0);
     let (hw, hh) = (area.w() / 2.0, area.h() / 2.0);
     let rgb = |c: Color| [c.r as f32, c.g as f32, c.b as f32];
     let (dark, light) = (rgb(look.dark), rgb(look.light));
@@ -1404,7 +1405,7 @@ fn hazy(dst: &mut Pixmap, items: &[Item], samples: &[Vec<Item>], place: Option<(
     }
     let (sw, sh, k) = (sw as usize, sh as usize, 1.0 / f as f32);
     let find = |at: i32, from: i32, n: usize| {
-        let u = ((at as f32 + 0.5) * k - from as f32 - 0.5).clamp(0.0, n as f32 - 1.0);
+        let u = ((at as f32 + 0.5) * k - from as f32 - 0.5).within(0.0, n as f32 - 1.0);
         let i = (u as usize).min(n - 1);
         (i, (i + 1).min(n - 1), u - i as f32)
     };
@@ -1530,10 +1531,10 @@ fn background(dst: &mut Pixmap, f: &Fill, t: f64) {
         FillMode::Solid => dst.fill(sk(c1, 1.0)),
         FillMode::Linear | FillMode::Radial => {
             let key = (f.mode, c1, c2, f.angle.to_bits(), w, h);
-            let hit = BACKS.lock().unwrap().iter().find(|e| e.0 == key).map(|e| e.1.clone());
+            let hit = BACKS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.0 == key).map(|e| e.1.clone());
             let pm = hit.unwrap_or_else(|| {
                 let pm = Arc::new(gradient(f.mode, c1, c2, f.angle, w, h));
-                let mut m = BACKS.lock().unwrap();
+                let mut m = BACKS.lock().unwrap_or_else(|e| e.into_inner());
                 if m.len() >= 6 {
                     m.remove(0);
                 }

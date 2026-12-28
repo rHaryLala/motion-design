@@ -1,6 +1,7 @@
 //! Le bandeau de nom : qui parle, et sa fonction. Il entre, reste, puis repart tout seul.
 //! L'origine du calque est au milieu de son bord gauche, ou de son bord droit s'il est aligné à droite.
 
+use crate::Within;
 use crate::geom::Box2;
 use crate::label::stage;
 use crate::model::{Color, Dir, TextProps};
@@ -186,7 +187,7 @@ impl BannerProps {
     }
 
     pub(crate) fn sanitize(&mut self) {
-        let sane = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        let sane = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.within(lo, hi) } else { or };
         self.size = sane(self.size, 4.0, 2000.0, 60.0);
         self.fit = sane(self.fit, 0.0, 2e4, 0.0);
         (self.draw_in, self.draw_out) = (sane(self.draw_in, 0.0, 30.0, 0.9), sane(self.draw_out, 0.0, 30.0, 0.6));

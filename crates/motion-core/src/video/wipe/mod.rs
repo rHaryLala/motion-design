@@ -9,6 +9,7 @@ mod store;
 mod thing;
 mod zone;
 
+use crate::Within;
 use super::book::For;
 use super::index::{Index, Tint};
 use super::light::key;
@@ -292,7 +293,7 @@ impl Wiper {
         let r = self.index.at((time(a) - MARGIN).max(0.0))..(self.index.at(time(b) + MARGIN) + 1).min(total);
         let film = self.film(r.clone())?;
         let film = &*film;
-        let at = |t: f64| self.index.at(t).clamp(r.start, r.end - 1) - r.start;
+        let at = |t: f64| self.index.at(t).within(r.start, r.end - 1) - r.start;
         let steps = AtomicUsize::new(0);
         let step = || {
             let n = steps.fetch_add(1, Relaxed) as f32 / film.len() as f32;
@@ -353,7 +354,7 @@ impl Wiper {
         }
         let all = a..b + 1;
         let wide = ((STUDY / self.index.usual) as usize).clamp(60, 420).min(all.len());
-        let from = t.blob.at.saturating_sub(wide / 2).clamp(all.start, all.end - wide);
+        let from = t.blob.at.saturating_sub(wide / 2).within(all.start, all.end - wide);
         let Some(mut first) = Study::new(film, zones, t, from..from + wide, &step) else { return Ok((Cure::Fill, object()?)) };
         if !first.run() {
             return Err(QUIT.into());
@@ -406,7 +407,7 @@ impl Wiper {
         let start = (self.start.load(Relaxed) as usize).saturating_sub(film.first).min(film.len() - 1);
         // Ce qu'on invente pour un paquet d'images sert aux suivants : le décor ne change pas en route.
         let (bw, bh) = track.blob.size;
-        let lot = (ROOM / 4 / ((bw * bh * film.unit * film.unit) as usize * 3).max(1)).clamp(BATCH, LOT);
+        let lot = (ROOM / 4 / ((bw * bh * film.unit * film.unit) as usize * 3).max(1)).within(BATCH, LOT);
         let near = seen.partition_point(|i| *i < start).saturating_sub(BATCH / 2);
         let (low, high) = seen.split_at(near);
         let (now, high) = high.split_at(BATCH.min(high.len()));

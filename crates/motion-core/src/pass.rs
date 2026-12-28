@@ -1,6 +1,7 @@
 //! Passages d'un plan à l'autre : feu, papier déchiré, rotation… Une seule fonction mélange deux images,
 //! que ce soit entre deux scènes ou sous un calque de transition posé sur une coupe.
 
+use crate::Within;
 use crate::geom::polygon;
 use crate::cut::{self, Cut, CutMode};
 use crate::model::{Asset, Color, Dir, TransitionKind};
@@ -53,11 +54,11 @@ pub(crate) fn keep_posters(n: usize) {
 /// Le plan de cette clé, dessiné une seule fois. `draw` ne rend rien s'il y manque encore une image.
 pub(crate) fn poster(key: u64, draw: impl FnOnce() -> Option<Pixmap>) -> Option<Arc<Asset>> {
     let find = |all: &[Poster]| all.iter().find(|p| p.key == key).map(|p| p.asset.clone());
-    if let Some(a) = find(&POSTERS.lock().unwrap()) {
+    if let Some(a) = find(&POSTERS.lock().unwrap_or_else(|e| e.into_inner())) {
         return Some(a);
     }
     let asset = Arc::new(Asset::plain(draw()?));
-    let mut all = POSTERS.lock().unwrap();
+    let mut all = POSTERS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(a) = find(&all) {
         return Some(a);
     }
@@ -72,7 +73,7 @@ pub(crate) fn poster(key: u64, draw: impl FnOnce() -> Option<Pixmap>) -> Option<
 pub(crate) fn star(key: u64, asset: &Asset, full: &Pixmap) -> Option<Arc<Pixmap>> {
     let mask = asset.mask_ready()?;
     let known = |all: &[(u64, u32, Arc<Pixmap>)]| all.iter().find(|s| s.0 == key && s.1 == full.width()).map(|s| s.2.clone());
-    if let Some(s) = known(&STARS.lock().unwrap()) {
+    if let Some(s) = known(&STARS.lock().unwrap_or_else(|e| e.into_inner())) {
         return Some(s);
     }
     let share = |least: u8| mask.data.iter().filter(|v| **v >= least).count() as f32 / mask.data.len().max(1) as f32;
@@ -81,7 +82,7 @@ pub(crate) fn star(key: u64, asset: &Asset, full: &Pixmap) -> Option<Arc<Pixmap>
         return None;
     }
     let out = Arc::new(cut::apply(full, Some(mask), &Cut { mode: CutMode::Auto, ..Cut::default() }));
-    let mut all = STARS.lock().unwrap();
+    let mut all = STARS.lock().unwrap_or_else(|e| e.into_inner());
     if all.len() >= 3 {
         all.remove(0);
     }
@@ -340,8 +341,8 @@ fn plate(dst: &mut Pixmap, src: Option<&Pixmap>, piece: [f32; 4], to: [(f32, f32
         (nx, ny, -(nx * p.0 + ny * p.1))
     });
     let (w, h) = (dst.width() as f32, dst.height() as f32);
-    let (left, right) = ((x0 - 1.0).max(0.0) as usize, (x1 + 1.0).clamp(0.0, w) as usize);
-    let (top, bottom) = ((y0 - 1.0).max(0.0) as usize, (y1 + 1.0).clamp(0.0, h) as usize);
+    let (left, right) = ((x0 - 1.0).max(0.0) as usize, (x1 + 1.0).within(0.0, w) as usize);
+    let (top, bottom) = ((y0 - 1.0).max(0.0) as usize, (y1 + 1.0).within(0.0, h) as usize);
     let grain = 1.0 / w.min(h);
     rows(dst, |y, row| {
         if y < top || y >= bottom {
@@ -363,7 +364,7 @@ fn plate(dst: &mut Pixmap, src: Option<&Pixmap>, piece: [f32; 4], to: [(f32, f32
                     let (i, j) = (px.floor(), py.floor());
                     let (tx, ty) = (px - i, py - j);
                     let at = |i: i32, j: i32| {
-                        let k = (j.clamp(0, sh - 1) * sw + i.clamp(0, sw - 1)) as usize * 4;
+                        let k = (j.within(0, sh - 1) * sw + i.within(0, sw - 1)) as usize * 4;
                         get(&s.data()[k..k + 4])
                     };
                     let (i, j) = (i as i32, j as i32);
@@ -904,7 +905,7 @@ impl Pass<'_> {
             let hair = cloud(u * 0.035 + ox, v * 2.6 + oy);
             let fine = cloud(u * 0.09 + oy, v * 7.0 + ox);
             let row = v / wide * PASSES + (cloud(u * 0.22 + ox, v * 0.1) - 0.5) * 0.16 + (hair - 0.5) * 0.3;
-            let pass = row.floor().clamp(0.0, PASSES - 1.0);
+            let pass = row.floor().within(0.0, PASSES - 1.0);
             let along = u / long;
             let along = if pass as i32 % 2 == 0 { along } else { 1.0 - along };
             // Le bout du pinceau est inégal, et ses poils secs laissent des traînées qui se comblent plus tard.
@@ -1216,7 +1217,7 @@ fn drawn(pm: &Pixmap) -> Vec<f32> {
     let m = w.min(h) as f32;
     let gray: Vec<f32> = pm.data().chunks_exact(4).map(|p| (0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32 + 255.0 - p[3] as f32) / 255.0).collect();
     let r = (m / 760.0).max(1.0).round() as i32;
-    let at = |x: i32, y: i32| gray[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
+    let at = |x: i32, y: i32| gray[y.within(0, h as i32 - 1) as usize * w + x.within(0, w as i32 - 1) as usize];
     let gap = m / 78.0;
     let mut out = vec![0.0f32; w * h];
     let many = h.div_ceil(std::thread::available_parallelism().map_or(4, |n| n.get())).max(16);

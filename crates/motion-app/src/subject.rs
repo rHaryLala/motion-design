@@ -1,5 +1,6 @@
 //! « Garder au centre » : le sujet d'une photo ou d'une vidéo reste au milieu, trouvé tout seul ou montré d'un clic.
 
+use motion_core::Within;
 use crate::doc::Doc;
 use motion_core::scene::covers;
 use motion_core::center::Center;
@@ -96,7 +97,7 @@ impl Doc {
         let (u, v) = ((at.0 - x) / w, (at.1 - y) / h);
         let inside = (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v);
         let l = self.scene().layer(id).filter(|_| inside)?;
-        Some(Mark { at: follow::moment(&self.project, l, (now - l.start).clamp(0.0, l.len())).t, x: u, y: v })
+        Some(Mark { at: follow::moment(&self.project, l, (now - l.start).within(0.0, l.len())).t, x: u, y: v })
     }
 
     /// Garde au milieu ce que montre ce point. `fix` : le même sujet, retrouvé à un autre instant.

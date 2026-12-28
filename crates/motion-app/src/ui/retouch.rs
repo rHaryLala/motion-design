@@ -365,7 +365,7 @@ fn canvas(ui: &mut Ui, s: &mut State, size: Vec2) {
     }
     let k = base * s.zoom;
     let limit = ((photo * k - area.size()) / 2.0 + Vec2::splat(12.0)).max(Vec2::ZERO);
-    s.pan = s.pan.clamp(-limit, limit);
+    s.pan = s.pan.min(limit).max(-limit);
     let img = Rect::from_center_size(area.center() + s.pan, photo * k);
     let place = |m: Pos2| ((m - img.min) / img.size()).clamp(Vec2::splat(-0.5), Vec2::splat(1.5));
 

@@ -2,6 +2,7 @@
 //! aspect, et par ce qu'elle change au décor, dont on suit aussi le mouvement. Une ombre qui glisse sur un sol qui
 //! défile n'a rien d'autre de stable.
 
+use crate::Within;
 use super::super::spot::Gray;
 use super::super::threads;
 use crate::video::align::{Anchor, Homo};
@@ -135,7 +136,7 @@ impl Blob {
     fn far_from(&self, edge: &[f32], p: &Place, x: f32, y: f32) -> f32 {
         let (u, v) = p.inside(x, y);
         let (u, v) = (self.x + u, self.y + v);
-        let (cu, cv) = (u.clamp(0.0, self.w as f32 - 1.001), v.clamp(0.0, self.h as f32 - 1.001));
+        let (cu, cv) = (u.within(0.0, self.w as f32 - 1.001), v.within(0.0, self.h as f32 - 1.001));
         let (i, j) = (cu as usize, cv as usize);
         let (a, b) = (cu - i as f32, cv - j as f32);
         let e = |i: usize, j: usize| edge[j * self.w + i];
@@ -481,7 +482,7 @@ fn blobs(w: usize, h: usize, len: usize, strokes: &[Touch], at: impl Fn(f64) -> 
                 let [x0, y0, x1, y1] = part.1;
                 out.push(Blob {
                     at: *day,
-                    span: from.min(*day)..to.clamp(day + 1, len),
+                    span: from.min(*day)..to.within(day + 1, len),
                     keep,
                     w,
                     h,

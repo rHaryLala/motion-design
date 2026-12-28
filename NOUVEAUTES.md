@@ -2,10 +2,13 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
-## 1.3.1
+## 1.4.0
 
-- Le son ne se coupe plus à la fin d'une vidéo découpée
-- Le son revient tout seul après une mise en veille ou un casque débranché
+- Tout s'enregistre tout seul, sans Ctrl+S
+- Plusieurs causes de fermeture brutale sont corrigées, et Ctrl+Q ne ferme plus rien sous Windows
+- Au repos, il ne fait plus tourner l'ordinateur et prend moins de mémoire
+- Coller un texte marche dans tous les champs, aussi au clic droit
+- Le son ne se coupe plus à la fin d'une vidéo découpée, et revient après une mise en veille
 
 ## 1.3.0
 

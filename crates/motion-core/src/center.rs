@@ -1,6 +1,7 @@
 //! Garder un sujet au milieu de l'écran : l'image glisse et grossit dans sa fenêtre pour que le sujet, une personne
 //! trouvée toute seule ou ce qu'on a montré d'un clic, y reste.
 
+use crate::Within;
 use crate::cut::Mask;
 use crate::geom::Box2;
 use crate::model::*;
@@ -54,7 +55,7 @@ impl Center {
         for m in &mut self.marks {
             (m.at, m.x, m.y) = (m.at.max(0.0), m.x.clamp(0.0, 1.0), m.y.clamp(0.0, 1.0));
         }
-        self.zoom = self.zoom.filter(|z| z.is_finite()).map(|z| z.clamp(*ZOOMS.start(), *ZOOMS.end()));
+        self.zoom = self.zoom.filter(|z| z.is_finite()).map(|z| z.within(*ZOOMS.start(), *ZOOMS.end()));
         self.calm = if self.calm.is_finite() { self.calm.clamp(0.0, 1.0) } else { half() };
     }
 
@@ -431,7 +432,7 @@ fn calm(v: &[f32], s: f32) -> Vec<f32> {
     let all: f32 = bell.iter().sum();
     let last = v.len() as i64 - 1;
     let at = |i: i64| {
-        let own = |i: i64| v[i.clamp(0, last) as usize];
+        let own = |i: i64| v[i.within(0, last) as usize];
         if i < 0 { 2.0 * own(0) - own(-i) } else if i > last { 2.0 * own(last) - own(2 * last - i) } else { own(i) }
     };
     let one = |i: i64| (-r..=r).zip(&bell).map(|(k, b)| b * at(i + k)).sum::<f32>() / all;
@@ -463,7 +464,7 @@ impl Plan {
         let auto = wish[((wish.len() - 1) as f32 * OFTEN).round() as usize].min(MOST);
         let zoom = c.zoom.unwrap_or(if found { auto } else { 1.0 });
         let (pw, ph) = (share.0 / zoom, share.1 / zoom);
-        let hold = |v: f32, half: f32| if half >= 0.5 { 0.5 } else { v.clamp(half, 1.0 - half) };
+        let hold = |v: f32, half: f32| if half >= 0.5 { 0.5 } else { v.within(half, 1.0 - half) };
         // Retenu au bord avant d'être lissé : la fenêtre y arrive en douceur, et n'en sort jamais.
         let xs: Vec<f32> = all.iter().map(|f| hold(f.x, pw / 2.0)).collect();
         let ys: Vec<f32> = all.iter().map(|f| {
@@ -477,7 +478,7 @@ impl Plan {
     /// Milieu de la fenêtre dans l'image, `t` secondes après le début du clip.
     pub fn look(&self, t: f64) -> (f32, f32) {
         let last = self.path.len() - 1;
-        let k = (t * FINE).clamp(0.0, last as f64);
+        let k = (t * FINE).within(0.0, last as f64);
         let (i, f) = (k as usize, k.fract() as f32);
         let (a, b) = (self.path[i], self.path[(i + 1).min(last)]);
         (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
@@ -487,7 +488,7 @@ impl Plan {
     fn part(&self, t: f64, share: (f32, f32)) -> [f32; 4] {
         let (x, y) = self.look(t);
         let (pw, ph) = ((share.0 / self.zoom).min(1.0), (share.1 / self.zoom).min(1.0));
-        let from = |v: f32, p: f32| (v - p / 2.0).clamp(0.0, 1.0 - p);
+        let from = |v: f32, p: f32| (v - p / 2.0).within(0.0, 1.0 - p);
         let (x, y) = (from(x, pw), from(y, ph));
         [x, y, x + pw, y + ph]
     }

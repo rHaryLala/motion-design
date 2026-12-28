@@ -56,7 +56,7 @@ impl State {
 }
 
 /// Premier nom libre : on n'écrase jamais un fichier sans que l'utilisateur l'ait choisi.
-fn free_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
+pub fn free_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
     (1..)
         .map(|i| if i == 1 { format!("{name}.{ext}") } else { format!("{name} ({i}).{ext}") })
         .map(|n| dir.join(n))
@@ -73,7 +73,7 @@ fn default_path(p: &Project, png: bool) -> PathBuf {
     free_path(&dir, &file_name(&p.name), if png { "png" } else { "mp4" })
 }
 
-fn reveal(p: &Path) {
+pub fn reveal(p: &Path) {
     let r = if cfg!(windows) {
         std::process::Command::new("explorer").arg("/select,").arg(p).spawn()
     } else if cfg!(target_os = "macos") {

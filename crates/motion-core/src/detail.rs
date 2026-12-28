@@ -1,6 +1,7 @@
 //! Petits signes d'affiche : code-barres, cercle pointillé, coins, cadre à poignées, gribouillis.
 //! Ils se dessinent morceau par morceau, au lieu d'être tracés d'un seul trait.
 
+use crate::Within;
 use crate::geom::trim;
 use crate::model::{ShapeKind, ShapeProps};
 use crate::scene::rnd;
@@ -75,7 +76,7 @@ pub fn path(s: &ShapeProps, w: f32, h: f32, part: f32) -> Option<Path> {
             let mut left = part * 2.0 * (iw + ih);
             let line = t / 2.0;
             let mut pull = |len: f32| {
-                let v = left.clamp(0.0, len);
+                let v = left.within(0.0, len);
                 left -= len;
                 v
             };

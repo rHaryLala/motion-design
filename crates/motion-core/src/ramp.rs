@@ -3,6 +3,7 @@
 //! Un mouvement est attaché aux instants du fichier, pas à la barre du calque : rogner ou couper ne déplace
 //! donc aucune image.
 
+use crate::Within;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -74,7 +75,7 @@ impl Ramp {
     }
 
     pub(crate) fn sanitize(&mut self) {
-        let ok = |v: f64, or: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        let ok = |v: f64, or: f64, lo: f64, hi: f64| if v.is_finite() { v.within(lo, hi) } else { or };
         self.at = ok(self.at, 0.0, -36_000.0, 36_000.0);
         self.force = ok(self.force, 0.5, 0.0, 1.0);
         self.size = ok(self.size, 1.0, 0.05, 10.0);

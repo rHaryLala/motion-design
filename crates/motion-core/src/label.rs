@@ -1,6 +1,7 @@
 //! L'étiquette : un titre sur un bandeau, une seconde ligne, et un trait qui va jusqu'à un point posé sur l'objet.
 //! L'origine du calque est ce point.
 
+use crate::Within;
 use crate::Ease;
 use crate::geom::{Box2, trim};
 use crate::model::{Align, Color, TextProps, Vec2};
@@ -61,7 +62,7 @@ pub(crate) struct Line {
 
 impl LabelProps {
     pub(crate) fn sanitize(&mut self) {
-        let sane = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        let sane = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.within(lo, hi) } else { or };
         self.size = sane(self.size, 4.0, 2000.0, 60.0);
         self.arm = Vec2 { x: sane(self.arm.x, -2e4, 2e4, 200.0), y: sane(self.arm.y, -2e4, 2e4, -150.0) };
         (self.draw_in, self.draw_out) = (sane(self.draw_in, 0.0, 30.0, 0.9), sane(self.draw_out, 0.0, 30.0, 0.5));

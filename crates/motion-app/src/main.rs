@@ -9,9 +9,13 @@ mod engine;
 mod hear;
 mod journey;
 mod join;
+mod keep;
 mod keys;
+mod log;
 mod many;
 mod mine;
+#[cfg(test)]
+mod monkey;
 mod nest;
 mod sound;
 mod split;
@@ -25,6 +29,7 @@ mod ui;
 use eframe::egui::ViewportBuilder;
 
 fn main() {
+    log::listen();
     // Un projet ouvert par double-clic arrive en argument.
     let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let knock = || match app::data_dir().map(|d| alone::knock(&d, file.as_deref())) {

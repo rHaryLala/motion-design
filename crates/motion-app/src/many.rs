@@ -2,6 +2,7 @@
 //!
 //! `sel` reste le clip qu'on règle à droite. Les autres l'accompagnent, et s'oublient dès qu'on choisit autre chose.
 
+use motion_core::Within;
 use crate::doc::{Doc, Media};
 use crate::track::{Place, places};
 use motion_core::audio::MIN_SOUND;
@@ -295,7 +296,7 @@ impl Doc {
                     let hit = s.struck().unwrap_or(s.start);
                     self.strike(*id, hit + by);
                 }
-                None => s.start = (s.start + by).clamp(0.0, last),
+                None => s.start = (s.start + by).within(0.0, last),
             }
         }
     }

@@ -1,6 +1,7 @@
 //! Son : lecture des fichiers, réglages d'un son posé sur la vidéo, et mélange.
 //! La lecture dans l'application et l'export passent par le même `Mix` : ils sonnent pareil.
 
+use crate::Within;
 use crate::anim::Anim;
 use crate::apart;
 use crate::model::{ImageProps, Kind, Project, Take};
@@ -76,7 +77,7 @@ impl Audio {
         if late < 0 {
             pcm.drain(..(-late as usize).min(pcm.len()));
         }
-        let quiet = vec![[0; 2]; late.clamp(0, (duration * RATE as f64) as i64) as usize];
+        let quiet = vec![[0; 2]; late.within(0, (duration * RATE as f64) as i64) as usize];
         pcm.splice(..0, quiet);
         pcm.resize((duration * RATE as f64).round() as usize, [0; 2]);
         Ok(Audio::made(pcm))
@@ -112,7 +113,7 @@ impl Audio {
         if a >= n {
             return 0.0;
         }
-        let b = at(b).clamp(a, n - 1);
+        let b = at(b).within(a, n - 1);
         *self.peaks[a..=b].iter().max().unwrap() as f32 / 255.0
     }
 }
@@ -352,7 +353,7 @@ impl Sound {
     /// Déplace le début sans décaler ce qu'on entend ensuite.
     pub fn trim_start(&mut self, t: f64, total: f64) {
         let lo = if self.looped { 0.0 } else { (self.start - self.offset).max(0.0) };
-        let t = t.clamp(lo, (self.end() - MIN_SOUND).max(lo));
+        let t = t.within(lo, (self.end() - MIN_SOUND).max(lo));
         let d = t - self.start;
         self.offset = self.source(d, total).max(0.0);
         self.start = t;
@@ -376,12 +377,12 @@ impl Sound {
     }
 
     pub(crate) fn sanitize(&mut self) {
-        let ok = |v: &mut f64, lo: f64| *v = if v.is_finite() { v.clamp(lo, 36_000.0) } else { lo };
+        let ok = |v: &mut f64, lo: f64| *v = if v.is_finite() { v.within(lo, 36_000.0) } else { lo };
         ok(&mut self.start, 0.0);
         ok(&mut self.offset, 0.0);
         ok(&mut self.len, MIN_SOUND);
         for (v, hi) in [(&mut self.fade_in, 60.0), (&mut self.fade_out, 60.0)] {
-            *v = if v.is_finite() { v.clamp(0.0, hi) } else { 0.0 };
+            *v = if v.is_finite() { v.within(0.0, hi) } else { 0.0 };
         }
         self.volume.sane_level();
         self.under = self.under.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0));

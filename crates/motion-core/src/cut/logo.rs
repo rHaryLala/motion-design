@@ -1,5 +1,6 @@
 //! Un logo tel qu'on le reçoit : son fond clair et uni, et sa version claire pour un décor sombre.
 
+use crate::Within;
 use super::backdrop;
 use crate::model::Color;
 use tiny_skia::Pixmap;
@@ -106,7 +107,7 @@ pub fn free(img: &Pixmap) -> Option<Pixmap> {
         let full = near(EDGE + 1).filter(|j| !out[*j]).map(|j| far(&src[j * 4..], bg)).max().unwrap_or(255);
         let a = (far(&src[i * 4..], bg) as f32 / full.max(1) as f32).clamp(0.0, 1.0);
         for (d, b) in data[i * 4..][..3].iter_mut().zip([bg.r, bg.g, bg.b]) {
-            *d = (*d as f32 - (1.0 - a) * b as f32).clamp(0.0, a * 255.0).round() as u8;
+            *d = (*d as f32 - (1.0 - a) * b as f32).within(0.0, a * 255.0).round() as u8;
         }
         data[i * 4 + 3] = (a * 255.0).round() as u8;
         let top = data[i * 4 + 3];

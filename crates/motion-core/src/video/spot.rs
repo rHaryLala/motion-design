@@ -1,6 +1,7 @@
 //! Suivre un petit morceau d'image, d'une image à la suivante. On compare toujours à l'aspect de départ, en
 //! cherchant du flou au net sa place, sa taille et son inclinaison : une erreur ne s'ajoute donc pas à la précédente.
 
+use crate::Within;
 /// Demi-côté du morceau regardé, en proportion du plus grand côté de l'image, et ce qu'on essaie s'il est trop uni.
 const REACH: f32 = 0.018;
 /// Au moins autant de points de l'image, pour qu'il reste de quoi comparer dans une petite vidéo.
@@ -99,7 +100,7 @@ impl Plane {
 
     /// Clarté entre quatre points. Hors de l'image, celle du bord.
     pub(super) fn at(&self, x: f32, y: f32) -> f32 {
-        let (x, y) = (x.clamp(0.0, self.w as f32 - 1.001), y.clamp(0.0, self.h as f32 - 1.001));
+        let (x, y) = (x.within(0.0, self.w as f32 - 1.001), y.within(0.0, self.h as f32 - 1.001));
         let (i, j) = (x as usize, y as usize);
         let (u, v) = (x - i as f32, y - j as f32);
         let k = j * self.w + i;
@@ -495,7 +496,7 @@ mod tests {
         fn draw(&self, p: Pose, seed: u32, over: impl Fn(f32, f32) -> Option<f32>) -> Gray {
             let bilinear = |t: &[f32], w: usize, x: f32, y: f32| {
                 let h = t.len() / w;
-                let (x, y) = (x.clamp(0.0, w as f32 - 1.001), y.clamp(0.0, h as f32 - 1.001));
+                let (x, y) = (x.within(0.0, w as f32 - 1.001), y.within(0.0, h as f32 - 1.001));
                 let (i, j, u, v) = (x as usize, y as usize, x.fract(), y.fract());
                 let row = |j: usize| t[j * w + i] * (1.0 - u) + t[j * w + i + 1] * u;
                 row(j) * (1.0 - v) + row(j + 1) * v

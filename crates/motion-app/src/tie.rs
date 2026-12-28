@@ -1,5 +1,6 @@
 //! Accrocher un calque à un objet d'une vidéo ou d'une photo : poser le point, le corriger, le retirer.
 
+use motion_core::Within;
 use crate::doc::Doc;
 use motion_core::cloud::Lens;
 use motion_core::follow::{self, Follow, anchor, carrier, carries, resolve, source_at};
@@ -82,7 +83,7 @@ impl Doc {
             return Err("D'autres calques suivent déjà celui-ci : il ne peut pas en suivre un autre");
         }
         let l = self.scene().layer(id).filter(|l| !l.locked).ok_or("Ce calque est verrouillé")?;
-        let t = (now - l.start).clamp(0.0, l.len());
+        let t = (now - l.start).within(0.0, l.len());
         let grow = l.follow.as_ref().is_some_and(|f| f.grow);
         // Un titre déjà rangé quelque part y reste. Une étiquette neuve s'installe à côté de l'objet choisi.
         let was = self.lens(l, now);
@@ -144,7 +145,7 @@ impl Doc {
     /// Décroche un calque, qui reste où il est à l'instant `now`.
     pub fn release(&mut self, id: u64, now: f64) {
         let Some(l) = self.scene().layer(id) else { return };
-        if let Some(a) = anchor(&self.project, l, (now - l.start).clamp(0.0, l.len())) {
+        if let Some(a) = anchor(&self.project, l, (now - l.start).within(0.0, l.len())) {
             let (c, was) = (self.project.center(), self.lens(l, now));
             let l = self.scene_mut().layer_mut(id).unwrap();
             if let Kind::Label(LabelProps { pin: Some(q), .. }) = &mut l.kind {

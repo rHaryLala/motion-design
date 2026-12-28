@@ -1,5 +1,6 @@
 //! Papier : cadres de photos, bords déchirés, scotch et coup de pinceau.
 
+use crate::Within;
 use crate::geom::{Box2, polygon};
 use crate::model::Color;
 use crate::scene::rnd;
@@ -45,7 +46,7 @@ pub struct Mount {
 pub const TAPE: Color = Color { r: 0xEA, g: 0xDD, b: 0xB4, a: 190 };
 
 fn sane(v: f32, lo: f32, hi: f32, or: f32) -> f32 {
-    if v.is_finite() { v.clamp(lo, hi) } else { or }
+    if v.is_finite() { v.within(lo, hi) } else { or }
 }
 
 impl Mount {
@@ -176,7 +177,7 @@ pub fn brush(area: Box2, part: f32, seed: u32) -> Option<Path> {
     };
     let done = |v: f32| {
         // Un passage après l'autre, chacun dans l'autre sens.
-        let row = ((v / half + 1.0) / 2.0 * PASSES as f32).clamp(0.0, PASSES as f32 - 0.01);
+        let row = ((v / half + 1.0) / 2.0 * PASSES as f32).within(0.0, PASSES as f32 - 0.01);
         let pass = row as usize;
         let p = (part * (PASSES as f32 + 0.6) - pass as f32) / 1.6;
         (crate::Ease::Smooth.apply(p.clamp(0.0, 1.0)), pass % 2 == 1)
@@ -227,7 +228,7 @@ pub fn mark(area: Box2, part: f32, seed: u32) -> Option<Path> {
     let lean = h * 0.12;
     let row = |k: usize, seed: u32, shift: f32, y: f32| {
         let x = w * k as f32 / n as f32;
-        (area.x0 + (x + shift).clamp(0.0, area.w()), y + wave(seed, x))
+        (area.x0 + (x + shift).within(0.0, area.w()), y + wave(seed, x))
     };
     let top = (0..=n).map(|k| row(k, seed, lean, area.y0 + h * 0.05));
     let bottom = (0..=n).rev().map(|k| row(k, seed + 50, 0.0, area.y1 - h * 0.05));

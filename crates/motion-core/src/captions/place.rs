@@ -1,6 +1,7 @@
 //! Où passent les sous-titres dans la vidéo. Celui d'une voix est rangé au temps de cette voix : il suit la vidéo
 //! ou le son quand on les déplace, les coupe ou change leur vitesse.
 
+use crate::Within;
 use super::{Caption, Source};
 use crate::model::*;
 use crate::ramp::{Course, Pace};
@@ -148,7 +149,7 @@ fn heard(c: &Caption, p: &Passage, (start, end): (f64, f64), cut_start: bool, cu
         return Some(0..n);
     }
     let (from, to) = (p.source(start), p.source(end));
-    let middle = |w: &[f64; 2]| ((w[0] + w[1]) / 2.0).clamp(c.from, c.to);
+    let middle = |w: &[f64; 2]| ((w[0] + w[1]) / 2.0).within(c.from, c.to);
     let a = if cut_start { c.said.partition_point(|w| middle(w) < from) } else { 0 };
     let b = if cut_end { c.said.partition_point(|w| middle(w) <= to) } else { n };
     (a < b).then_some(a..b)

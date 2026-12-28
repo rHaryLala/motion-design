@@ -1,5 +1,6 @@
 //! Poser une transition : entre deux scènes, ou en calque sur une coupe à l'intérieur d'une scène.
 
+use motion_core::Within;
 use crate::doc::Doc;
 use motion_core::*;
 
@@ -178,7 +179,7 @@ impl Doc {
             let long = s.duration;
             for (id, t, len) in moves {
                 if let Some(l) = s.layer_mut(id) {
-                    let t = t.clamp(0.0, long);
+                    let t = t.within(0.0, long);
                     (l.start, l.end) = (t, t);
                     spread(l, len, long);
                 }

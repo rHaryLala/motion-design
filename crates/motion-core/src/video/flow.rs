@@ -1,6 +1,7 @@
 //! Mouvement entre deux images voisines d'une vidéo : où se trouve, dans l'autre, chaque point de l'une.
 //! De petits carrés sont cherchés d'une image à l'autre, du plus flou au plus net, puis leurs réponses se mêlent.
 
+use crate::Within;
 use crate::cut::{Grid, luma, reduce};
 use tiny_skia::Pixmap;
 
@@ -83,7 +84,7 @@ fn gather<const N: usize>(m: &Grid<N>, (w, h): (usize, usize)) -> Grid<N> {
 /// Même carte pour une image deux fois plus fine.
 fn finer(m: &Grid<2>, w: usize, h: usize) -> Grid<2> {
     let at = |i: usize, n: usize| {
-        let g = ((i as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, n as f32 - 1.0);
+        let g = ((i as f32 + 0.5) / 2.0 - 0.5).within(0.0, n as f32 - 1.0);
         (g as usize, (g as usize + 1).min(n - 1), g.fract())
     };
     let one = |i: usize| m.at(at(i % w, m.w), at(i / w, m.h)).map(|v| v * 2.0);
@@ -130,8 +131,8 @@ impl Patch {
         let (x, y) = (fx.floor(), fy.floor());
         let (kx, ky) = (fx - x, fy - y);
         let (x, y) = (x as isize, y as isize);
-        let col = |i: usize| (x + i as isize).clamp(0, b.w as isize - 1) as usize;
-        let row = |j: usize| &b.v[(y + j as isize).clamp(0, b.h as isize - 1) as usize * b.w..][..b.w];
+        let col = |i: usize| (x + i as isize).within(0, b.w as isize - 1) as usize;
+        let row = |j: usize| &b.v[(y + j as isize).within(0, b.h as isize - 1) as usize * b.w..][..b.w];
         let mut sum = 0.0;
         for j in 0..PATCH {
             let (r0, r1) = (row(j), row(j + 1));

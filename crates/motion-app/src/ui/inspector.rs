@@ -1,5 +1,6 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
 
+use motion_core::Within;
 use super::{group, camera, captions, film, ground, passage, sounds};
 use crate::app::{App, Pick};
 use crate::camera::CAMERA;
@@ -213,7 +214,7 @@ pub(super) fn slide64(ui: &mut Ui, name: &str, v: &mut f64, lo: f64, hi: f64) ->
     let mut x = *v as f32;
     let changed = num(ui, name, &mut x, lo as f32..=hi as f32, 1.0, " s");
     if changed {
-        *v = (x as f64).clamp(lo, hi);
+        *v = (x as f64).within(lo, hi);
     }
     changed
 }
@@ -1030,7 +1031,7 @@ fn turning(ui: &mut Ui, t: &mut TextProps, now: f64, len: f64) {
     };
     ui.add(TextEdit::singleline(&mut n.text).desired_width(f32::INFINITY));
     num(ui, "Commence à", &mut n.at, 0.0..=len as f32, 1.0, " s");
-    n.at = n.at.clamp(0.0, len as f32);
+    n.at = n.at.within(0.0, len as f32);
     num(ui, "Durée", &mut n.dur, 0.1..=5.0, 1.0, " s");
     n.dur = n.dur.clamp(0.05, 60.0);
 }
@@ -1347,10 +1348,10 @@ fn motions(ui: &mut Ui, l: &mut Layer, act: &mut Option<Act>) {
             }
             let Some(m) = m else { return };
             num(ui, if said && !exit { "Par mot" } else { "Durée" }, &mut m.dur, 0.1..=3.0, 1.0, " s");
-            m.dur = m.dur.clamp(0.05, len);
+            m.dur = m.dur.within(0.05, len);
             if !exit && !said {
                 num(ui, "Attente", &mut m.delay, 0.0..=4.0, 1.0, " s");
-                m.delay = m.delay.clamp(0.0, (len - 0.05).max(0.0));
+                m.delay = m.delay.within(0.0, (len - 0.05).max(0.0));
             }
             if is_text && (exit || !said) {
                 choice(ui, "Par", &mut m.unit, &Unit::ALL);
@@ -1445,10 +1446,10 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         let off = effect_head(ui, "Mots découpés");
         let mut n = e.count as f32;
         if num(ui, "Copies", &mut n, 1.0..=6.0, 1.0, "") {
-            e.count = (n.round() as u32).clamp(*Echo::COUNTS.start(), *Echo::COUNTS.end());
+            e.count = (n.round() as u32).within(*Echo::COUNTS.start(), *Echo::COUNTS.end());
         }
         num(ui, "Part visible", &mut e.cut, 20.0..=100.0, 100.0, " %");
-        e.cut = e.cut.clamp(*Echo::CUTS.start(), *Echo::CUTS.end());
+        e.cut = e.cut.within(*Echo::CUTS.start(), *Echo::CUTS.end());
         if off && let Kind::Text(t) = &mut l.kind {
             t.echo = None;
         }
@@ -1484,7 +1485,7 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
             color_row(ui, "Sa couleur", &mut r.light, sw);
             for (name, v, most) in [("Bords", &mut r.height, 2.0), ("Brillance", &mut r.gloss, 2.0), ("Pénombre", &mut r.dim, 1.0)] {
                 num(ui, name, v, 0.0..=most * 100.0, 100.0, " %");
-                *v = v.clamp(0.0, most);
+                *v = v.within(0.0, most);
             }
         }
         if off {
@@ -1598,6 +1599,10 @@ fn ease_tile(ui: &mut Ui, e: Ease, on: bool, w: f32) -> bool {
 // ---------------------------------------------------------------- scène
 
 fn scene(app: &mut App, ui: &mut Ui) {
+    // On vient de lâcher un clip de tout le film : c'est la scène affichée qu'on règle.
+    if app.doc.scene == motion_core::WHOLE {
+        app.land();
+    }
     let sw = app.doc.project.palette();
     let i = app.doc.scene;
     let n = app.doc.project.scenes.len();
@@ -1799,7 +1804,7 @@ fn journey(app: &mut App, ui: &mut Ui, photos: &[(u64, u64, bool)]) {
         }
         num(ui, "Avancée", &mut app.doc.scene_mut().travel, 5.0..=100.0, 100.0 / cloud::TRAVELS.end(), " %");
         let travel = &mut app.doc.scene_mut().travel;
-        *travel = travel.clamp(0.5, *cloud::TRAVELS.end());
+        *travel = travel.within(0.5, *cloud::TRAVELS.end());
         if n > 1 && wide_button(ui, "Replacer les cartes") {
             app.doc.spread();
         }

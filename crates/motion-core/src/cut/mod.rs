@@ -5,6 +5,7 @@ pub(crate) mod fill;
 mod logo;
 pub mod net;
 
+use crate::Within;
 pub use fill::{behind, erase};
 pub use logo::{bright, free, graphic};
 pub use net::{Brain, Mask, Net};
@@ -415,7 +416,7 @@ pub struct Grid<const N: usize> {
 /// Place d'un pixel dans une carte : colonne, colonne suivante, part de la suivante.
 fn place(i: usize, n: usize, size: usize) -> (usize, usize, f32) {
     let g = (i as f32 + 0.5) * size as f32 / n as f32 - 0.5;
-    let a = g.floor().clamp(0.0, size as f32 - 1.0);
+    let a = g.floor().within(0.0, size as f32 - 1.0);
     (a as usize, (a as usize + 1).min(size - 1), (g - a).clamp(0.0, 1.0))
 }
 
@@ -423,7 +424,7 @@ impl<const N: usize> Grid<N> {
     /// Valeur au point (x, y), en proportion de l'image.
     pub fn look(&self, x: f32, y: f32) -> [f32; N] {
         let spot = |p: f32, size: usize| {
-            let g = (p * size as f32 - 0.5).clamp(0.0, size as f32 - 1.0);
+            let g = (p * size as f32 - 0.5).within(0.0, size as f32 - 1.0);
             (g as usize, (g as usize + 1).min(size - 1), g.fract())
         };
         self.at(spot(x, self.w), spot(y, self.h))
@@ -512,7 +513,7 @@ pub(crate) fn reduce(img: &Pixmap, w: usize, h: usize) -> Grid<3> {
     let mut v = Vec::with_capacity(w * h);
     let span = |i: usize, n: usize, size: usize| {
         let a = i * size / n;
-        (a, ((i + 1) * size).div_ceil(n).clamp(a + 1, size))
+        (a, ((i + 1) * size).div_ceil(n).within(a + 1, size))
     };
     for y in 0..h {
         let (y0, y1) = span(y, h, ih);

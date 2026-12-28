@@ -2,6 +2,7 @@
 //! Chaque image est superposée à une image de référence proche ; la même sert longtemps, et les erreurs ne
 //! s'ajoutent pas.
 
+use crate::Within;
 use super::align::{Anchor, Homo, SPREAD, Sim};
 use super::book::{self, Book, For, Handle, Task};
 use super::decode::Reader;
@@ -304,7 +305,7 @@ impl Sway {
         drop(known);
         trust(&mut all);
         let sum = all.iter().fold((USUAL * TRUST, TRUST), |t, s| (t.0 + s.bend.0, t.1 + s.bend.1));
-        let bow = (sum.0 / sum.1).clamp(0.0, MOST);
+        let bow = (sum.0 / sum.1).within(0.0, MOST);
         let (w, h) = self.size;
         let turn = self.index.track.turn;
         let wide = if turn % 2 == 1 { h } else { w };

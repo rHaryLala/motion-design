@@ -1,7 +1,9 @@
 //! Écran d'accueil : choisir un format, puis un template ou un projet vide.
 
 use crate::app::{App, Next, data_dir, recovery_file};
+use crate::keep::folder;
 use crate::theme::*;
+use crate::ui::export::reveal;
 use crate::ui::update;
 use eframe::egui::{self, *};
 use motion_core::{Aspect, Project, templates};
@@ -29,16 +31,20 @@ impl State {
         State {
             aspect: Aspect::Tall,
             recovery: recovery_file().is_some_and(|f| f.exists()),
-            recents: recents.into_iter().filter(|p| p.exists()).collect(),
+            recents: with_folder(recents),
             built: Vec::new(),
         }
     }
 
-    pub fn remember(&mut self, p: &Path) {
+    /// `old` : le même projet, sous un nom qu'il n'a plus.
+    pub fn remember(&mut self, p: &Path, old: Option<&Path>) {
         let p = p.canonicalize().unwrap_or(p.into());
-        self.recents.retain(|x| *x != p);
+        if self.recents.first() == Some(&p) {
+            return;
+        }
+        self.recents.retain(|x| *x != p && old.is_none_or(|o| x.file_name() != o.file_name() || x.exists()));
         self.recents.insert(0, p);
-        self.recents.truncate(8);
+        self.recents.truncate(MOST);
         if let (Some(f), Ok(s)) = (list_file(), serde_json::to_string(&self.recents)) {
             _ = std::fs::write(f, s);
         }
@@ -52,6 +58,24 @@ impl State {
         self.built.push((a, i, p.clone()));
         p
     }
+}
+
+/// Projets montrés sur l'accueil.
+const MOST: usize = 24;
+
+/// Les derniers projets ouverts, puis ceux du dossier des projets, du plus récent au plus ancien.
+fn with_folder(recents: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = recents.into_iter().filter(|p| p.exists()).collect();
+    let list = folder().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path());
+    let mut more: Vec<_> = list
+        .filter(|p| p.extension().is_some_and(|e| e == "motion"))
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p.canonicalize().ok()?)))
+        .filter(|(_, p)| !out.contains(p))
+        .collect();
+    more.sort_by_key(|m| std::cmp::Reverse(m.0));
+    out.extend(more.into_iter().map(|m| m.1));
+    out.truncate(MOST);
+    out
 }
 
 /// Images par seconde des vignettes animées.
@@ -150,9 +174,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.horizontal_wrapped(|ui| {
                     for p in &app.home.recents {
                         let n = p.file_stem().map_or(String::new(), |n| n.to_string_lossy().to_string());
-                        if ui.button(n).on_hover_text(p.display().to_string()).clicked() {
+                        let r = ui.button(n).on_hover_text(p.display().to_string());
+                        if r.clicked() {
                             open = Some(p.clone());
                         }
+                        r.context_menu(|ui| {
+                            if ui.button("Montrer dans le dossier").clicked() {
+                                reveal(p);
+                                ui.close();
+                            }
+                        });
                     }
                 });
                 if let Some(p) = open {

@@ -109,7 +109,7 @@ impl Fonts {
     }
 
     fn bytes(&self, id: fontdb::ID) -> Option<Arc<(Vec<u8>, u32)>> {
-        let mut m = self.data.lock().unwrap();
+        let mut m = self.data.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(d) = m.get(&id) {
             return Some(d.clone());
         }
@@ -388,7 +388,7 @@ impl LayoutCache {
             p.ticker != 0.0, p.punch, p.text
         );
         {
-            let mut m = self.0.lock().unwrap();
+            let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
             let stamp = m.values().map(|v| v.0).max().unwrap_or(0) + 1;
             if let Some(e) = m.get_mut(&key) {
                 e.0 = stamp;
@@ -396,7 +396,7 @@ impl LayoutCache {
             }
         }
         let l = Arc::new(layout(p));
-        let mut m = self.0.lock().unwrap();
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let stamp = m.values().map(|v| v.0).max().unwrap_or(0) + 1;
         if m.len() > 200 {
             let old = m.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| k.clone()).unwrap();

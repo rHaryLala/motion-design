@@ -1,5 +1,6 @@
 //! Les sous-titres : leur piste en haut de la timeline, leurs textes à gauche et leur style à droite.
 
+use motion_core::Within;
 use super::inspector::{choice, color_row, face, num, section};
 use super::group;
 use super::timeline::{Axis, nearest, stick};
@@ -355,7 +356,7 @@ fn blocks(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, ax: Axis) {
             Part::Side(Edge::End) => ax.x(s.end) - 28.0,
         };
         let g = p.layout_no_wrap(n.replace('.', ","), FontId::new(12.0, bold()), DARK);
-        let q = Rect::from_center_size(pos2(x.clamp(zone.left() + 30.0, zone.right() - 30.0), r.center().y), g.size() + vec2(12.0, 6.0));
+        let q = Rect::from_center_size(pos2(x.within(zone.left() + 30.0, zone.right() - 30.0), r.center().y), g.size() + vec2(12.0, 6.0));
         p.rect_filled(q, 5, LIME);
         p.galley(q.min + vec2(6.0, 3.0), g, DARK);
     }
@@ -810,7 +811,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     section(ui, "Écriture", |ui| {
         face(ui, &mut look.font, &mut look.weight);
         if num(ui, "Taille", &mut look.size, 2.0..=25.0, 100.0, " %") {
-            look.size = look.size.clamp(*SIZES.start(), *SIZES.end());
+            look.size = look.size.within(*SIZES.start(), *SIZES.end());
         }
         color_row(ui, "Couleur", &mut look.color, &sw);
         match look.style {

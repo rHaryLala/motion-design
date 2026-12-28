@@ -2,6 +2,7 @@
 //! trouve de combien elle assombrit chacun de ses endroits, puis on rend la lumière. Le vrai décor réapparaît, avec
 //! ce qui y bouge ; rien n'est inventé.
 
+use crate::Within;
 use super::super::index::Bytes;
 use super::super::threads;
 use super::film::{Film, Still};
@@ -300,7 +301,7 @@ impl<'a> Study<'a> {
                         let mut x: Vec<f32> = now.iter().map(|v| v[c]).collect();
                         for _ in 0..3 {
                             relax(&mut x, links, c, free, w, h, soft);
-                            x.iter_mut().for_each(|v| *v = v.clamp(DEEP, 0.0));
+                            x.iter_mut().for_each(|v| *v = v.within(DEEP, 0.0));
                         }
                         x
                     })
@@ -401,7 +402,7 @@ impl<'a> Study<'a> {
             m[4][4] += 1e-6;
             let Some(d) = gauss(m, v) else { break };
             let lim = size as f64 * 0.08;
-            let (du, dv) = (d[0].clamp(-lim, lim) as f32, d[1].clamp(-lim, lim) as f32);
+            let (du, dv) = (d[0].within(-lim, lim) as f32, d[1].within(-lim, lim) as f32);
             let (x, y) = p.outside(du, dv);
             (p.x, p.y) = (x, y);
             p.k *= 1.0 + (d[2] / size as f64).clamp(-0.05, 0.05) as f32;

@@ -1,6 +1,7 @@
 //! En bas : toute la vidéo sur une seule règle de temps. Les sous-titres, les pistes des calques, la caméra,
 //! le fond, et les sons.
 
+use motion_core::Within;
 use super::{camera, captions, dropped, film, ground, group, hovering, sounds, stage};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::doc::Drag;
@@ -221,7 +222,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         // Peu de pistes : elles sont plus hautes. Une piste vide attend au-dessus de la dernière.
         let used = list.iter().map(|o| o.row + 1).max().unwrap_or(0);
         let st = &mut app.timeline;
-        st.high = (body.height() / (used + 1).max(3) as f32).clamp(ROW, 40.0);
+        st.high = (body.height() / (used + 1).max(3) as f32).within(ROW, 40.0);
         st.tall = (used + 1).max((body.height() / st.high) as usize).max(3);
     }
     let grid = Grid { tall: app.timeline.tall, high: app.timeline.high };
@@ -317,7 +318,7 @@ fn view(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, down: bool) -> Axis 
         if z != 1.0 {
             let old = Axis { x0: track.left() + 4.0, from: st.from, px: base * st.zoom };
             let t = old.t(m.x);
-            st.zoom = (st.zoom * z).clamp(1.0, most);
+            st.zoom = (st.zoom * z).within(1.0, most);
             st.from = t - ((m.x - old.x0) / (base * st.zoom)) as f64;
         }
         st.from -= (s.x / (base * st.zoom)) as f64;
@@ -340,7 +341,7 @@ fn view(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, down: bool) -> Axis 
         }
     }
     let long = dur.max(film * AFTER);
-    app.timeline.from = app.timeline.from.clamp(0.0, (long - visible).max(0.0));
+    app.timeline.from = app.timeline.from.within(0.0, (long - visible).max(0.0));
     Axis { x0: track.left() + 4.0, from: app.timeline.from, px: base * app.timeline.zoom }
 }
 
@@ -386,7 +387,7 @@ fn zoom_buttons(app: &mut App, ui: &mut Ui, right: Pos2, dur: f64, most: f32) {
     let st = &mut app.timeline;
     if let Some(k) = st.zoom_by.take() {
         let old = dur / st.zoom as f64;
-        st.zoom = k.map_or(1.0, |k| (st.zoom * k).clamp(1.0, most));
+        st.zoom = k.map_or(1.0, |k| (st.zoom * k).within(1.0, most));
         let at = if (st.from..=st.from + old).contains(&now) { now } else { st.from + old / 2.0 };
         st.from = at - (at - st.from) * (dur / st.zoom as f64) / old;
     }
@@ -660,7 +661,7 @@ fn held_file(app: &App, ui: &Ui) {
     let x = z.ax.x(t).max(z.track.left());
     ui.painter().vline(x, area.y_range(), Stroke::new(2.0, LIME));
     let y = if at.y - 26.0 > z.tracks.top() { at.y - 26.0 } else { at.y + 30.0 };
-    stage::tag(ui.painter(), pos2(x.clamp(z.track.left() + 120.0, (z.track.right() - 120.0).max(z.track.left() + 120.0)), y), &what);
+    stage::tag(ui.painter(), pos2(x.within(z.track.left() + 120.0, (z.track.right() - 120.0).max(z.track.left() + 120.0)), y), &what);
 }
 
 fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, list: &[Place]) {
@@ -680,7 +681,7 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
     let aim = |o: &Place| _ = ui.painter().rect(bar(o), 6, LIME.gamma_multiply(0.2), Stroke::new(2.0, LIME), StrokeKind::Outside);
     let say = |x: f32, s: &str| {
         let y = if at.y - 26.0 > full.top() { at.y - 26.0 } else { at.y + 30.0 };
-        stage::tag(ui.painter(), pos2(x.clamp(track.left() + 120.0, (track.right() - 120.0).max(track.left() + 120.0)), y), s);
+        stage::tag(ui.painter(), pos2(x.within(track.left() + 120.0, (track.right() - 120.0).max(track.left() + 120.0)), y), s);
     };
     if item.is_sound() {
         // Au bout de sa barre, c'est le départ du calque qu'on vise.
@@ -704,7 +705,7 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
         app.doc.scene = i;
         let start = app.doc.project.scene_start(i);
         let (ax, dur) = (ax.since(start), app.doc.scene().duration);
-        let t = (t - start).clamp(0.0, dur);
+        let t = (t - start).within(0.0, dur);
         let when = |j: Joint| match j {
             Joint::Cut(t) => t,
             Joint::Scenes(k) if k == i => dur,
@@ -714,7 +715,7 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
         // qu'elle recouvre, elle ne relierait rien.
         let reach = (40.0 / ax.px as f64).max(k.length() as f64 / 2.0);
         let near = app.doc.near_joint(k, t).filter(|j| !held || !k.is_pass() || (when(*j) - t).abs() < reach);
-        let to = near.or((held && k.is_pass() && dur > 0.4).then(|| Joint::Cut(((t * 20.0).round() / 20.0).clamp(0.2, dur - 0.2))));
+        let to = near.or((held && k.is_pass() && dur > 0.4).then(|| Joint::Cut(((t * 20.0).round() / 20.0).within(0.2, dur - 0.2))));
         if let Some(j) = to {
             let (t, half) = (when(j), k.length() as f64 / 2.0);
             let (a, b) = if matches!(j, Joint::Cut(_)) { (t - half, t + half) } else if t > 0.0 { (t - half * 2.0, t) } else { (t, t) };
@@ -1038,7 +1039,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         // Une transition se met au milieu de la coupe qu'elle recouvre.
         let cut = || nearest(app.doc.inner_cuts().into_iter(), v + len / 2.0, len / 2.0).filter(|_| !free);
         let to = cut().or_else(|| pull(v + len / 2.0)).map(|m| m - len / 2.0);
-        let s = to.unwrap_or(grid(v)).clamp(0.0, (dur - len).max(0.0));
+        let s = to.unwrap_or(grid(v)).within(0.0, (dur - len).max(0.0));
         change = Some(Box::new(move |l| {
             l.start = s;
             l.end = s + len;
@@ -1088,7 +1089,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         let k = knob(ax.x(l.start + d), "entree", "Durée de l'entrée");
         if k.dragged() {
             let delay = l.enter.as_ref().unwrap().delay as f64;
-            let v = (origin(ui, &k, d) + moved(&k)).clamp(delay + 0.05, l.len());
+            let v = (origin(ui, &k, d) + moved(&k)).within(delay + 0.05, l.len());
             change = Some(Box::new(move |l| l.enter.as_mut().unwrap().dur = (v - delay) as f32));
         }
         if k.drag_stopped() {
@@ -1099,7 +1100,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     if let Some(d) = exit {
         let k = knob(ax.x(l.end - d), "sortie", "Durée de la sortie");
         if k.dragged() {
-            let v = (origin(ui, &k, d) - moved(&k)).clamp(0.05, l.len());
+            let v = (origin(ui, &k, d) - moved(&k)).within(0.05, l.len());
             change = Some(Box::new(move |l| l.exit.as_mut().unwrap().dur = v as f32));
         }
         if k.drag_stopped() {
@@ -1157,11 +1158,11 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
             app.seek_in_scene(l.start + t);
         }
         if k.dragged() {
-            let v = (snap(l.start + origin(ui, &k, t) + moved(&k)) - l.start).clamp(0.0, l.len());
+            let v = (snap(l.start + origin(ui, &k, t) + moved(&k)) - l.start).within(0.0, l.len());
             // Deux images clés ne se croisent pas : l'ordre reste celui qu'on voit.
             let lo = if i > 0 { times[i - 1] + 0.02 } else { 0.0 };
             let hi = times.get(i + 1).map_or(l.len(), |n| n - 0.02);
-            let v = v.clamp(lo, hi.max(lo));
+            let v = v.within(lo, hi.max(lo));
             app.doc.sel = Some(id);
             change = Some(Box::new(move |l| {
                 for p in Prop::ALL {

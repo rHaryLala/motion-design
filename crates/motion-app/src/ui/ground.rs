@@ -1,5 +1,6 @@
 //! La ligne « Fond », sous les pistes : les scènes bout à bout, avec leur durée et leurs transitions.
 
+use motion_core::Within;
 use super::timeline::{Axis, nearest};
 use super::{dropped, hovering, passage, stage};
 use crate::app::{App, NO_CUT, Then, joint_name};
@@ -149,7 +150,7 @@ fn segment(app: &mut App, ui: &mut Ui, i: usize, zone: Rect, ax: Axis) -> Option
         app.doc.rewind();
         app.doc.project.scenes[i].set_duration(d);
         let p = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("durée de scène")));
-        stage::tag(&p, pos2(mouse.x.clamp(zone.left() + 30.0, zone.right() - 30.0), zone.top() - 12.0), &format!("{d:.2} s").replace('.', ","));
+        stage::tag(&p, pos2(mouse.x.within(zone.left() + 30.0, zone.right() - 30.0), zone.top() - 12.0), &format!("{d:.2} s").replace('.', ","));
     }
     if linked && seen.width() > 34.0 && bar.right() <= zone.right() {
         transition(app, ui, i, pos2(bar.right() - 15.0, bar.center().y - 1.0));
@@ -201,7 +202,7 @@ fn drops(app: &mut App, ui: &Ui, zone: Rect, ax: Axis) {
     let p = ui.painter();
     let say = |x: f32, s: &str| {
         let p = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("où sur le fond")));
-        stage::tag(&p, pos2(x.clamp(zone.left() + 110.0, (zone.right() - 110.0).max(zone.left() + 110.0)), zone.top() - 12.0), s);
+        stage::tag(&p, pos2(x.within(zone.left() + 110.0, (zone.right() - 110.0).max(zone.left() + 110.0)), zone.top() - 12.0), s);
     };
     let line = |t: f64| {
         let r = Rect::from_center_size(pos2(ax.x(t), zone.center().y), vec2(4.0, zone.height() - 4.0));

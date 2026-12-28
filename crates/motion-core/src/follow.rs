@@ -1,6 +1,7 @@
 //! Accrocher un calque à un objet d'une vidéo ou d'une photo : il garde sa place par rapport à lui,
 //! quoi qu'on fasse à l'image qui le porte.
 
+use crate::Within;
 use crate::center;
 use crate::geom::{Box2, Proj};
 use crate::label::LabelProps;
@@ -110,7 +111,7 @@ pub fn anchor(p: &Project, l: &Layer, t: f64) -> Option<Anchor> {
     let now = carrier(s, f, st);
     // Hors du passage montré, là où l'objet a été vu en dernier.
     let Some(v) = now.or_else(|| s.layers.iter().find(|l| l.id == f.on && carries(l))) else { return Some(middle) };
-    let vt = (st - v.start).clamp(0.0, (v.len() - 1e-6).max(0.0));
+    let vt = (st - v.start).within(0.0, (v.len() - 1e-6).max(0.0));
     let shot = moment(p, v, vt);
     let film = v.take().and_then(|_| p.videos.get(&asset(v)?));
     let far = |m: &&Mark| (m.at - shot.t).abs();
@@ -243,7 +244,7 @@ impl Project {
             let old = s.layers.iter().find(|l| l.id == f.on);
             let other = |x: &&Layer| !gone.contains(&x.id) && carries(x) && x.take().is_some() && asset(x) == old.and_then(asset);
             let heir = s.layers.iter().filter(|_| old.is_some_and(|o| o.take().is_some())).find(other);
-            let at = (t - l.start).clamp(0.0, l.len());
+            let at = (t - l.start).within(0.0, l.len());
             next.push((i, match heir {
                 Some(o) => Ok(o.id),
                 None => Err(anchor(self, l, at).unwrap()),

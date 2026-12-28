@@ -1,5 +1,6 @@
 //! La vidéo sous la fenêtre de retouche : ses images, la lecture, et quand agit chaque coup de pinceau.
 
+use motion_core::Within;
 use super::film;
 use super::retouch::{SIDE, State};
 use crate::app::App;
@@ -440,7 +441,7 @@ pub fn show(app: &mut App, ui: &mut Ui, s: &mut State) {
 
 fn bars(ui: &mut Ui, s: &mut State, strip: Rect, first: f64, long: f64) {
     let ctx = ui.ctx().clone();
-    let x_of = |t: f64| (strip.left() + ((t - first) / long) as f32 * strip.width()).clamp(strip.left(), strip.right());
+    let x_of = |t: f64| (strip.left() + ((t - first) / long) as f32 * strip.width()).within(strip.left(), strip.right());
     let (mut gone, mut goal, mut hot) = (None, None, None);
     ui.add_space(6.0);
     let list = ScrollArea::vertical().id_salt("traits").max_height(ROW * ROWS).min_scrolled_height(ROW * ROWS);

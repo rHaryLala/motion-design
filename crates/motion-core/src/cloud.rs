@@ -1,5 +1,6 @@
 //! La traversée : la caméra d'une scène avance, et ses calques en profondeur grossissent, se troublent puis sortent.
 
+use crate::Within;
 use crate::camera::Eye;
 use crate::geom::Proj;
 use crate::model::*;
@@ -195,7 +196,7 @@ pub fn seat(i: usize, ratio: f32, w: f32, h: f32) -> (Vec2, Vec2) {
     // La carte s'écarte jusqu'à laisser voir le milieu : grossie, elle l'évitera encore.
     let free = vec2(size.x / 2.0 + hole(w, h).x, size.y / 2.0 + hole(w, h).y);
     let push = (free.x / x.abs().max(1.0)).min(free.y / y.abs().max(1.0)).max(1.0);
-    let keep = |v: f32, push: f32, most: f32| (v * push).clamp(-most, most).round();
+    let keep = |v: f32, push: f32, most: f32| (v * push).within(-most, most).round();
     (vec2(w / 2.0 + keep(x, push, w / 2.0), h / 2.0 + keep(y, push, h / 2.0)), size)
 }
 

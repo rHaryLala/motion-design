@@ -1,6 +1,7 @@
 //! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
 //! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
 
+use motion_core::Within;
 use crate::nest::Outer;
 use crate::many::{Bundle, With};
 use crate::swap::{Fit, Trial};
@@ -448,10 +449,17 @@ impl Doc {
         if self.inside() { self.kept.as_ref() != Some(&self.project) } else { self.project != self.saved }
     }
 
+    #[cfg(test)]
     pub fn mark_saved(&mut self, path: PathBuf) {
         self.path = Some(path);
         self.kept = self.inside().then(|| self.project.clone());
         self.settle_saved();
+    }
+
+    /// Le fichier contient `whole` ; on a peut-être continué à travailler pendant qu'il s'écrivait.
+    pub fn mark_written(&mut self, path: PathBuf, whole: Project) {
+        self.kept = (self.inside() && *self.full() == whole).then(|| self.project.clone());
+        (self.path, self.saved) = (Some(path), whole);
     }
 
     /// Le film tel qu'il est maintenant est celui du fichier.
@@ -614,7 +622,7 @@ impl Doc {
             None => self.project.assets.get(&i.asset).cloned(),
             Some(take) => {
                 let v = self.project.videos.get(&i.asset)?;
-                let x = (now - l.start).clamp(0.0, l.len());
+                let x = (now - l.start).within(0.0, l.len());
                 v.sketch(take.shot(x, v.duration), 1.0).or_else(|| v.poster().cloned())
             }
         }
@@ -630,7 +638,7 @@ impl Doc {
         let (mut sum, mut n) = ([0u32; 3], 0);
         for q in y - r..=y + r {
             for p in x - r..=x + r {
-                let at = (p.clamp(0, w - 1) as u32, q.clamp(0, h - 1) as u32);
+                let at = (p.within(0, w - 1) as u32, q.within(0, h - 1) as u32);
                 let c = a.image.pixel(at.0, at.1)?.demultiply();
                 if c.alpha() > 128 {
                     [c.red(), c.green(), c.blue()].iter().zip(&mut sum).for_each(|(c, s)| *s += *c as u32);
@@ -662,7 +670,7 @@ impl Doc {
     pub fn footage_at(&self, id: u64, t: f64) -> Option<f64> {
         let l = self.scene().layer(id)?;
         let take = l.take()?;
-        Some(take.source((t - l.start).clamp(0.0, l.end - l.start), self.footage(id)?.0.duration))
+        Some(take.source((t - l.start).within(0.0, l.end - l.start), self.footage(id)?.0.duration))
     }
 
     pub fn set_touches(&mut self, id: u64, touches: Vec<Touch>) {
@@ -799,7 +807,7 @@ impl Doc {
         let mut stop = end;
         if matches!(e, Element::Banner(_)) {
             // Un nom reste cinq secondes à l'image, puis repart. Près de la fin, il commence un peu plus tôt.
-            start = t.clamp(0.0, (end - BANNER / 2.0).max(0.0));
+            start = t.within(0.0, (end - BANNER / 2.0).max(0.0));
             stop = (start + BANNER).min(end);
         }
         // Un texte porte son contenu comme nom, et le suivra quand on l'écrira.
@@ -828,7 +836,7 @@ impl Doc {
             // Sur une vidéo en hauteur, le bas de l'image est pris par les boutons des réseaux.
             let (mx, my) = (w * 0.05, if h > w { h * 0.2 } else { h * 0.08 });
             let p = at.map_or(vec2(mx, h - my - a.y1), |p| {
-                let keep = |v: f32, lo: f32, hi: f32| v.clamp(lo.min(hi), hi);
+                let keep = |v: f32, lo: f32, hi: f32| v.within(lo.min(hi), hi);
                 let m = u * 0.04;
                 vec2(keep(p.x - (a.x0 + a.x1) / 2.0, m - a.x0, w - m - a.x1), keep(p.y, m - a.y0, h - m - a.y1))
             });
@@ -845,7 +853,7 @@ impl Doc {
         // Un texte lâché trop près d'un bord est ramené dans l'image : coupé, il ne se lirait pas.
         if matches!(l.kind, Kind::Text(_)) {
             let a = motion_core::scene::content_area(&l, 0.0);
-            let keep = |v: f32, lo: f32, hi: f32, max: f32| if hi - lo <= max { v.clamp(-lo, max - hi) } else { v };
+            let keep = |v: f32, lo: f32, hi: f32, max: f32| if hi - lo <= max { v.within(-lo, max - hi) } else { v };
             l.pos.v = vec2(keep(l.pos.v.x, a.x0, a.x1, w), keep(l.pos.v.y, a.y0, a.y1, h));
         }
         // Un décor se range derrière tout le reste, pour ne rien cacher.
@@ -1256,7 +1264,7 @@ impl Doc {
             let mut new = s.clone();
             match edge {
                 Edge::Start => new.trim_start(t, total),
-                Edge::End => new.len = (t - s.start).clamp(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND))),
+                Edge::End => new.len = (t - s.start).within(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND))),
             }
             new.trimmed();
             new.recut(&a);
@@ -1287,13 +1295,13 @@ impl Doc {
         } else if let Some(l) = self.layer_mut() {
             if !l.locked {
                 let len = l.len();
-                l.start = (start - from).clamp(0.0, (dur - len).max(0.0));
+                l.start = (start - from).within(0.0, (dur - len).max(0.0));
                 l.end = l.start + len;
             }
         } else if let Some(s) = self.sound().cloned() {
             match s.struck() {
-                Some(hit) => self.strike(s.id, (hit + start - a).clamp(0.0, video)),
-                None => self.sound_mut(s.id).unwrap().start = start.clamp(0.0, (video - MIN_SOUND).max(0.0)),
+                Some(hit) => self.strike(s.id, (hit + start - a).within(0.0, video)),
+                None => self.sound_mut(s.id).unwrap().start = start.within(0.0, (video - MIN_SOUND).max(0.0)),
             }
         } else if let Some(s) = self.shown().filter(|_| !self.captions_locked()) {
             self.project.move_caption(s.id, s.piece, start);
@@ -1426,7 +1434,7 @@ impl Doc {
         let with = self.project.sounds.iter().filter(|s| s.cue.is_some_and(|c| on.contains(&c.on)));
         let sounds = with.filter_map(|s| Some((s.clone(), self.project.audios.get(&s.audio)?.clone()))).collect();
         let on = l.follow.as_ref().and_then(|f| self.media_of(self.scene().layer(f.on)?));
-        let place = follow::anchor(&self.project, &l, (now - l.start).clamp(0.0, l.len()));
+        let place = follow::anchor(&self.project, &l, (now - l.start).within(0.0, l.len()));
         let tie = on.zip(place).map(|(media, at)| Tie { media, at });
         self.clipboard = Some(Clip::Layer(l, media, sounds, tie));
         Some(name)
@@ -1701,7 +1709,7 @@ impl Doc {
     pub fn add_cue(&mut self, a: Arc<Audio>, hit: f64, on: Option<Hook>, at: f64) -> u64 {
         let audio = self.keep_audio(a.clone());
         let id = self.project.new_id();
-        let at = at.clamp(0.0, (self.project.duration() - MIN_SOUND).max(0.0));
+        let at = at.within(0.0, (self.project.duration() - MIN_SOUND).max(0.0));
         let mut s = Sound::cue(id, audio, &a, hit, at);
         s.cue.iter_mut().for_each(|c| c.on = on);
         self.project.sounds.push(s);
@@ -1733,11 +1741,11 @@ impl Doc {
 
     /// Fait tomber le moment fort d'un bruitage à l'instant `t` de la vidéo. Attaché, il le reste, avec un décalage.
     pub fn strike(&mut self, id: u64, t: f64) {
-        let t = t.clamp(0.0, self.project.duration());
+        let t = t.within(0.0, self.project.duration());
         let base = self.sound_mut(id).and_then(|s| s.cue?.on).and_then(|h| self.project.moment(h));
         let Some(s) = self.sound_mut(id) else { return };
         match (base, &mut s.cue) {
-            (Some(base), Some(c)) => c.nudge = (t - base).clamp(-cue::NUDGE, cue::NUDGE),
+            (Some(base), Some(c)) => c.nudge = (t - base).within(-cue::NUDGE, cue::NUDGE),
             _ => s.strike(t),
         }
         self.project.place_cues();

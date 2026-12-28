@@ -1,5 +1,6 @@
 //! Vidéos dans l'interface : bande d'images et réglages du calque.
 
+use motion_core::Within;
 use super::{captions, care};
 use super::inspector::{At, num, section, volume};
 use crate::app::App;
@@ -34,10 +35,10 @@ pub fn frame(app: &mut App, v: &Arc<Video>, t: f64, height: f32) -> Option<Textu
 pub fn strip(app: &mut App, p: &Painter, v: &Arc<Video>, seen: Rect, zero: f32, rate: f64, map: impl Fn(f64) -> f64) {
     let ratio = v.width as f32 / v.height as f32;
     let h = seen.height();
-    let step = (h * ratio).clamp(h * 1.25, h * 2.4);
+    let step = (h * ratio).within(h * 1.25, h * 2.4);
     let cell = (step as f64 * rate).max(1e-3);
     // Les instants sont arrondis : en zoomant ou en tirant un bord, les mêmes vignettes resservent.
-    let grid = 2f64.powf((cell / 2.0).log2().floor()).clamp(1.0 / 16.0, 64.0);
+    let grid = 2f64.powf((cell / 2.0).log2().floor()).within(1.0 / 16.0, 64.0);
     // L'image remplit sa case : on rogne ce qui dépasse.
     let (k, m) = ((step / h / ratio).min(1.0) / 2.0, (ratio * h / step).min(1.0) / 2.0);
     let uv = Rect::from_min_max(pos2(0.5 - k, 0.5 - m), pos2(0.5 + k, 0.5 + m));
@@ -45,7 +46,7 @@ pub fn strip(app: &mut App, p: &Painter, v: &Arc<Video>, seen: Rect, zero: f32, 
     let mut i = ((p.clip_rect().left() - zero) / step).floor();
     while zero + i * step < p.clip_rect().right() {
         let q = Rect::from_min_size(pos2(zero + i * step, seen.top()), vec2(step, h));
-        let t = ((map((i as f64 + 0.5) * cell) / grid).round() * grid).clamp(0.0, v.duration);
+        let t = ((map((i as f64 + 0.5) * cell) / grid).round() * grid).within(0.0, v.duration);
         // Une vidéo verticale dépasse en hauteur : il lui faut une vignette plus grande.
         if let Some(tex) = frame(app, v, t, h.max(step / ratio)) {
             p.image(tex.id(), q, uv, Color32::WHITE);
@@ -290,7 +291,7 @@ fn action(app: &mut App, ui: &mut Ui, v: &Arc<Video>, t: &Take, len: f64) -> Opt
     let at = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked());
     let moved = at.map(|m| from + ((m.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64 * long);
     let shown = ramp.shown_at(from, to);
-    let u = moved.unwrap_or(shown).clamp(from, to);
+    let u = moved.unwrap_or(shown).within(from, to);
     let x = r.left() + ((u - from) / long) as f32 * r.width();
     let hot = resp.hovered() || resp.dragged();
     // Après une coupe, le ralenti peut être dans l'autre morceau.
@@ -306,7 +307,7 @@ fn action(app: &mut App, ui: &mut Ui, v: &Arc<Video>, t: &Take, len: f64) -> Opt
         RampKind::Pulses => "au ralenti",
     };
     let g = p.layout_no_wrap(name.into(), FontId::new(11.0, bold()), ink);
-    let left = (x - g.size().x / 2.0).clamp(r.left(), r.right() - g.size().x);
+    let left = (x - g.size().x / 2.0).within(r.left(), r.right() - g.size().x);
     p.galley(pos2(left, r.bottom() - 13.0), g, ink);
     if resp.dragged() {
         zoom(app, ui, v, u, pos2(x, r.top()));
@@ -326,7 +327,7 @@ fn zoom(app: &mut App, ui: &Ui, v: &Arc<Video>, u: f64, foot: Pos2) {
     if let Some(tex) = ready.or_else(|| ui.data(|d| d.get_temp::<TextureHandle>(id))) {
         let screen = ui.ctx().content_rect().shrink(8.0);
         let size = vec2(h * ratio, h);
-        let x = (foot.x - size.x / 2.0).clamp(screen.left(), screen.right() - size.x);
+        let x = (foot.x - size.x / 2.0).within(screen.left(), screen.right() - size.x);
         let q = Rect::from_min_size(pos2(x, (foot.y - size.y - 10.0).max(screen.top())), size);
         let p = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, id));
         p.rect_filled(q.expand(3.0), 6, Color32::from_black_alpha(230));
@@ -365,7 +366,7 @@ fn window(app: &mut App, ui: &mut Ui, v: &Arc<Video>, t: &mut Take, len: f64) {
         let grab = ui.data(|d| d.get_temp(resp.id)).filter(|_| resp.dragged()).unwrap_or(q.width() / 2.0);
         if let Some(m) = resp.interact_pointer_pos() {
             let hi = (total - if t.looped { 0.2 } else { long }).max(0.0);
-            t.move_to((((m.x - grab - film.left()) / film.width()) as f64 * total).clamp(0.0, hi), total);
+            t.move_to((((m.x - grab - film.left()) / film.width()) as f64 * total).within(0.0, hi), total);
         }
     }
     resp.widget_info(|| WidgetInfo::labeled(Role::Slider, true, "Passage de la vidéo"));

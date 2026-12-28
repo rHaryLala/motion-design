@@ -3,6 +3,7 @@
 //! Le film est fait de scènes bout à bout, mais on ne voit qu'une timeline. Un calque déplacé change de scène
 //! tout seul ; à cheval sur deux, il passe dans la partie qui couvre tout le film.
 
+use motion_core::Within;
 use crate::doc::{Doc, Media};
 use motion_core::captions::Edge;
 use motion_core::{Kind, Layer, Project, WHOLE, follow, scene};
@@ -240,7 +241,7 @@ impl Doc {
         let to = from + self.project.part(part).duration;
         let l = self.project.layer(id).unwrap();
         let (a, b) = (from + l.start, from + l.end);
-        let mut t = if edge == Edge::Start { t.clamp(0.0, b - 0.1) } else { t.max(a + 0.1) };
+        let mut t = if edge == Edge::Start { t.within(0.0, b - 0.1) } else { t.max(a + 0.1) };
         let out = part != WHOLE && (t < from - TOUCH || t > to + TOUCH && part != last);
         // Rien devant lui : il peut passer par-dessus la scène voisine sans que l'image change ici.
         let i = self.project.part(part).index_of(id).unwrap();
@@ -250,7 +251,7 @@ impl Doc {
             self.hold_rows(&all, |p| p == part || p == WHOLE);
             self.shift_part(id, WHOLE);
         } else if out {
-            t = t.clamp(from, to);
+            t = t.within(from, to);
         }
         if edge == Edge::End {
             make_room(&mut self.project, t);
@@ -308,7 +309,7 @@ impl Doc {
         let from = self.project.scene_start(self.scene);
         let video = self.scene().layer(id).is_some_and(|l| self.video_of(l).is_some());
         let last = from + self.scene().duration - if video { 0.0 } else { STAY };
-        let t = t.clamp(from, last.max(from));
+        let t = t.within(from, last.max(from));
         self.lay_clip(id, t, self.over(id, t, video));
     }
 

@@ -190,7 +190,7 @@ fn under(look: &Look, b: &Block, (w, h): (u32, u32), page: Transform, place: Tra
     static KEPT: Mutex<Vec<(Key, Pixmap)>> = Mutex::new(Vec::new());
     let key: Key = (b.layout.clone(), [look.outline, look.shadow, look.band, b.em * k], (w, h), page, place);
     let same = |o: &Key| Arc::ptr_eq(&o.0, &key.0) && (&o.1, &o.2, &o.3, &o.4) == (&key.1, &key.2, &key.3, &key.4);
-    if let Some((_, pm)) = KEPT.lock().unwrap().iter().find(|e| same(&e.0)) {
+    if let Some((_, pm)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| same(&e.0)) {
         return Some(pm.clone());
     }
     let (em, whole) = (b.em, b.layout.whole.first()?);
@@ -216,7 +216,7 @@ fn under(look: &Look, b: &Block, (w, h): (u32, u32), page: Transform, place: Tra
     if look.outline > 0.0 {
         line(&mut pm, &whole.path, edge, place);
     }
-    let mut kept = KEPT.lock().unwrap();
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if kept.len() >= 8 {
         kept.remove(0);
     }

@@ -1,6 +1,7 @@
 //! Reboucher une photo derrière son sujet : le trou se remplit avec des morceaux du décor alentour, du plus
 //! grossier au plus fin. C'est deviné, mais crédible sur la bande qui se découvre quand la caméra bouge.
 
+use crate::Within;
 use super::Mask;
 use tiny_skia::Pixmap;
 
@@ -335,7 +336,7 @@ impl Search<'_> {
     fn bord(&mut self) {
         let (w, h) = (self.l.w as isize, self.l.h as isize);
         let r = R as isize;
-        self.pad = (-r..h + r).flat_map(|y| (-r..w + r).map(move |x| (x, y))).map(|(x, y)| self.l.img[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize]).collect();
+        self.pad = (-r..h + r).flat_map(|y| (-r..w + r).map(move |x| (x, y))).map(|(x, y)| self.l.img[(y.within(0, h - 1) * w + x.within(0, w - 1)) as usize]).collect();
     }
 
     /// Cherche, pour chaque morceau : le voisin de celui d'à côté, ou un autre au hasard, de plus en plus près.
@@ -577,7 +578,7 @@ fn patch(img: &Pixmap, l: &Level, to: &[[i32; 2]], shift: &[Px]) -> Pixmap {
             s.spawn(move || {
                 for (j, o) in out.chunks_exact_mut(4).enumerate() {
                     let (x, y) = (j % fw, b * rows + j / fw);
-                    let (u, v) = (((x as f32 + 0.5) / kx - 0.5).clamp(0.0, (w - 1) as f32), ((y as f32 + 0.5) / ky - 0.5).clamp(0.0, (h - 1) as f32));
+                    let (u, v) = (((x as f32 + 0.5) / kx - 0.5).within(0.0, (w - 1) as f32), ((y as f32 + 0.5) / ky - 0.5).within(0.0, (h - 1) as f32));
                     let (x0, y0) = (u as usize, v as usize);
                     let (fu, fv) = (u - x0 as f32, v - y0 as f32);
                     let four = [(0, 0, (1.0 - fu) * (1.0 - fv)), (1, 0, fu * (1.0 - fv)), (0, 1, (1.0 - fu) * fv), (1, 1, fu * fv)];

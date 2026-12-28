@@ -1,6 +1,7 @@
 //! Les images d'un passage, en petit et compressées : on y revient autant de fois qu'il faut sans relire la vidéo.
 //! Celles d'un long passage attendent sur le disque, pour que sa longueur ne compte pas.
 
+use crate::Within;
 use super::super::decode::{Planes, Reader};
 use super::super::index::{Index, Tint};
 use super::super::light::squeeze;
@@ -51,7 +52,7 @@ pub struct Still {
 impl Still {
     /// Couleur entre quatre points. Hors de l'image, celle du bord.
     pub fn at(&self, x: f32, y: f32) -> [f32; 3] {
-        let (x, y) = (x.clamp(0.0, self.w as f32 - 1.001), y.clamp(0.0, self.h as f32 - 1.001));
+        let (x, y) = (x.within(0.0, self.w as f32 - 1.001), y.within(0.0, self.h as f32 - 1.001));
         let (i, j) = (x as usize, y as usize);
         let (u, v) = (x - i as f32, y - j as f32);
         let p = |i: usize, j: usize, c: usize| self.v[(j * self.w + i) * 3 + c] as f32;

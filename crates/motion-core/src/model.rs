@@ -1,5 +1,6 @@
 //! Le projet et ses calques, tels qu'ils sont enregistrés dans un fichier `.motion`.
 
+use crate::Within;
 use crate::anim::{Anim, Lerp};
 use crate::audio::{Audio, Sound};
 use crate::banner::BannerProps;
@@ -322,7 +323,7 @@ impl Echo {
     /// Haut et part visible de chaque copie d'un texte haut de `h`, de la plus proche à la plus lointaine :
     /// distances vers le haut, comptées depuis le haut du texte.
     pub(crate) fn rows(&self, h: f32) -> Vec<(f32, f32)> {
-        let cut = if self.cut.is_finite() { self.cut.clamp(*Self::CUTS.start(), *Self::CUTS.end()) } else { 0.68 };
+        let cut = if self.cut.is_finite() { self.cut.within(*Self::CUTS.start(), *Self::CUTS.end()) } else { 0.68 };
         let (mut up, mut part) = (0.0, 1.0);
         (0..self.count.min(*Self::COUNTS.end()))
             .map(|_| {
@@ -639,7 +640,7 @@ impl Take {
         let c = self.pace().course();
         let (start, x) = (c.screen(self.from), self.skip / self.speed + x);
         if looped {
-            c.file(start + x.rem_euclid(c.screen(total) - start)).clamp(self.from, total)
+            c.file(start + x.rem_euclid(c.screen(total) - start)).within(self.from, total)
         } else {
             c.file(start + x).min(total)
         }
@@ -698,7 +699,7 @@ impl Take {
 
     /// Change la fin de vidéo sans changer l'image du début.
     pub fn set_loop(&mut self, on: bool, total: f64) {
-        self.from = self.source(0.0, total).clamp(0.0, total);
+        self.from = self.source(0.0, total).within(0.0, total);
         (self.skip, self.looped) = (0.0, on);
     }
 
@@ -714,7 +715,7 @@ impl Take {
     fn sanitize(&mut self) {
         let ok = |v: f64| if v.is_finite() { v.clamp(-36_000.0, 36_000.0) } else { 0.0 };
         (self.from, self.skip) = (ok(self.from).max(0.0), ok(self.skip));
-        self.speed = if self.speed.is_nan() { 1.0 } else { self.speed.clamp(*SPEEDS.start(), *SPEEDS.end()) };
+        self.speed = if self.speed.is_nan() { 1.0 } else { self.speed.within(*SPEEDS.start(), *SPEEDS.end()) };
         self.ramp.iter_mut().for_each(Ramp::sanitize);
         self.volume.sane_level();
     }
@@ -1499,7 +1500,7 @@ impl Asset {
 
     /// Pentes de `level`, une de ses tailles.
     pub fn slopes(&self, level: &tiny_skia::Pixmap) -> Arc<Slopes> {
-        let mut all = self.slopes.lock().unwrap();
+        let mut all = self.slopes.lock().unwrap_or_else(|e| e.into_inner());
         all.entry(level.width()).or_insert_with(|| Arc::new(Slopes::of(level))).clone()
     }
 
@@ -2070,7 +2071,7 @@ impl Scene {
 
     /// Change la vitesse d'une vidéo longue de `total`.
     pub fn set_speed(&mut self, id: u64, speed: f64, total: f64) {
-        self.retime(id, total, |t| t.speed = speed.clamp(*SPEEDS.start(), *SPEEDS.end()));
+        self.retime(id, total, |t| t.speed = speed.within(*SPEEDS.start(), *SPEEDS.end()));
     }
 
     /// Fait varier la vitesse d'une vidéo longue de `total`, ou la rend constante.
@@ -2233,7 +2234,7 @@ impl Aspect {
 }
 
 fn sane(v: f32, r: std::ops::RangeInclusive<f32>) -> f32 {
-    if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0 }
+    if v.is_finite() { v.within(*r.start(), *r.end()) } else { 0.0 }
 }
 
 /// Remet dans leurs bornes les réglages d'un calque venu d'un fichier.
@@ -2494,7 +2495,7 @@ impl Project {
         let mut start = 0.0;
         for (i, s) in self.scenes.iter().enumerate() {
             if t < start + s.duration - 1e-9 || i + 1 == self.scenes.len() {
-                return Some((i, (t - start).clamp(0.0, s.duration)));
+                return Some((i, (t - start).within(0.0, s.duration)));
             }
             start += s.duration;
         }
@@ -2739,7 +2740,7 @@ impl Project {
         }
         let size = (self.width as f32, self.height as f32);
         for s in self.parts_mut() {
-            s.duration = if s.duration.is_finite() { s.duration.clamp(MIN_SCENE, 3600.0) } else { 5.0 };
+            s.duration = if s.duration.is_finite() { s.duration.within(MIN_SCENE, 3600.0) } else { 5.0 };
             s.travel = sane(s.travel, crate::cloud::TRAVELS);
             s.camera.iter_mut().for_each(Camera::sanitize);
             s.layers.iter_mut().for_each(|l| l.each_deep(&mut heal));

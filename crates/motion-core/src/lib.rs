@@ -46,7 +46,9 @@ pub mod voice;
 pub mod want;
 pub mod whole;
 pub mod wipe;
+mod within;
 
+pub use within::Within;
 pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
 pub use banner::{BannerProps, BannerStyle};

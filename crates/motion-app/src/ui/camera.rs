@@ -1,5 +1,6 @@
 //! La caméra de la scène : ses mouvements, sa mise au point, la vue de dessus, et sa ligne dans la timeline.
 
+use motion_core::Within;
 use super::inspector::{ease_grid, key_button, num, section};
 use super::timeline::{Axis, NAMES, nearest};
 use crate::app::App;
@@ -279,7 +280,7 @@ fn above(app: &mut App, ui: &mut Ui, lt: f64) {
     for l in s.layers.iter().filter(|l| l.visible && !l.still && l.follow.is_none()) {
         let (t, far) = (l.rest_time() - l.start, 1.0 + l.away);
         let b = content_area(l, t).mapped(&layer_proj(&app.doc.project, l, t));
-        let x = |v: f32| ((v - w / 2.0) / unit).clamp(-half * 1.08, half * 1.08) * far;
+        let x = |v: f32| ((v - w / 2.0) / unit).within(-half * 1.08, half * 1.08) * far;
         let full = covers(&app.doc.project, l, t);
         let name = if full && matches!(l.kind, Kind::Decor(_) | Kind::Shape(_)) { "Fond".into() } else { title(l) };
         bars.push((l.id, name, far, Rangef::new(x(b.x0), x(b.x1)), kind_color(&l.kind)));
@@ -341,7 +342,7 @@ fn above(app: &mut App, ui: &mut Ui, lt: f64) {
             let away = from - 1.0 - resp.total_drag_delta().unwrap_or_default().y / plan.k;
             // Le plan de l'image attire un peu.
             let away = if away.abs() < 3.0 / plan.k { 0.0 } else { (away * 100.0).round() / 100.0 };
-            moved = Some((*id, away.clamp(*AWAY.start(), *AWAY.end())));
+            moved = Some((*id, away.within(*AWAY.start(), *AWAY.end())));
         }
         resp.widget_info(|| WidgetInfo::slider(true, (*far - 1.0) as f64 * 100.0, format!("Profondeur de {name}")));
     }
@@ -397,7 +398,7 @@ pub fn depth(ui: &mut Ui, l: &mut Layer) {
     switch(ui, "Fixe devant la caméra", &mut l.still);
     if !l.still {
         num(ui, "Distance", &mut l.away, AWAY.start() * 100.0..=AWAY.end() * 100.0, 100.0, " %");
-        l.away = l.away.clamp(*AWAY.start(), *AWAY.end());
+        l.away = l.away.within(*AWAY.start(), *AWAY.end());
         ui.label(weak("0 % : à la distance de l'image. Plus : au loin. Moins : tout près.").size(12.0));
     }
 }

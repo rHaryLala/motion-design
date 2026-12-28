@@ -1,5 +1,6 @@
 //! L'apparence des sous-titres. Tailles et places sont des parts de l'image : elles valent pour tous les formats.
 
+use crate::Within;
 use super::cut::Room;
 use crate::geom::Box2;
 use crate::model::*;
@@ -153,7 +154,7 @@ impl Look {
     }
 
     pub(super) fn sanitize(&mut self) {
-        let sane = |v: &mut f32, lo: f32, hi: f32| *v = if v.is_finite() { v.clamp(lo, hi) } else { lo };
+        let sane = |v: &mut f32, lo: f32, hi: f32| *v = if v.is_finite() { v.within(lo, hi) } else { lo };
         sane(&mut self.size, *SIZES.start(), *SIZES.end());
         sane(&mut self.outline, 0.0, 0.4);
         for v in [&mut self.shadow, &mut self.band, &mut self.x, &mut self.y] {

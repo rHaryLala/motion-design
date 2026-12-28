@@ -4,6 +4,7 @@
 pub(crate) mod aac;
 mod mp4;
 
+use crate::Within;
 use crate::audio::{Mix, RATE, to_i16, wav};
 use crate::model::{Asset, Project};
 use crate::render::{Options, Quality, render};
@@ -323,7 +324,7 @@ fn frames<T: Send>(
     let cores = std::thread::available_parallelism().map_or(4, |c| c.get()) as u32;
     // En 4K, chaque image en cours occupe plusieurs dizaines de Mo.
     let cap = if o.width as u64 * o.height as u64 > 4_000_000 { 12 } else { 24 };
-    let workers = cores.clamp(1, cap).min(n);
+    let workers = cores.within(1, cap).min(n);
     let _pass = Pass::new(p, fps, n, workers);
     let stop = AtomicBool::new(false);
     std::thread::scope(|sc| {

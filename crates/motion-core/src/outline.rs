@@ -1,5 +1,6 @@
 //! Les traits d'une image : son contour, et la limite entre ses couleurs. De quoi la dessiner au crayon.
 
+use crate::Within;
 use crate::Color;
 use crate::geom::trim;
 use tiny_skia::{Path, PathBuilder, Pixmap, Transform};
@@ -68,7 +69,7 @@ impl Outline {
                 let (mut votes, mid) = ([0u32; COLOURS + 1], line.len() / 2);
                 for p in line.iter().step_by((mid / 12).max(1)) {
                     for (dx, dy) in [(-3.0, 0.0), (3.0, 0.0), (0.0, -3.0), (0.0, 3.0)] {
-                        let (x, y) = ((p.0 + dx).clamp(0.0, w as f32 - 1.0), (p.1 + dy).clamp(0.0, h as f32 - 1.0));
+                        let (x, y) = ((p.0 + dx).within(0.0, w as f32 - 1.0), (p.1 + dy).within(0.0, h as f32 - 1.0));
                         votes[win(y as usize * w + x as usize)] += 1;
                     }
                 }
@@ -205,7 +206,7 @@ pub(crate) fn blur(v: &mut [f32], w: usize, h: usize, sigma: f32) {
     let r = (sigma * 1.73 - 0.5).max(0.5);
     let (n, edge) = (r.floor() as i32, r.fract());
     let line = |get: &dyn Fn(usize) -> f32, len: usize, out: &mut [f32]| {
-        let at = |i: i32| get(i.clamp(0, len as i32 - 1) as usize);
+        let at = |i: i32| get(i.within(0, len as i32 - 1) as usize);
         let mut sum: f32 = (-n..=n).map(at).sum();
         for (i, o) in out.iter_mut().enumerate().take(len) {
             let i = i as i32;

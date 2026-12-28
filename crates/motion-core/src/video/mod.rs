@@ -17,6 +17,7 @@ mod sway;
 mod trail;
 mod wipe;
 
+use crate::Within;
 pub use align::Homo;
 pub use align::Sim;
 pub use book::For;
@@ -845,8 +846,8 @@ fn lay_over(a: &Asset, to: &Homo) -> Arc<Asset> {
         for (x, d) in row.chunks_exact_mut(4).enumerate() {
             let (x, y) = (x as f64 + 0.5, y as f64 + 0.5);
             let z = m[6] * x + m[7] * y + m[8];
-            let u = (((m[0] * x + m[1] * y + m[2]) / z - 0.5) as f32).clamp(0.0, w as f32 - 1.001);
-            let v = (((m[3] * x + m[4] * y + m[5]) / z - 0.5) as f32).clamp(0.0, h as f32 - 1.001);
+            let u = (((m[0] * x + m[1] * y + m[2]) / z - 0.5) as f32).within(0.0, w as f32 - 1.001);
+            let v = (((m[3] * x + m[4] * y + m[5]) / z - 0.5) as f32).within(0.0, h as f32 - 1.001);
             let (i, j) = (u as usize, v as usize);
             let (u, v) = (u - i as f32, v - j as f32);
             let p = |k: usize, c: usize| from[k * 4 + c] as f32;

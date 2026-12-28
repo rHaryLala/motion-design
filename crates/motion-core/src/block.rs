@@ -6,6 +6,7 @@
 //!
 //! Pour dessiner et faire entendre, ses calques reprennent leur place dans la scène : voir [`Project::flat`].
 
+use crate::Within;
 use crate::model::*;
 use crate::scene::{self, View};
 use crate::geom::Box2;
@@ -52,7 +53,7 @@ impl Block {
     }
 
     pub(crate) fn sanitize(&mut self) {
-        let fine = |v: f32| if v.is_finite() { v.clamp(-1e5, 1e5) } else { 0.0 };
+        let fine = |v: f32| if v.is_finite() { v.within(-1e5, 1e5) } else { 0.0 };
         self.from = if self.from.is_finite() { self.from.clamp(0.0, 36_000.0) } else { 0.0 };
         self.pivot = vec2(fine(self.pivot.x), fine(self.pivot.y));
         self.area = self.area.map(fine);

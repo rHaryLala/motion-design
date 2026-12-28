@@ -1,6 +1,7 @@
 //! La caméra d'une scène, vue de l'éditeur : la poser, l'enlever, la conduire à la main, et ranger les calques en
 //! profondeur devant elle.
 
+use motion_core::Within;
 use crate::doc::Doc;
 use motion_core::camera::AWAY;
 use motion_core::geom::Box2;
@@ -97,7 +98,7 @@ impl Doc {
         let long = self.scene().duration;
         let Some(c) = &mut self.scene_mut().camera else { return };
         c.free(long);
-        c.path.set(lt.clamp(0.0, long), p.sane(), true);
+        c.path.set(lt.within(0.0, long), p.sane(), true);
     }
 
     /// Image clé de la caméra à cet instant, à un demi-pas d'image près.
@@ -115,7 +116,7 @@ impl Doc {
         let Some(old) = k.get(i).map(|k| k.t) else { return };
         let lo = i.checked_sub(1).map_or(0.0, |j| k[j].t + 0.02);
         let hi = k.get(i + 1).map_or(long, |n| n.t - 0.02);
-        k[i].t = if hi > lo { t.clamp(lo, hi) } else { old };
+        k[i].t = if hi > lo { t.within(lo, hi) } else { old };
     }
 
     /// Allure du chemin qui mène à l'image clé `i` de la caméra, et de celui qui en part.
@@ -132,7 +133,7 @@ impl Doc {
         let long = self.scene().duration;
         let Some(c) = &mut self.scene_mut().camera else { return };
         // Le premier calque net l'est dès le début.
-        let t = if c.focus.is_empty() { 0.0 } else { lt.clamp(0.0, (long - 0.1).max(0.0)) };
+        let t = if c.focus.is_empty() { 0.0 } else { lt.within(0.0, (long - 0.1).max(0.0)) };
         c.focus.retain(|f| (f.t - t).abs() > 0.05);
         c.focus.push(Focus { t, on });
         c.focus.sort_by(|a, b| a.t.total_cmp(&b.t));

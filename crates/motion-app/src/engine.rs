@@ -1,6 +1,7 @@
 //! Rendu de l'aperçu en arrière-plan. L'interface ne calcule jamais d'image elle-même :
 //! elle dit où en est la tête de lecture, et reprend la meilleure image disponible.
 
+use motion_core::Within;
 use eframe::egui::{self, ColorImage};
 use motion_core::{Layer, Project};
 use motion_core::want::{Want, wanted};
@@ -12,12 +13,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 /// L'aperçu ne dépasse jamais ce rythme : c'est assez fluide pour juger, et deux fois moins lourd.
 pub const MAX_FPS: u32 = 30;
 /// Mémoire réservée aux images déjà calculées.
-const BUDGET: usize = 700 << 20;
+const BUDGET: usize = 360 << 20;
 /// Images préparées en avance pendant la lecture.
 const AHEAD: u32 = 90;
 
 pub fn preview_fps(p: &Project) -> u32 {
-    p.fps.clamp(1, MAX_FPS)
+    p.fps.within(1, MAX_FPS)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +66,8 @@ struct State {
     later: Vec<(ThumbJob, Vec<Want>)>,
     done: Vec<(String, ColorImage)>,
     paused: bool,
+    /// Bras qui peuvent préparer d'avance à l'arrêt : le reste de l'ordinateur en a besoin aussi.
+    spare: usize,
     quit: bool,
 }
 
@@ -102,11 +105,25 @@ impl State {
         if !self.thumbs.is_empty() {
             return Some(Task::Thumb(0));
         }
-        if self.calm && !self.playing && !self.paused && self.project.is_some() && self.used() < BUDGET {
-            let next = self.fill.clone().find(|f| self.missing(*f));
-            return next.map(|frame| Task::Frame { rev: self.rev, frame, full: false });
+        if self.calm && !self.playing && !self.paused && self.project.is_some() && self.busy.len() < self.spare {
+            return self.ahead().map(|frame| Task::Frame { rev: self.rev, frame, full: false });
         }
         None
+    }
+
+    /// Image à préparer d'avance à l'arrêt : d'abord ce qui suit la tête de lecture, aussi loin que la réserve le permet,
+    /// puis ce qui précède, s'il reste de la place. Rien de ce qu'on range ne doit chasser une image demandée juste après,
+    /// sinon le travail ne finirait jamais.
+    fn ahead(&self) -> Option<u32> {
+        let size = self.cache.values().map(|i| i.width() * i.height() * 4).max()?.max(1);
+        // Les images en cours prendront aussi leur place.
+        let room = (BUDGET / size).saturating_sub(1) as u32;
+        let end = self.fill.end.min(self.frame.saturating_add(room));
+        let next = (self.frame.max(self.fill.start)..end).find(|f| self.missing(*f));
+        next.or_else(|| {
+            let full = self.used() + (self.busy.len() + 1) * size > BUDGET;
+            self.fill.clone().filter(|_| !full).find(|f| self.missing(*f))
+        })
     }
 
     fn used(&self) -> usize {
@@ -254,8 +271,9 @@ fn lock(s: &Shared) -> MutexGuard<'_, State> {
 
 impl Engine {
     pub fn new(ctx: &egui::Context) -> Engine {
-        let shared = Arc::new(Shared { state: Default::default(), wake: Condvar::new() });
         let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let state = Mutex::new(State { spare: (n / 3).clamp(1, 4), ..Default::default() });
+        let shared = Arc::new(Shared { state, wake: Condvar::new() });
         for _ in 0..n.saturating_sub(1).clamp(1, 10) {
             let (s, ctx) = (shared.clone(), ctx.clone());
             std::thread::spawn(move || work(&s, &ctx));
@@ -387,7 +405,7 @@ mod tests {
     use motion_core::{Aspect, templates};
 
     fn state() -> State {
-        let mut s = State { fast: 100, fine: 400, calm: true, ..Default::default() };
+        let mut s = State { fast: 100, fine: 400, calm: true, spare: 2, ..Default::default() };
         let reel = templates::ALL.iter().find(|t| t.name == "Reel affiches").unwrap();
         s.set_project(&(reel.build)(Aspect::Tall));
         s
@@ -452,6 +470,34 @@ mod tests {
         assert_eq!(s.pick(), Some(Task::Frame { rev, frame: n - 1, full: false }));
         s.busy.insert((rev, n - 1, false));
         assert_eq!(s.pick(), Some(Task::Frame { rev, frame: 0, full: false }));
+    }
+
+    #[test]
+    fn a_long_film_left_alone_ends_up_resting() {
+        let mut p = motion_core::Project::blank(Aspect::Wide);
+        p.scenes[0].duration = 120.0;
+        let mut s = State { fast: 960, fine: 960, calm: true, spare: 2, ..Default::default() };
+        s.set_project(&p);
+        (s.fill, s.frame) = (0..s.count(), 900);
+        let big = Arc::new(ColorImage::filled([960, 540], egui::Color32::RED));
+        let work = |s: &mut State| {
+            let mut n = 0;
+            while let Some(t) = s.pick() {
+                let Task::Frame { rev, frame, full } = t else { panic!() };
+                s.finish(rev, frame, full, big.clone(), Vec::new());
+                n += 1;
+                assert!(n < 2000, "la réserve se remplit et se vide sans fin");
+            }
+            assert!(s.used() <= BUDGET);
+            n
+        };
+        assert!(work(&mut s) > 60);
+        // Ce qui vient après la tête de lecture est prêt, et bouger d'un rien ne refait pas tout.
+        assert!((900..960).all(|f| s.cache.contains_key(&f)));
+        s.frame = 905;
+        assert!(work(&mut s) <= 10);
+        s.frame = 3590;
+        assert!(work(&mut s) > 0);
     }
 
     #[test]

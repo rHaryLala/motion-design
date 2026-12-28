@@ -4,6 +4,7 @@
 //! là où l'onde prolonge le mieux le grain précédent (méthode WSOLA). Seule la place des grains est calculée
 //! d'avance : le résultat se lit ensuite à partir de n'importe où.
 
+use crate::Within;
 use crate::audio::{Audio, RATE};
 use crate::ramp::Pace;
 use std::sync::Arc;
@@ -39,7 +40,7 @@ impl Paced {
             let old = *spots.last().unwrap() as usize;
             let (lo, hi) = ((want - SEEK).max(HOP as i64), (want + SEEK).min(mono.len() as i64 - HOP as i64));
             let spot = if lo >= hi || old + HOP > mono.len() {
-                want.clamp(0, mono.len() as i64)
+                want.within(0, mono.len() as i64)
             } else {
                 let n = COARSE as i64;
                 let model = &small[old / COARSE..(old + HOP) / COARSE];

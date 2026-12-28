@@ -2,6 +2,7 @@
 //! celle où il venait de se voir ; ce qui ne se voit jamais est inventé une fois pour toutes à partir des alentours,
 //! puis suit le sol. Un même point garde donc toujours la même source : rien ne scintille.
 
+use crate::Within;
 use super::super::decode::Reader;
 use super::super::index::{Index, Tint};
 use super::super::{SLACK, color, lock, threads};
@@ -121,8 +122,8 @@ pub struct Crop {
 
 impl Crop {
     fn cut(pm: &Pixmap, [x0, y0, x1, y1]: [i32; 4]) -> Crop {
-        let (x0, y0) = (x0.clamp(0, pm.width() as i32 - 1), y0.clamp(0, pm.height() as i32 - 1));
-        let (x1, y1) = (x1.clamp(x0 + 1, pm.width() as i32), y1.clamp(y0 + 1, pm.height() as i32));
+        let (x0, y0) = (x0.within(0, pm.width() as i32 - 1), y0.within(0, pm.height() as i32 - 1));
+        let (x1, y1) = (x1.within(x0 + 1, pm.width() as i32), y1.within(y0 + 1, pm.height() as i32));
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
         let mut v = Vec::with_capacity(w * h * 3);
         for y in y0..y1 {
@@ -144,9 +145,9 @@ impl Crop {
         let (i, j) = (i as i32, j as i32);
         let mut out = [0.0f32; 3];
         for (n, b) in b.iter().enumerate() {
-            let row = (j - 1 + n as i32).clamp(0, self.h as i32 - 1) as usize * self.w;
+            let row = (j - 1 + n as i32).within(0, self.h as i32 - 1) as usize * self.w;
             for (m, a) in a.iter().enumerate() {
-                let p = (row + (i - 1 + m as i32).clamp(0, self.w as i32 - 1) as usize) * 3;
+                let p = (row + (i - 1 + m as i32).within(0, self.w as i32 - 1) as usize) * 3;
                 let k = a * b;
                 (0..3).for_each(|c| out[c] += k * self.v[p + c] as f32);
             }
@@ -312,7 +313,7 @@ impl<'a> Job<'a> {
         let p = self.track.stands[i].map_or(self.track.blob.home(), |s| s.at);
         let (hw, hh) = (self.track.blob.size.0 / 2.0 * p.k + more, self.track.blob.size.1 / 2.0 * p.k + more);
         let (w, h) = (self.film.w as f32, self.film.h as f32);
-        [(p.x - hw).clamp(0.0, w), (p.y - hh).clamp(0.0, h), (p.x + hw).clamp(0.0, w), (p.y + hh).clamp(0.0, h)]
+        [(p.x - hw).within(0.0, w), (p.y - hh).within(0.0, h), (p.x + hw).within(0.0, w), (p.y + hh).within(0.0, h)]
     }
 
     /// Choisit les sources de l'image `i`, et rend ce qu'aucune ne montre.
@@ -340,7 +341,7 @@ impl<'a> Job<'a> {
             for n in 0..w * h {
                 if rest.v[n] > 0.0 {
                     let (x, y) = rest.node(n);
-                    let (x, y) = (x.clamp(0.5, self.film.w as f32 - 0.5), y.clamp(0.5, self.film.h as f32 - 0.5));
+                    let (x, y) = (x.within(0.5, self.film.w as f32 - 0.5), y.within(0.5, self.film.h as f32 - 0.5));
                     let (u, v) = way.to.map(x as f64, y as f64);
                     let t = self.trust(src, &way, u as f32, v as f32);
                     used |= t * rest.v[n] > 0.02;
@@ -643,7 +644,7 @@ struct Mend {
 impl Mend {
     fn look(&self, x: f32, y: f32) -> [f32; 3] {
         let at = |v: f32, n: usize| {
-            let v = (v / self.cell - 0.5).clamp(0.0, n as f32 - 1.0);
+            let v = (v / self.cell - 0.5).within(0.0, n as f32 - 1.0);
             (v as usize, (v as usize + 1).min(n - 1), v.fract())
         };
         let ((x0, x1, u), (y0, y1, v)) = (at(x - self.x, self.w), at(y - self.y, self.h));

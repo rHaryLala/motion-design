@@ -1,6 +1,7 @@
 //! Stabiliser une vidéo : la caméra qui tremble devient une caméra calme. On connaît son chemin d'une image à la
 //! suivante ; on en choisit un plus doux, et chaque image est redressée de l'un à l'autre au moment où elle se dessine.
 
+use crate::Within;
 use crate::center::extent;
 use crate::follow::moment;
 use crate::model::*;
@@ -141,7 +142,7 @@ fn calm(v: &[f64], s: f64) -> Vec<f64> {
         return v.to_vec();
     }
     let pad = (s * 3.0).ceil() as usize + 2;
-    let near = ((s * 2.0).ceil() as usize).clamp(3, v.len());
+    let near = ((s * 2.0).ceil() as usize).within(3, v.len());
     // Droite la plus proche des premières valeurs : la valeur au bout, et la pente vers l'intérieur.
     let line = |v: &mut dyn Iterator<Item = f64>| {
         let v: Vec<f64> = v.take(near).collect();
@@ -220,7 +221,7 @@ impl Leg<'_> {
         }).collect();
         let each: [Vec<f64>; 4] = std::array::from_fn(|i| calm(&even.iter().map(|p| p[i]).collect::<Vec<_>>(), slow / step));
         self.times.iter().map(|t| {
-            let x = ((t - from) / step).clamp(0.0, n as f64);
+            let x = ((t - from) / step).within(0.0, n as f64);
             let (i, f) = ((x as usize).min(n - 1), x);
             let f = f - i as f64;
             std::array::from_fn(|c| each[c][i] + (each[c][i + 1] - each[c][i]) * f)
@@ -270,7 +271,7 @@ impl Calm {
         while from < steps.len() {
             let to = (from + 1..steps.len()).find(|i| steps[*i].is_none()).unwrap_or(steps.len());
             let leg = Leg::new(&steps[from..to], &times[from..to], bow, tall);
-            let own = shown.start.clamp(from, to) - from..shown.end.clamp(from, to) - from;
+            let own = shown.start.within(from, to) - from..shown.end.within(from, to) - from;
             let fixed = if s.still && !own.is_empty() { leg.fixed(own.clone()) } else { None };
             still &= fixed.is_some() || own.is_empty();
             let s = if s.still { Steady { force: 1.0, ..*s } } else { *s };

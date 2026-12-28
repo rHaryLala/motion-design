@@ -1,5 +1,6 @@
 //! « Photo en profondeur » : le sujet d'une photo passe devant son décor rebouché, avec ou sans titre entre les deux.
 
+use motion_core::Within;
 use crate::doc::{Doc, Element, luma};
 use motion_core::camera::AWAY;
 use motion_core::scene::{content_area, covers, layer_proj};
@@ -217,7 +218,7 @@ impl Doc {
             x.size *= k;
         }
         let tall = one.h() * k;
-        let y = (top - tall * 0.12).clamp(h * 0.07 + tall / 2.0, (h * 0.9 - tall / 2.0).max(h * 0.5));
+        let y = (top - tall * 0.12).within(h * 0.07 + tall / 2.0, (h * 0.9 - tall / 2.0).max(h * 0.5));
         l.pos = vec2(w / 2.0, y).into();
         l.fill = Fill::solid(if self.light_behind(back, y - tall / 2.0, y + tall / 2.0) { Color::hex(0x14161C) } else { Color::hex(0xFFFFFF) });
         let i = self.scene().index_of(id).unwrap();

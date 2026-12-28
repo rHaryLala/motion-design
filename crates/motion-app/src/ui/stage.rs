@@ -1,5 +1,6 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
+use motion_core::Within;
 use super::{group, captions, dropped, hovering};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::camera::Tool;
@@ -93,7 +94,7 @@ impl Cam {
         let q = Proj::unmap(&back, x, y);
         // Presque à l'horizon du plan, un pixel vaut des kilomètres.
         let far = 20.0 * (self.w + self.h);
-        (q.0.clamp(-far, far), q.1.clamp(-far, far))
+        (q.0.within(-far, far), q.1.within(-far, far))
     }
 
     /// Vrai si ce plan est celui de l'image, telle qu'on l'a composée.
@@ -345,7 +346,7 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
     let k = (inner.width() / w).min(inner.height() / h).max(0.01) * app.stage.zoom;
     let size = vec2(w * k, h * k);
     let limit = (size / 2.0 + inner.size() / 2.0 - Vec2::splat(60.0)).max(Vec2::ZERO);
-    app.stage.pan = app.stage.pan.clamp(-limit, limit);
+    app.stage.pan = app.stage.pan.min(limit).max(-limit);
     let canvas = Rect::from_center_size(inner.center() + app.stage.pan, size);
     app.stage.pixels = (size.x * app.ppp).round() as u32;
 
@@ -780,7 +781,7 @@ fn bubble(p: &Painter, at: Pos2, s: &str, room: Rect) {
     let g = p.layout_no_wrap(s, FontId::new(12.0, bold()), DARK);
     let r = Rect::from_center_size(at, g.size() + vec2(14.0, 6.0));
     let half = (r.size() / 2.0).min(room.size() / 2.0);
-    let r = Rect::from_center_size(at.clamp(room.min + half, room.max - half), r.size());
+    let r = Rect::from_center_size(at.min(room.max - half).max(room.min + half), r.size());
     p.rect_filled(r, 5, LIME);
     p.galley(r.min + vec2(7.0, 3.0), g, DARK);
 }
@@ -1056,7 +1057,7 @@ fn place_words(app: &mut App, cam: Cam, at: P, free: bool, p: &Painter) -> bool 
         }
         Some(Grab::Size { look, center, corner }) => {
             let far = |q: P| sub(q, *center).0.hypot(sub(q, *center).1);
-            let size = (look.size * far(at) / far(*corner).max(1.0)).clamp(*SIZES.start(), *SIZES.end());
+            let size = (look.size * far(at) / far(*corner).max(1.0)).within(*SIZES.start(), *SIZES.end());
             tag(p, cam.to_screen(at) + vec2(0.0, -26.0), &format!("{:.1} %", size * 100.0).replace('.', ","));
             Look { size, ..look.clone() }
         }

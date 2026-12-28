@@ -27,11 +27,17 @@ Là où ce guide dit Ctrl, appuie sur Cmd ; pour Alt, sur Option ; pour Suppr, s
 
 LES MISES À JOUR
 Le logiciel cherche tout seul une nouvelle version quand tu es connecté, et la télécharge pendant que tu travailles.
-Quand « Redémarrer pour mettre à jour » apparaît en haut, clique : il te propose d'enregistrer, puis rouvre ton projet
+Quand « Redémarrer pour mettre à jour » apparaît en haut, clique : il enregistre, puis rouvre ton projet
 avec la nouvelle version. Si tu ne cliques pas, elle sera prise la prochaine fois que tu ouvriras le logiciel.
 Seul ce qui a changé est téléchargé, en général une quinzaine de Mo. Hors ligne, rien ne change : tout marche pareil.
-Un seul Hetsika s'ouvre à la fois. Après « Redémarrer », ton projet revient comme tu l'as laissé, même pas enregistré.
+Un seul Hetsika s'ouvre à la fois. Après « Redémarrer », ton projet revient comme tu l'as laissé.
 Le bouton « ? » montre ta version, cherche tout de suite, ou arrête la recherche automatique.
+
+L'ENREGISTREMENT
+Tout s'enregistre tout seul, deux secondes après chaque changement. Rien à faire, et rien ne t'est demandé en quittant.
+Tes projets sont dans le dossier Hetsika de tes Vidéos (sur Mac : Films > Hetsika), et sur la page d'accueil.
+Le fichier porte le nom du projet, et le suit si tu le changes. En haut à droite, « Enregistré » ouvre un menu
+pour l'enregistrer ailleurs, montrer le fichier, ou revenir au projet tel qu'il était à l'ouverture.
 
 POUR COMMENCER
 1. Choisis un format, puis un modèle.

@@ -58,7 +58,7 @@ const KEYS: [(&str, &str); 17] = [
     ("Maj pendant un geste", "Sans aimantation ; rotation par 15°"),
     ("Ctrl+molette", "Zoomer sur l'image ou la timeline"),
     ("+  /  −  /  \\", "Agrandir, réduire, voir toute la timeline"),
-    ("Ctrl+S, Ctrl+I, Ctrl+M", "Enregistrer, importer, exporter"),
+    ("Ctrl+S, Ctrl+I, Ctrl+M", "Enregistrer tout de suite (sinon, cela se fait tout seul), importer, exporter"),
 ];
 
 /// Ce qu'on cherche, puis où c'est ici. Une ligne sans réponse est un titre.

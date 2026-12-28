@@ -1,5 +1,6 @@
 //! Les sons : leurs pistes en bas de la timeline, et leurs réglages à droite.
 
+use motion_core::Within;
 use super::inspector::{At, ease_grid, num, section, slide64, volume};
 use super::{captions, care, dropped, group, hovering, stage};
 use super::timeline::{Axis, nearest, stick, thinned};
@@ -84,11 +85,11 @@ fn pull(app: &App, ax: Axis, t: f64) -> Option<f64> {
 
 /// Un son de l'onglet tenu au-dessus de la piste : posé librement, avec l'aimant.
 fn land(app: &mut App, ui: &Ui, area: Rect, track: Rect, ax: Axis, item: Drag, at: Pos2) {
-    let t = if at.x > track.left() { ax.t(at.x).clamp(0.0, app.doc.project.duration()) } else { app.time };
+    let t = if at.x > track.left() { ax.t(at.x).within(0.0, app.doc.project.duration()) } else { app.time };
     let t = pull(app, ax, t).filter(|_| !ui.input(|i| i.modifiers.shift)).unwrap_or(t);
     let x = ax.x(t);
     ui.painter().vline(x, area.y_range(), Stroke::new(1.5, LIME));
-    let x = x.clamp(track.left() + 30.0, track.right() - 30.0);
+    let x = x.within(track.left() + 30.0, track.right() - 30.0);
     stage::tag(ui.painter(), pos2(x, area.top() + 10.0), &format!("{t:.2} s"));
     if dropped(ui, area, |_| true).is_some() {
         app.sound_item(item, Then::Put(None, t));
@@ -221,7 +222,7 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
     app.timeline.pulled |= body.dragged();
     if body.dragged() {
         let v = origin(ui, &body, hit) + moved(&body);
-        let v = snap(app, v).clamp(0.0, video);
+        let v = snap(app, v).within(0.0, video);
         app.doc.strike(id, v);
         note = Some(match base {
             Some(b) if (v - b).abs() < 0.005 => "Pile au bon moment".into(),
@@ -238,7 +239,7 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
             new.trim_start(origin(ui, &a, s.start) + moved(&a), total);
         } else if b.dragged() {
             let v = origin(ui, &b, end) + moved(&b);
-            new.len = (v - s.start).clamp(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND)));
+            new.len = (v - s.start).within(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND)));
         }
         if a.dragged() || b.dragged() {
             note = Some(format!("{:.2} s", new.len));
@@ -590,14 +591,14 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
         app.timeline.pulled = true;
         let v = origin(ui, &body, s.start) + moved(&body);
         let len = end - s.start;
-        new.start = stick(v, len, snap).unwrap_or(v).clamp(0.0, (video - MIN_SOUND).max(0.0));
+        new.start = stick(v, len, snap).unwrap_or(v).within(0.0, (video - MIN_SOUND).max(0.0));
     }
     // Un bord hors de l'écran n'a pas de poignée.
     let edge = |x: f32| Rect::from_center_size(pos2(x, r.center().y), vec2(10.0, ROW)).intersect(zone);
     let left = ui.interact(edge(bar.left()), k_left, sense);
     if body.double_clicked() && let Some(at) = body.interact_pointer_pos() {
         let f = app.frame_len();
-        let t = ((ax.t(at.x) / f).round() * f - s.start).clamp(0.0, end - s.start);
+        let t = ((ax.t(at.x) / f).round() * f - s.start).within(0.0, end - s.start);
         let v = s.volume.at(t);
         new.volume.put_key(t, v);
     }
@@ -609,7 +610,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     if right.dragged() {
         let v = origin(ui, &right, end) + moved(&right);
         let v = snap(v).unwrap_or(v);
-        new.len = (v - s.start).clamp(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND)));
+        new.len = (v - s.start).within(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND)));
     }
     if [&left, &right].iter().any(|h| h.hovered() || h.dragged()) {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -642,10 +643,10 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     let fade_out = (s.fade_out as f64).min(len);
     let b = knob(x_of(end - fade_out).min(bar.right() - 7.0), k_out, "Fondu de sortie");
     if a.dragged() {
-        new.fade_in = (origin(ui, &a, fade_in) + moved(&a)).clamp(0.0, len) as f32;
+        new.fade_in = (origin(ui, &a, fade_in) + moved(&a)).within(0.0, len) as f32;
     }
     if b.dragged() {
-        new.fade_out = (origin(ui, &b, fade_out) - moved(&b)).clamp(0.0, len) as f32;
+        new.fade_out = (origin(ui, &b, fade_out) - moved(&b)).within(0.0, len) as f32;
     }
     let note = match () {
         _ if body.dragged() || left.dragged() => Some(format!("{:.2} s", new.start)),
@@ -687,7 +688,7 @@ fn level(app: &mut App, ui: &Ui, p: &Painter, s: &Sound, dip: &Option<Anim<f32>>
         return None;
     }
     let line: Vec<Pos2> = (seen.left() as i32..=seen.right() as i32).step_by(2).map(|x| {
-        let t = (ax.t(x as f32) - s.start).clamp(0.0, len);
+        let t = (ax.t(x as f32) - s.start).within(0.0, len);
         pos2(x as f32, height_of(s.volume.at(t) * soft(t), bar))
     }).collect();
     p.add(egui::Shape::line(line, Stroke::new(1.5, if on { LIME } else { Color32::from_white_alpha(170) })));
@@ -714,7 +715,7 @@ fn level(app: &mut App, ui: &Ui, p: &Painter, s: &Sound, dip: &Option<Anim<f32>>
             let (dx, dy) = (if pull.x.abs() < 4.0 { 0.0 } else { pull.x }, if pull.y.abs() < 3.0 { 0.0 } else { pull.y });
             let lo = i.checked_sub(1).map_or(0.0, |j| s.volume.keys[j].t + 0.02);
             let hi = s.volume.keys.get(i + 1).map_or(len, |n| n.t - 0.02);
-            let t = (t + (dx / ax.px) as f64).clamp(lo, hi.max(lo));
+            let t = (t + (dx / ax.px) as f64).within(lo, hi.max(lo));
             let v = if dy == 0.0 { k.v } else { level_at(y + dy, bar) / soft(t).max(0.05) };
             // Le volume d'origine s'attrape facilement.
             let v = if dy != 0.0 && (v - 1.0).abs() < 0.07 { 1.0 } else { (v.min(2.0) * 100.0).round() / 100.0 };
@@ -808,7 +809,7 @@ fn fades(ui: &mut Ui, s: &mut Sound) {
 
 /// L'instant de ce son sous la tête de lecture.
 fn moment(app: &App, s: &Sound) -> At {
-    At { t: (app.time - s.start).clamp(0.0, s.len), rec: app.rec }
+    At { t: (app.time - s.start).within(0.0, s.len), rec: app.rec }
 }
 
 /// L'image clé de volume sous la tête de lecture : son allure, et de quoi la retirer.
@@ -960,7 +961,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             let mut skip = s.offset;
             if slide64(ui, "Sauter", &mut skip, 0.0, total - MIN_SOUND) {
                 // La fin du fichier ne bouge pas : on entend plus ou moins de musique.
-                s.len = (s.len - (skip - s.offset)).clamp(MIN_SOUND, total - skip);
+                s.len = (s.len - (skip - s.offset)).within(MIN_SOUND, total - skip);
                 s.offset = skip;
             }
             ui.label(weak("« Sauter » passe le début du fichier, une intro trop longue par exemple."));

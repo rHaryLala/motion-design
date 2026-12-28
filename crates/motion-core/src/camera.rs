@@ -3,6 +3,7 @@
 //! Une règle tient tout : caméra au repos, l'image est celle qu'on a composée à plat, quelle que soit la profondeur
 //! des calques. Un calque deux fois plus loin est deux fois plus grand ; seul le mouvement le trahit.
 
+use crate::Within;
 use crate::anim::{Anim, Ease, KEY_EPS, Key, Lerp};
 use crate::cloud::Lens;
 use crate::geom::{Box2, M3, Proj};
@@ -131,7 +132,7 @@ impl Pose {
 
     /// Une pose sans valeur folle ni démesurée.
     pub fn sane(self) -> Pose {
-        let f = |v: f32, m: f32| if v.is_finite() { v.clamp(-m, m) } else { 0.0 };
+        let f = |v: f32, m: f32| if v.is_finite() { v.within(-m, m) } else { 0.0 };
         let zoom = if self.zoom.is_finite() { self.zoom.clamp(0.3, 5.0) } else { 1.0 };
         let (pan, tilt, roll) = (f(self.pan, 80.0), f(self.tilt, 80.0), f(self.roll, 180.0));
         Pose { x: f(self.x, 5.0), y: f(self.y, 5.0), z: f(self.z, 5.0), pan, tilt, roll, zoom }
@@ -484,7 +485,7 @@ impl Scene {
         let known = |f: &&Focus| self.layer(f.on).is_some_and(|l| !self.ground(l).still);
         let far = |f: &Focus| {
             let l = self.ground(self.layer(f.on).unwrap());
-            let q = l.pos.at((lt - l.start).clamp(0.0, l.len()));
+            let q = l.pos.at((lt - l.start).within(0.0, l.len()));
             Eye::new(p, 1.0 + l.away, focal).distance(q.x - w / 2.0, q.y - h / 2.0)
         };
         let all: Vec<&Focus> = c.focus.iter().filter(known).collect();
@@ -516,7 +517,7 @@ impl Scene {
             for (x, y) in Box2::centered(w, h).corners() {
                 // Un coin qui regarde au-dessus de l'horizon ne tombe nulle part sur ce plan.
                 match inv.ahead(x, y) {
-                    Some(q) => b.add(q.0.clamp(wide.x0, wide.x1), q.1.clamp(wide.y0, wide.y1)),
+                    Some(q) => b.add(q.0.within(wide.x0, wide.x1), q.1.within(wide.y0, wide.y1)),
                     None => return wide,
                 }
             }
@@ -532,13 +533,13 @@ impl Scene {
         if on.still || c.idle(&p) && c.trembling() == 0.0 && c.keys(self.duration).iter().all(|k| k.v == Pose::default()) {
             return Some(Lens::FLAT);
         }
-        let far = 1.0 + on.away.clamp(*AWAY.start(), *AWAY.end());
+        let far = 1.0 + on.away.within(*AWAY.start(), *AWAY.end());
         let focal = w.max(h) * crate::scene::FOCAL;
         let mut e = Eye::new(&p, far, focal);
         if e.to.apply([0.0, 0.0, far * focal])[2] > GONE * focal {
             self.hide_edges(c, &p, &mut e, on, w, h);
         }
-        let q = on.pos.at((lt - on.start).clamp(0.0, on.len()));
+        let q = on.pos.at((lt - on.start).within(0.0, on.len()));
         let d = e.distance(q.x - w / 2.0, q.y - h / 2.0);
         if d <= GONE {
             return None;
@@ -573,7 +574,7 @@ impl Scene {
         let anchor = |lo: bool, hi: bool, a: f32, b: f32| match (lo, hi) {
             (true, false) => b,
             (false, true) => a,
-            (true, true) => 0f32.clamp(a, b),
+            (true, true) => 0f32.within(a, b),
             _ => (a + b) / 2.0,
         };
         let (ax, ay) = (anchor(on[0], on[2], b.x0, b.x1), anchor(on[1], on[3], b.y0, b.y1));
@@ -582,7 +583,7 @@ impl Scene {
             .max(more(on[2], need.x1 - ax, b.x1 - ax))
             .max(more(on[1], ay - need.y0, ay - b.y0))
             .max(more(on[3], need.y1 - ay, b.y1 - ay))
-            .clamp(1.0, MOST);
+            .within(1.0, MOST);
         e.size *= k;
         e.slip = ((1.0 - k) * ax * e.far, (1.0 - k) * ay * e.far);
     }
