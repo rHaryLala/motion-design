@@ -26,6 +26,7 @@ Demande : « ajouter un outil de stabilisation vidéo aussi ».
   proche (l'aligneur de « Effacer au pinceau »). On garde de quoi passer d'une image à la suivante : déplacement,
   rotation, taille, et ce que la perspective en dit. Travail par blocs fixes, pour que le résultat ne dépende pas de
   l'ordre des demandes ; rangé sur le disque comme les autres calculs. Un changement de plan coupe le chemin.
+- Une vidéo coupée en morceaux qui se suivent garde un seul chemin et un seul agrandissement : rien ne saute à la coupure.
 - **Chemin calme** (`steady.rs`) : pour chaque image, la caméra voulue est la moyenne, en cloche, de la place qu'elle avait
   juste avant et juste après, en suivant la tendance aux deux bouts. Là où il faudrait trop agrandir, le lissage se
   resserre, sans à-coup.

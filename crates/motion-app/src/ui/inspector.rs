@@ -525,6 +525,9 @@ fn layer(app: &mut App, ui: &mut Ui) {
                     }
                 });
                 section(ui, "Cadre", |ui| mount(ui, i, picture, at, &sw, &mut act));
+                if i.video.is_some() {
+                    section(ui, "Stabiliser", |ui| steadied(app, ui, &before, i));
+                }
                 section(ui, "Garder au centre", |ui| centered(app, ui, &before, i, &mut act));
                 section(ui, "Effacer au pinceau", |ui| erased(app, ui, i, &mut act));
                 section(ui, "Fond", |ui| background(app, ui, i, &sw, &mut act));
@@ -756,6 +759,38 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
         } else if let Some(f) = v.trail_progress(For::Preview) {
             progress(ui, "Suivi des coups de pinceau", f);
         }
+    }
+}
+
+/// Une vidéo qui tremble, rendue calme.
+fn steadied(app: &App, ui: &mut Ui, l: &Layer, i: &mut ImageProps) {
+    let note = |ui: &mut Ui, s: &str| ui.add(Label::new(weak(s).size(12.0)).wrap());
+    let mut on = i.steady.is_some();
+    if switch(ui, "Stabiliser la vidéo", &mut on) {
+        i.steady = on.then(motion_core::Steady::default);
+    }
+    let Some(s) = &mut i.steady else {
+        note(ui, "Filmée à la main, elle ne tremble plus. L'image est un peu agrandie, pour que ses bords ne se voient jamais.");
+        return;
+    };
+    segmented(ui, &mut s.still, &[(false, "Mouvement doux"), (true, "Plan fixe")]);
+    if !s.still {
+        num(ui, "Force", &mut s.force, 0.0..=100.0, 100.0, " %");
+        s.force = s.force.clamp(0.0, 1.0);
+    }
+    let Some(v) = app.doc.project.videos.get(&i.asset) else { return };
+    if let Some(e) = v.sway_error() {
+        ui.add(Label::new(RichText::new(e).color(REC)).wrap());
+    } else if let Some(c) = motion_core::steady::plan(&app.doc.project, l) {
+        // Ce que donne le réglage d'avant ce geste : l'image suivante le met à jour.
+        let was = matches!(&l.kind, Kind::Image(i) if i.steady.is_some_and(|s| s.still));
+        if was && !c.still {
+            ui.add(Label::new(RichText::new("La caméra bouge trop pour un plan fixe : son mouvement est seulement adouci.").color(TEXT).size(12.5)).wrap());
+        }
+        let more = ((c.zoom - 1.0) * 100.0).round();
+        note(ui, &if more < 1.0 { "Image presque pas agrandie.".into() } else { format!("Image agrandie de {more:.0} % pour cacher les bords.") });
+    } else if let Some(f) = v.sway_progress(For::Preview) {
+        progress(ui, "Étude de la caméra", f);
     }
 }
 
@@ -1449,6 +1484,7 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::Polaroid | Effect::Torn | Effect::Brush => matches!(&l.kind, Kind::Image(i) if i.mount.is_some()),
         Effect::Echo => l.text().is_some_and(|t| t.echo.is_some() || t.ticker != 0.0),
         Effect::Cut => matches!(&l.kind, Kind::Image(i) if !i.cut.is_none()),
+        Effect::Steady => matches!(&l.kind, Kind::Image(i) if i.steady.is_some()),
         Effect::Center => matches!(&l.kind, Kind::Image(i) if i.center.is_some()),
         Effect::Wipe => matches!(&l.kind, Kind::Image(i) if i.wipe.is_some()),
         Effect::Depth | Effect::Behind => matches!(&l.kind, Kind::Image(i) if i.back_of.is_some()),

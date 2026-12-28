@@ -374,8 +374,9 @@ impl App {
         let free = !down && self.retouch.is_none();
         let film = |l: &Layer, f: fn(&ImageProps) -> bool| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && f(i));
         let ties = p.layers().any(|l| l.follow.is_some() || film(l, |i| i.center.is_some()));
+        let shaky = p.layers().any(|l| film(l, |i| i.steady.is_some()));
         let wipes = p.layers().any(|l| film(l, |i| i.wipe.as_ref().is_some_and(|w| !w.is_idle())));
-        if free && (films || ties || wipes || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
+        if free && (films || ties || wipes || shaky || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
             let fps = preview_fps(p);
             let times = (0..p.frame_count(fps)).map(|i| i as f64 / fps as f64);
             for (id, ranks) in p.people(times.clone()) {
@@ -387,17 +388,21 @@ impl App {
             for (id, quests) in p.quests(times.clone()) {
                 p.videos[&id].find_paths(For::Preview, quests, Some(&light_dir()));
             }
+            for (id, spans) in p.shaken(times.clone()) {
+                p.videos[&id].find_sway(For::Preview, &spans, None, Some(&light_dir()));
+            }
             let watched = p.wiped(std::iter::once(self.time));
             for (id, list) in p.wiped(times) {
                 let start = watched[&id].first().map(|w| w.1.0);
                 p.videos[&id].find_wipes(For::Preview, list, start, Some(&light_dir()));
             }
-            self.cut_for = (films || ties || wipes).then(|| p.clone());
+            self.cut_for = (films || ties || wipes || shaky).then(|| p.clone());
         }
         let late = |v: &Arc<Video>| v.people_progress(For::Preview).or(v.trail_progress(For::Preview)).is_some();
         let busy = (films || ties) && p.videos.values().any(late)
             || ties && p.videos.values().any(|v| v.paths_progress(For::Preview).is_some())
-            || wipes && p.videos.values().any(|v| v.wipe_progress(For::Preview).is_some());
+            || wipes && p.videos.values().any(|v| v.wipe_progress(For::Preview).is_some())
+            || shaky && p.videos.values().any(|v| v.sway_progress(For::Preview).is_some());
         if busy && self.play.is_none() && self.retouch.is_none() {
             // Ce qu'on regarde passe en premier.
             for (id, ranks) in p.people(std::iter::once(self.time)) {
@@ -1093,6 +1098,10 @@ impl App {
                 }
             }
             Drag::Effect(e) if e.speed().is_some() => self.preview(rest, rest + 2.5),
+            Drag::Effect(Effect::Steady) => {
+                self.show = Some(&["Stabiliser"]);
+                self.say("La vidéo tremble moins. La force se règle à droite.");
+            }
             Drag::Effect(Effect::Center) => {
                 self.show = Some(&["Garder au centre"]);
                 self.say("Les personnes restent au milieu. Pour un autre sujet\u{a0}: « Choisir le sujet… » à droite.");

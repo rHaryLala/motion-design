@@ -242,6 +242,17 @@ puis « Caler les mots sur ce son ».
 Entre deux scènes, essaie les transitions « Glissé flou » et « Rond » (un rond grandit et remplit l'image).
 Code-barres, cercle pointillé, coins et cadre à poignées : onglet « Éléments », « Détails d'affiche ».
 
+STABILISER UNE VIDÉO QUI TREMBLE
+Onglet « Effets » : glisse « Stabiliser » sur une vidéo filmée à la main.
+Le logiciel étudie d'abord le mouvement de la caméra : quelques secondes pour une vidéo de dix secondes.
+« Mouvement doux » : la caméra avance toujours, sans trembler. « Force » règle à quel point.
+« Plan fixe » : comme posée sur un trépied, si la caméra est restée à peu près au même endroit. Si elle se déplace
+trop, le logiciel le dit et adoucit seulement son mouvement.
+L'image est un peu agrandie, pour que ses bords ne se voient jamais : à droite, tu vois de combien. Si c'est trop,
+baisse la force.
+Ta vidéo d'origine n'est jamais modifiée. Ce que l'effet ne peut pas corriger : une image floue parce que la caméra a
+bougé trop vite, et les vagues ou la foule quand elles remplissent toute l'image.
+
 GARDER UN SUJET AU CENTRE
 Onglet « Effets » : glisse « Garder au centre » sur une vidéo ou une photo. Une vidéo large posée en vertical
 remplit alors l'écran, et la personne filmée reste au milieu, même quand elle marche.

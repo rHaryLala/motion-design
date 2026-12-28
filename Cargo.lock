@@ -1512,7 +1512,7 @@ dependencies = [
 
 [[package]]
 name = "motion-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "directories",
@@ -1526,7 +1526,7 @@ dependencies = [
 
 [[package]]
 name = "motion-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "fdk-aac",
@@ -1550,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "motion-update"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "flate2",
  "memchr",
@@ -1564,7 +1564,7 @@ dependencies = [
 
 [[package]]
 name = "motion-voice"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "moxcms"

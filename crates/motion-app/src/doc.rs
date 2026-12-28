@@ -23,6 +23,8 @@ pub enum Effect {
     MotionBlur,
     Marker,
     Cut,
+    /// Une vidéo qui tremble devient calme.
+    Steady,
     /// Le sujet reste au milieu.
     Center,
     /// Efface ce qu'on peint.
@@ -41,7 +43,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 27] = [
+    pub const ALL: [(Effect, &'static str); 28] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -53,6 +55,7 @@ impl Effect {
         (Effect::Blur, "Flou"),
         (Effect::Marker, "Surligneur"),
         (Effect::Echo, "Mots découpés"),
+        (Effect::Steady, "Stabiliser"),
         (Effect::Center, "Garder au centre"),
         (Effect::Wipe, "Effacer au pinceau"),
         (Effect::Cut, "Supprimer le fond"),
@@ -94,7 +97,7 @@ impl Effect {
             Effect::Marker | Effect::Echo => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)) || matches!(k, Kind::Image(i) if i.video.is_none()),
-            Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
+            Effect::Steady | Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
             Effect::Depth | Effect::Behind => matches!(k, Kind::Image(i) if i.video.is_none()),
             _ => true,
         }
@@ -473,7 +476,7 @@ impl Doc {
                     Effect::Cut | Effect::Center | Effect::Wipe | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
                     Effect::Marker | Effect::Echo => "Cet effet s'applique à un texte",
                     Effect::Print | Effect::Mono | Effect::Depth | Effect::Behind => "Cet effet s'applique à une photo",
-                    e if e.paces() => "Cet effet s'applique à une vidéo",
+                    e if e == Effect::Steady || e.paces() => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
                 });
             }
@@ -1776,6 +1779,11 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
         // Le décor se rebouche en tâche de fond, et ce qu'on efface se peint : l'application s'en occupe.
         Effect::Depth | Effect::Behind | Effect::Wipe => {}
         Effect::Center | Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => {}
+        Effect::Steady => {
+            if let Kind::Image(i) = &mut l.kind {
+                i.steady.get_or_insert_default();
+            }
+        }
         Effect::Marker => {
             // Jaune sous un texte sombre ; sous un texte clair, une couleur où il se lit.
             let mut m = Marker::default();
@@ -1906,7 +1914,7 @@ mod tests {
             let mut d = doc();
             let id = d.insert(Element::Title, None, 0.0);
             let id = match e {
-                _ if e.paces() => d.import(Media::Video(video("ecran.mkv")), None, None, 0.0),
+                _ if e == Effect::Steady || e.paces() => d.import(Media::Video(video("ecran.mkv")), None, None, 0.0),
                 _ if e.suits(&d.layer().unwrap().kind) => id,
                 _ => d.insert(Element::Object(0), None, 0.0),
             };
@@ -1917,6 +1925,20 @@ mod tests {
             assert_eq!(d.apply(id, Drag::Effect(e), 0.0), None, "{name}");
             assert!(d.commit(), "{name} ne change rien");
         }
+    }
+
+    #[test]
+    fn a_film_is_steadied_and_a_photo_is_not() {
+        let mut d = doc();
+        let photo = d.insert(Element::Object(0), None, 0.0);
+        assert_eq!(d.apply(photo, Drag::Effect(Effect::Steady), 0.0), Some("Cet effet s'applique à une vidéo"));
+        let id = d.import(Media::Video(video("ecran.mkv")), None, None, 0.0);
+        d.apply(id, Drag::Effect(Effect::Steady), 0.0);
+        let own = |d: &mut Doc| if let Kind::Image(i) = &mut d.layer_mut().unwrap().kind { i.steady.as_mut().map(|s| (s.force = 0.8, *s).1) } else { None };
+        assert_eq!(own(&mut d), Some(Steady { force: 0.8, still: false }));
+        // Le glisser une seconde fois ne remet pas les réglages à zéro.
+        d.apply(id, Drag::Effect(Effect::Steady), 0.0);
+        assert_eq!(own(&mut d).unwrap().force, 0.8);
     }
 
     #[test]

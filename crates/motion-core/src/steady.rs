@@ -336,7 +336,18 @@ struct Span {
 }
 
 fn span(p: &Project, l: &Layer, take: &Take, v: &Video) -> Span {
-    let (from, to) = take.passage(extent(p, l), v.duration);
+    let (mut from, mut to) = take.passage(extent(p, l), v.duration);
+    // Une vidéo coupée en morceaux qui se suivent garde le même chemin et le même agrandissement : rien ne saute à la
+    // coupure.
+    let own_of = |l: &Layer| own(p, l).map(|(s, _, _, id)| (*s, id));
+    let mine = own_of(l);
+    let mut rest: Vec<(f64, f64)> = p.layers().filter(|o| o.id != l.id && own_of(o) == mine)
+        .filter_map(|o| Some(o.take()?.passage(extent(p, o), v.duration))).collect();
+    let near = 1.5 / v.rate();
+    while let Some(k) = rest.iter().position(|(a, b)| *a <= to + near && *b >= from - near) {
+        let (a, b) = rest.swap_remove(k);
+        (from, to) = (from.min(a), to.max(b));
+    }
     // Un ralenti, ou le flou de mouvement, peut aussi montrer l'image d'après.
     let ranks = |a: f64, b: f64| (v.rank(a.max(0.0)), v.rank((b + 1.1 / v.rate()).min(v.duration)));
     Span { shown: ranks(from, to), wide: ranks(from - AROUND, to + AROUND) }

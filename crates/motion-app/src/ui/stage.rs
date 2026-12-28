@@ -494,12 +494,15 @@ fn wait(app: &App, Sheet { part, lt, cam }: Sheet, p: &Painter) {
             tag_in(p, at, cam, &s);
         }
     }
-    // Ce qu'on cherche à garder au milieu, et ce qui s'efface.
+    // Ce qu'on stabilise, ce qu'on cherche à garder au milieu, et ce qui s'efface.
     for l in scene.layers.iter().filter(|l| l.active_at(lt)) {
         let Kind::Image(i) = &l.kind else { continue };
         let film = i.video.and_then(|_| d.videos.get(&i.asset));
         let photo = d.assets.get(&i.asset).filter(|_| i.video.is_none());
         let mut said = Vec::new();
+        if let Some(v) = film.filter(|_| i.steady.is_some()) {
+            said.extend(v.sway_progress(For::Preview).map(|f| format!("Stabilisation… {:.0} %", f * 100.0)));
+        }
         if let Some(c) = &i.center {
             let late = d.center_progress(l).or(photo.filter(|a| c.marks.is_empty() && !a.has_holes() && !a.mask_done()).map(|_| 0.0));
             match late {
@@ -630,6 +633,7 @@ fn picking(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bo
         let (x, y) = Proj::unmap(&inv, at.0, at.1);
         let size = app.doc.media_of(l)?.size();
         let (u, v) = motion_core::scene::picture_at(l, lt - l.start, size, (x, y))?;
+        let (u, v) = follow::original(&app.doc.project, l, lt - l.start, (u, v));
         app.doc.source_color(l, lt, u, v)
     });
     if let Some(c) = color {

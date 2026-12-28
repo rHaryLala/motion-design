@@ -145,6 +145,28 @@ fn what_is_attached_and_what_is_framed_follow_the_calm_picture() {
 }
 
 #[test]
+fn a_film_cut_in_two_does_not_jump() {
+    let mut p = project("tremble.mp4", at(0.7));
+    let (mut a, mut b) = (p.scenes[0].layers[0].clone(), p.scenes[0].layers[0].clone());
+    (a.end, b.start, b.id) = (1.2, 1.2, 2);
+    let Kind::Image(i) = &mut b.kind else { unreachable!() };
+    i.video.as_mut().unwrap().from = 1.2;
+    p.scenes[0].layers = vec![a, b];
+    study(&p);
+    let plan = |k: usize| steady::plan(&p, &p.scenes[0].layers[k]).unwrap();
+    assert_eq!(plan(0).zoom, plan(1).zoom);
+    let (_, calm) = track(&p);
+    let whole = project("tremble.mp4", at(0.7));
+    study(&whole);
+    assert!((calm - track(&whole).1).abs() < 0.05, "{calm}");
+    // Un morceau retiré au milieu : les deux autres vivent leur vie.
+    p.scenes[0].layers[0].end = 0.8;
+    study(&p);
+    let plan = |k: usize| steady::plan(&p, &p.scenes[0].layers[k]).unwrap();
+    assert_ne!(plan(0).zoom, plan(1).zoom);
+}
+
+#[test]
 fn a_slow_motion_stays_calm() {
     let mut p = project("tremble.mp4", at(0.5));
     let Kind::Image(i) = &mut p.scenes[0].layers[0].kind else { unreachable!() };

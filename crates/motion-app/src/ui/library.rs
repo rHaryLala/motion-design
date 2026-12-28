@@ -210,7 +210,7 @@ fn motion(app: &mut App, ui: &mut Ui) {
 fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
     let group_of = |e: Effect| match e {
-        Effect::Center | Effect::Wipe | Effect::Cut => 0,
+        Effect::Steady | Effect::Center | Effect::Wipe | Effect::Cut => 0,
         Effect::Marker | Effect::Echo => 2,
         Effect::Depth | Effect::Behind | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 3,
         e if e.paces() => 4,
@@ -418,7 +418,7 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         let p = p.clone();
         app.thumbs.get(&app.engine, &format!("{key}:{w}"), || (p, still(item), w))
     };
-    let moves = !matches!(item, Drag::Effect(e) if !matches!(e, Effect::Shine | Effect::Marker | Effect::Center | Effect::Wipe) && !e.paces())
+    let moves = !matches!(item, Drag::Effect(e) if !matches!(e, Effect::Shine | Effect::Marker | Effect::Steady | Effect::Center | Effect::Wipe) && !e.paces())
         && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Logo | Element::Title | Element::Text));
     if resp.hovered() && moves {
         let n = (p.duration() * FPS) as usize;
@@ -442,6 +442,7 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
     let tip = match item {
         Drag::Camera(m) => m.map_or(super::camera::FREE, |m| Move::ALL.iter().find(|x| x.0 == m).unwrap().2),
         Drag::Pass(k) => super::passage::tip(k),
+        Drag::Effect(Effect::Steady) => "Une vidéo filmée à la main ne tremble plus",
         Drag::Effect(Effect::Center) => "Une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran",
         Drag::Effect(Effect::Wipe) => "L'ombre d'un drone, un micro, une date : peins dessus, ça disparaît",
         _ => "",
@@ -475,6 +476,7 @@ fn still(item: Drag) -> f64 {
         }
         Drag::Effect(Effect::Shine) => 0.45,
         Drag::Effect(Effect::Center | Effect::Wipe) => 0.25,
+        Drag::Effect(Effect::Steady) => 0.17,
         Drag::Effect(Effect::Fast) => 0.27,
         _ => 0.9,
     }
@@ -571,6 +573,38 @@ fn placed(d: &mut Doc, asset: Arc<motion_core::Asset>, (x, y): (f32, f32), tall:
 
 fn keyed<T: Clone>(list: &[(f64, T)]) -> Vec<motion_core::Key<T>> {
     list.iter().map(|(t, v)| motion_core::Key { t: *t, v: v.clone(), ease: motion_core::Ease::Smooth }).collect()
+}
+
+/// Un paysage qui ne bouge pas, et le cadre qui tremblait autour avant de se poser.
+fn steadied(p: Project) -> Project {
+    let mut d = Doc::new(p, None);
+    let (w, h) = (TILE.0 * 3.0, TILE.1 * 3.0);
+    let [land, _] = templates::pair();
+    placed(&mut d, land, (0.5, 0.5), 1.35);
+    // Deux cadres qui tremblent s'effacent, le bon reste.
+    for (k, c) in [(1.0f32, 0xFFFFFF), (-0.8, 0xFFFFFF), (0.0, 0xD8F20A)] {
+        d.insert(Element::Shape(ShapeKind::Rect), None, 0.0);
+        let l = d.layer_mut().unwrap();
+        if let Kind::Shape(s) = &mut l.kind {
+            (s.size, s.radius) = (motion_core::vec2(w * 0.7, h * 0.7).into(), 8.0);
+        }
+        l.fill.mode = motion_core::FillMode::None;
+        l.stroke = Some(motion_core::Stroke { color: Color::hex(c), width: if k == 0.0 { 7.0 } else { 4.0 } });
+        (l.enter, l.exit) = (None, None);
+        l.pos = motion_core::vec2(w / 2.0, h / 2.0).into();
+        if k != 0.0 {
+            // Le tremblement s'éteint à la moitié.
+            let step = |i: usize| {
+                let (t, x) = (i as f64 * 0.085, i as f32);
+                (t, k * (1.0 - x / 10.0).max(0.0) * 26.0, (x * 1.9).cos(), (x * 2.7 + 1.0).sin())
+            };
+            let all: Vec<_> = (0..=10).map(step).collect();
+            l.pos.keys = keyed(&all.iter().map(|(t, z, x, y)| (*t, motion_core::vec2(w / 2.0 + z * x, h / 2.0 + z * y * 0.7))).collect::<Vec<_>>());
+            l.rot.keys = keyed(&all.iter().map(|(t, z, x, y)| (*t, z * 0.17 * (x + y))).collect::<Vec<_>>());
+            l.opacity.keys = keyed(&[(0.0, 0.75f32), (0.6, 0.6), (0.9, 0.0)]);
+        }
+    }
+    d.project
 }
 
 /// Une personne qui reste au milieu pendant que son décor défile.
@@ -732,6 +766,9 @@ fn demo(item: Drag) -> Project {
     }
     if item == Drag::Effect(Effect::Cut) {
         return cut_out(p);
+    }
+    if item == Drag::Effect(Effect::Steady) {
+        return steadied(p);
     }
     if item == Drag::Effect(Effect::Center) {
         return kept(p);
