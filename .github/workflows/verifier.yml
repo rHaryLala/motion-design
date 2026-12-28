@@ -1,0 +1,78 @@
+# Après une publication : installe ce qui est en ligne, comme chez quelqu'un, sur un vrai Windows et un vrai Mac, et vérifie
+# qu'une version plus ancienne y trouve sa mise à jour. Ne change rien à ce qui est publié.
+name: Vérifier la publication
+on:
+  workflow_run:
+    workflows: [Publier]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verifier
+  cancel-in-progress: true
+env:
+  SITE: https://github.com/${{ github.repository }}/releases/latest/download
+jobs:
+  windows:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'release' && github.event.workflow_run.conclusion == 'success')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release -p motion-update --bin paquet
+      - name: Installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL --retry 3 -o w.zip "$env:SITE/Hetsika-Windows.zip"
+          if ($LASTEXITCODE) { throw "téléchargement" }
+          Expand-Archive w.zip recu
+          Start-Process -Wait 'recu/Installer Hetsika.exe' /S
+          $exe = "$env:LOCALAPPDATA/Programs/Hetsika/Hetsika.exe"
+          Get-Item $exe
+          Get-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/Hetsika | Format-List DisplayName, DisplayVersion, InstallLocation
+          Get-ChildItem -Recurse -Filter 'Hetsika*.lnk' ([Environment]::GetFolderPath('Programs')), ([Environment]::GetFolderPath('Desktop')) | Tee-Object -Variable liens
+          if ($liens.Count -lt 2) { throw "raccourcis" }
+      - name: Trouver la mise à jour
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = "$env:LOCALAPPDATA/Programs/Hetsika/Hetsika.exe"
+          $env:HETSIKA_INSTALLE = $exe
+          ./target/release/paquet.exe chercher 1.0.0 versions
+          if ($LASTEXITCODE) { throw "pas de mise à jour" }
+          $neuf = Get-ChildItem -Recurse versions -Filter Hetsika.exe
+          if ((Get-FileHash $neuf).Hash -ne (Get-FileHash $exe).Hash) { throw "programme différent" }
+          "Le programme reçu est exactement celui de l'installateur."
+      - name: Désinstaller
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Process -Wait "$env:LOCALAPPDATA/Programs/Hetsika/Désinstaller.exe" /S
+          Start-Sleep 5
+          if (Test-Path "$env:LOCALAPPDATA/Programs/Hetsika/Hetsika.exe") { throw "programme resté" }
+          if (Test-Path HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/Hetsika) { throw "fiche restée" }
+  mac:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'release' && github.event.workflow_run.conclusion == 'success')
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release -p motion-update --bin paquet
+      - name: Installer
+        run: |
+          curl -fsSL --retry 3 -o h.dmg "$SITE/Hetsika-Mac.dmg"
+          hdiutil attach -quiet -nobrowse h.dmg
+          cp -R /Volumes/Hetsika/Hetsika.app /Applications/
+          codesign --verify --deep --strict /Applications/Hetsika.app
+          defaults read /Applications/Hetsika.app/Contents/Info CFBundleShortVersionString
+      - name: Trouver la mise à jour
+        run: |
+          HETSIKA_INSTALLE=/Applications/Hetsika.app/Contents/MacOS/Hetsika ./target/release/paquet chercher 1.0.0 versions
+          neuf=$(find versions -name Hetsika.app)
+          codesign --verify --deep --strict "$neuf"
+          diff -r /Applications/Hetsika.app "$neuf"
+          echo "L'application reçue est exactement celle de l'image disque."
+          open "$neuf"
+          sleep 20
+          pgrep -xl Hetsika

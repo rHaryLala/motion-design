@@ -186,6 +186,11 @@ impl Updater {
         }
     }
 
+    /// Cherche comme le ferait la version `now` : pour essayer une publication sans garder d'ancien programme.
+    pub fn at(self, now: Version) -> Updater {
+        Updater { now, ..self }
+    }
+
     pub fn state(&self) -> State {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

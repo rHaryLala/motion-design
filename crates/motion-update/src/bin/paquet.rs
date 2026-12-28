@@ -3,9 +3,10 @@
 //! `paquet liste <dossiers…>` : la liste des grosses données, pour `tools/donnees.txt`
 //! `paquet faire <version> <programme ou application> <fichier à lancer> <paquet>` : depuis la racine du projet
 //! `paquet annonce <version> <nouveautés> <mac=paquet> <windows=paquet>` : le texte de l'annonce
+//! `HETSIKA_INSTALLE=<programme installé> paquet chercher <version> <dossier>` : la mise à jour que recevrait cette version
 
 use motion_update::net::{News, Pack};
-use motion_update::{Version, pack};
+use motion_update::{State, Updater, Version, pack};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -36,7 +37,24 @@ fn main() -> Out {
             println!("{}", serde_json::to_string_pretty(&news)?);
             Ok(())
         }
+        ["chercher", v, dir] => seek(Version::read(v).ok_or("version ?")?, dir),
         _ => Err("voir le début de paquet.rs".into()),
+    }
+}
+
+/// Cherche, télécharge et prépare la mise à jour, avec les mêmes moyens que le logiciel. Échoue s'il n'y en a pas.
+fn seek(v: Version, dir: &str) -> Out {
+    let u = Updater::new(dir.into(), || {}).at(v);
+    u.look();
+    loop {
+        match u.state() {
+            State::Quiet | State::Looking | State::Coming(..) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            State::Ready(new, notes) => {
+                println!("depuis {v} : la version {new} est prête. {notes}");
+                return Ok(());
+            }
+            s => return Err(format!("depuis {v} : {s:?}").into()),
+        }
     }
 }
 

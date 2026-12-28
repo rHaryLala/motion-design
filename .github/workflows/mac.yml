@@ -3,6 +3,8 @@ name: Version Mac
 on:
   workflow_dispatch:
   push:
+    # Publier pose une étiquette : elle ne doit pas tout refabriquer une seconde fois.
+    branches: ["**"]
     paths: ["crates/**", "Cargo.*", "tools/mac.sh", "tools/essai-maj-mac.sh", "LISEZMOI.txt", ".github/workflows/mac.yml"]
 permissions:
   contents: read
