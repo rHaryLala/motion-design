@@ -8,9 +8,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: verifier
-  cancel-in-progress: true
 env:
   SITE: https://github.com/${{ github.repository }}/releases/latest/download
 jobs:
