@@ -29,8 +29,6 @@ use zone::{Place, Zones};
 /// Ce qu'on prépare en plus de chaque côté, en secondes : allonger un peu le clip ne refait pas tout, et le décor
 /// s'y voit peut-être.
 const MARGIN: f64 = 2.0;
-/// Plus long passage, en secondes.
-const LONG: f64 = 180.0;
 /// Passage étudié d'un coup pour connaître une ombre, en secondes.
 const STUDY: f64 = 7.0;
 /// Images peintes d'un coup : celles qu'on regarde d'abord, puis les autres, à lire d'une traite si la tache est
@@ -281,7 +279,7 @@ impl Wiper {
             self.reach(0.2 * n as f32 / all);
             self.go()
         };
-        let f = Arc::new(Film::shoot(&self.path, &self.index, self.tint, r, step)?);
+        let f = Arc::new(Film::shoot(&self.path, &self.index, self.tint, r, self.dir.as_deref(), step)?);
         *lock(&self.films) = Some(f.clone()).filter(|f| f.weight() < FILM);
         Ok(f)
     }
@@ -291,9 +289,6 @@ impl Wiper {
         let days = self.wipe.touches.iter().filter_map(|t| t.when).map(|w| self.index.at(w.at));
         let (a, b) = days.fold((a as usize, b as usize), |(a, b), d| (a.min(d), b.max(d)));
         let time = |n: usize| self.index.pts(n.min(total - 1));
-        if time(b) - time(a) > LONG {
-            return Err("ce passage dépasse trois minutes. Coupe le clip, puis recommence sur chaque morceau.".into());
-        }
         let r = self.index.at((time(a) - MARGIN).max(0.0))..(self.index.at(time(b) + MARGIN) + 1).min(total);
         let film = self.film(r.clone())?;
         let film = &*film;

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
 
 const MAGIC: &[u8; 8] = b"MDWIPE02";
@@ -52,6 +53,22 @@ impl Store {
         Store { disk, all: RwLock::default() }
     }
 
+    /// Un fichier de passage dans ce dossier, qui s'efface tout seul dès qu'on ne s'en sert plus, même si le logiciel
+    /// s'arrête d'un coup. Rien s'il ne se crée pas.
+    pub fn aside(dir: &Path) -> Option<Store> {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        fs::create_dir_all(dir).ok()?;
+        let path = dir.join(format!("passage-{}-{}.part", std::process::id(), COUNT.fetch_add(1, Relaxed)));
+        let mut how = File::options();
+        how.read(true).write(true).create(true).truncate(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut how, 0x0400_0000); // FILE_FLAG_DELETE_ON_CLOSE
+        let f = how.open(&path).ok()?;
+        #[cfg(not(windows))]
+        fs::remove_file(&path).ok()?;
+        Some(Store { disk: Some(Mutex::new((f, 0))), all: RwLock::default() })
+    }
+
     /// Reprend un fichier fini, avec ce que portait son premier morceau.
     pub fn open(path: &Path) -> Option<(Store, Vec<u8>)> {
         let mut f = File::options().read(true).append(true).open(path).ok()?;
@@ -87,10 +104,19 @@ impl Store {
         Some((Store { disk: Some(Mutex::new((f, at))), all: RwLock::new(all) }, head?))
     }
 
-    pub fn put(&self, n: u32, b: Vec<u8>) {
+    /// Faux si ce morceau n'a pas pu aller sur le disque : il reste en mémoire.
+    pub fn put(&self, n: u32, b: Vec<u8>) -> bool {
         let sum = check(&b);
         let kept = self.write(n, &b).map(|at| Chunk::Disk { at, len: b.len() as u32, sum });
+        let far = kept.is_some();
         self.all.write().unwrap_or_else(|e| e.into_inner()).insert(n, kept.unwrap_or_else(|| Chunk::Ram(b.into())));
+        far
+    }
+
+    /// Place prise en mémoire, en octets.
+    pub fn weight(&self) -> usize {
+        let all = self.all.read().unwrap_or_else(|e| e.into_inner());
+        all.values().map(|c| if let Chunk::Ram(b) = c { b.len() } else { 0 }).sum()
     }
 
     /// Tout y est : le fichier pourra resservir. Rien n'est promis s'il en manque une partie.
@@ -134,11 +160,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_passing_file_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("motion-passage-{}", std::process::id()));
+        let (s, t) = (Store::aside(&dir).unwrap(), Store::aside(&dir).unwrap());
+        assert!(s.put(3, vec![7; 900]) && t.put(3, vec![8; 20]) && s.put(1, vec![9; 5]));
+        assert_eq!((s.get(3).unwrap().as_ref(), t.get(3).unwrap().as_ref(), s.get(1).unwrap().as_ref()), (&[7; 900][..], &[8; 20][..], &[9; 5][..]));
+        assert_eq!((s.weight(), Store::new(None, b"").put(1, vec![1]), s.has(2)), (0, false, false));
+        drop((s, t));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn pieces_come_back_and_a_cut_file_does_not() {
         let dir = std::env::temp_dir().join(format!("motion-efface-{}", std::process::id()));
         let path = dir.join("a.efface");
         let s = Store::new(Some(&path), b"entete");
-        (0..50u32).for_each(|n| s.put(n, vec![n as u8; 100 + n as usize]));
+        (0..50u32).for_each(|n| assert!(s.put(n, vec![n as u8; 100 + n as usize])));
         assert_eq!(s.get(7).unwrap().as_ref(), &[7; 107]);
         assert!(s.get(50).is_none() && !s.has(50));
         // Arrêté en route : on refera tout.

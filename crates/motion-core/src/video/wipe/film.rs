@@ -1,22 +1,29 @@
-//! Les images d'un passage, en petit et compressées, gardées en mémoire : on y revient autant de fois qu'il faut
-//! sans relire la vidéo.
+//! Les images d'un passage, en petit et compressées : on y revient autant de fois qu'il faut sans relire la vidéo.
+//! Celles d'un long passage attendent sur le disque, pour que sa longueur ne compte pas.
 
 use super::super::decode::{Planes, Reader};
 use super::super::index::{Index, Tint};
 use super::super::light::squeeze;
 use super::super::spot::Gray;
-use super::super::{SLACK, lock, threads};
+use super::super::{SLACK, threads};
+use super::store::Store;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
-/// Plus grand côté d'une petite image. L'ombre d'un drone n'y fait déjà plus qu'une vingtaine de points : on ne le
-/// réduit que si un passage prendrait vraiment trop de mémoire, et l'on commence par comprimer davantage.
-const SIDE: usize = 960;
-const SMALL: usize = 640;
+/// Au-delà, les images vont sur le disque.
 const LONG: usize = 1500;
-const HUGE: usize = 5600;
+
+/// Plus grand côté d'une petite image, et sa qualité. L'ombre d'un drone n'y fait déjà plus qu'une vingtaine de
+/// points : on ne le réduit que si un passage prendrait vraiment trop de place, et l'on commence par comprimer
+/// davantage. `aside` : sur le disque, où il y en a plus.
+fn grain(n: usize, aside: bool) -> (usize, u8) {
+    let (fine, plain) = if aside { (20_000, 45_000) } else { (LONG, 5600) };
+    if n <= fine { (960, 92) } else if n <= plain { (960, 82) } else { (640, if aside { 82 } else { 92 }) }
+}
+
 /// Cases d'une image en tout petit.
 const TINY: (usize, usize) = (24, 14);
 
@@ -27,7 +34,9 @@ pub struct Film {
     pub h: usize,
     /// Points de l'original, redressé, pour un point d'ici.
     pub unit: f32,
-    shots: Vec<Arc<[u8]>>,
+    shots: Store,
+    /// Celle à montrer pour chaque rang : une image illisible prend l'aspect de sa voisine.
+    seen: Vec<u32>,
     /// Chacune en tout petit, dès qu'on l'a ouverte une fois.
     tiny: Vec<OnceLock<Vec<f32>>>,
 }
@@ -59,11 +68,18 @@ impl Still {
 }
 
 impl Film {
-    /// Lit les images `ranks` de la vidéo. `step` est appelé à chaque image, et répond faux pour abandonner.
-    pub fn shoot(path: &Path, index: &Arc<Index>, tint: Tint, ranks: Range<usize>, mut step: impl FnMut() -> bool) -> Result<Film, String> {
-        let n = ranks.len();
-        let (side, quality) = if n <= LONG { (SIDE, 92) } else if n <= HUGE { (SIDE, 82) } else { (SMALL, 92) };
-        let done: Mutex<Vec<Option<Arc<[u8]>>>> = Mutex::new(vec![None; n]);
+    /// Lit les images `ranks` de la vidéo. Celles d'un long passage vont dans `dir`. `step` est appelé à chaque image,
+    /// et répond faux pour abandonner.
+    pub fn shoot(path: &Path, index: &Arc<Index>, tint: Tint, ranks: Range<usize>, dir: Option<&Path>, step: impl FnMut() -> bool) -> Result<Film, String> {
+        let aside = dir.filter(|_| ranks.len() > LONG).and_then(Store::aside);
+        Film::fill(path, index, tint, ranks, aside, step)
+    }
+
+    fn fill(path: &Path, index: &Arc<Index>, tint: Tint, ranks: Range<usize>, aside: Option<Store>, mut step: impl FnMut() -> bool) -> Result<Film, String> {
+        let far = aside.is_some();
+        let (side, quality) = grain(ranks.len(), far);
+        let shots = aside.unwrap_or_else(|| Store::new(None, b""));
+        let full = AtomicBool::new(false);
         let mut size = None;
         let mut reader = Reader::new(path, index.clone(), threads())?;
         reader.seek(ranks.start, SLACK)?;
@@ -71,11 +87,14 @@ impl Film {
             let lanes: Vec<_> = (0..threads())
                 .map(|_| {
                     let (tx, jobs) = sync_channel::<(usize, Planes)>(1);
-                    let done = &done;
+                    let (shots, full) = (&shots, &full);
                     sc.spawn(move || {
                         for (i, p) in jobs {
-                            if let Some(b) = squeeze(&p, tint, index.track.turn, side, quality) {
-                                lock(done)[i] = Some(b.into());
+                            if let Some(b) = squeeze(&p, tint, index.track.turn, side, quality)
+                                && !shots.put(i as u32, b)
+                                && far
+                            {
+                                full.store(true, Relaxed);
                             }
                         }
                     });
@@ -93,6 +112,9 @@ impl Film {
                 if !step() {
                     return Err("abandon".into());
                 }
+                if full.load(Relaxed) {
+                    return Err("il n'y a plus assez de place sur le disque pour un passage aussi long.".into());
+                }
                 size.get_or_insert((p.w, p.h));
                 if lanes[lane].send((r - ranks.start, p)).is_err() {
                     break;
@@ -103,13 +125,11 @@ impl Film {
         })?;
         let (pw, ph) = size.ok_or("aucune image ne se laisse décoder")?;
         let shrink = (0..8).find(|s| pw.max(ph) >> s <= side).unwrap_or(0);
-        let mut shots = done.into_inner().unwrap_or_else(|e| e.into_inner());
-        // Une image illisible prend l'aspect de sa voisine.
-        let first = shots.iter().flatten().next().cloned().ok_or("aucune image ne se laisse décoder")?;
-        shots.iter_mut().fold(first, |last, s| s.get_or_insert(last).clone());
-        let shots: Vec<Arc<[u8]>> = shots.into_iter().flatten().collect();
-        let tiny = shots.iter().map(|_| OnceLock::new()).collect();
-        let mut film = Film { first: ranks.start, w: 0, h: 0, unit: (1 << shrink) as f32, shots, tiny };
+        let first = (0..ranks.len() as u32).find(|n| shots.has(*n)).ok_or("aucune image ne se laisse décoder")?;
+        let mut last = first;
+        let seen: Vec<u32> = (0..ranks.len() as u32).map(|n| { if shots.has(n) { last = n } last }).collect();
+        let tiny = seen.iter().map(|_| OnceLock::new()).collect();
+        let mut film = Film { first: ranks.start, w: 0, h: 0, unit: (1 << shrink) as f32, shots, seen, tiny };
         let one = film.still(0).ok_or("aucune image ne se laisse relire")?;
         (film.w, film.h) = (one.w, one.h);
         Ok(film)
@@ -117,15 +137,15 @@ impl Film {
 
     /// Place prise en mémoire, en octets.
     pub fn weight(&self) -> usize {
-        self.shots.iter().map(|s| s.len()).sum()
+        self.shots.weight()
     }
 
     pub fn len(&self) -> usize {
-        self.shots.len()
+        self.seen.len()
     }
 
     pub fn still(&self, i: usize) -> Option<Still> {
-        let img = image::load_from_memory_with_format(&self.shots[i], image::ImageFormat::Jpeg).ok()?.into_rgb8();
+        let img = image::load_from_memory_with_format(&self.shots.get(self.seen[i])?, image::ImageFormat::Jpeg).ok()?.into_rgb8();
         Some(Still { w: img.width() as usize, h: img.height() as usize, v: img.into_raw() })
     }
 
@@ -151,5 +171,28 @@ impl Film {
     pub fn light(&self, i: usize, x: f32, y: f32) -> f32 {
         let cell = |v: f32, all: usize, n: usize| ((v / all as f32 * n as f32).max(0.0) as usize).min(n - 1);
         self.tiny(i).get(cell(y, self.h, TINY.1) * TINY.0 + cell(x, self.w, TINY.0)).copied().unwrap_or(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_passage_waits_on_the_disk_and_looks_the_same() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/videos/ombre.mp4");
+        let index = Arc::new(super::super::super::index::read(&mut std::fs::File::open(&path).unwrap()).unwrap());
+        let dir = std::env::temp_dir().join(format!("motion-film-{}", std::process::id()));
+        let film = |aside: Option<Store>| Film::fill(&path, &index, Tint::default(), 4..25, aside, || true).unwrap();
+        let (a, b) = (film(None), film(Store::aside(&dir)));
+        assert!(a.weight() > 1000 && b.weight() == 0 && (a.len(), b.len()) == (21, 21));
+        for i in [0, 7, 20] {
+            assert_eq!(a.still(i).unwrap().v, b.still(i).unwrap().v);
+            assert_eq!(a.tiny(i), b.tiny(i));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Une heure tient sur le disque, sans jamais descendre sous ce qu'il faut pour suivre une petite ombre.
+        assert_eq!([1500, 12_000, 40_000, 108_000].map(|n| grain(n, true)), [(960, 92), (960, 92), (960, 82), (640, 82)]);
+        assert_eq!([1500, 5000, 12_000].map(|n| grain(n, false)), [(960, 92), (960, 82), (640, 92)]);
     }
 }
