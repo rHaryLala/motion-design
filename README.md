@@ -42,7 +42,7 @@ Pour un mouvement libre, active « Enregistrer un mouvement », avance dans le t
 
 Le logiciel cherche seul une nouvelle version, la télécharge pendant qu'on travaille et propose « Redémarrer pour mettre à jour ». Seul ce qui change est transporté : les données de la voix et du détourage sont reprises dans le programme en place. Rien n'est envoyé.
 
-Pour publier une version : augmenter `version` dans `Cargo.toml`, puis créer sur GitHub une version nommée `v` suivi de ce numéro. `.github/workflows/publier.yml` fabrique alors les programmes Mac et Windows, les y joint, et annonce la mise à jour en dernier. Le texte de la version devient la liste des nouveautés.
+Pour publier une version : augmenter `version` dans `Cargo.toml` et écrire ses nouveautés sous le même numéro dans `NOUVEAUTES.md`. Dès que ce changement arrive sur la branche principale, `.github/workflows/publier.yml` passe tous les essais, fabrique les programmes Mac et Windows, puis publie la version tout seul. Si un essai échoue, rien ne sort. Un numéro déjà publié ne ressort jamais. Créer soi-même la version `v` + numéro sur GitHub marche aussi.
 
 ## Venir de Premiere Pro ou d'After Effects
 

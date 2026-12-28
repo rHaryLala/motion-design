@@ -1,16 +1,11 @@
 # Fabrique la version Mac et l'essaie sur de vrais Mac : une application Mac ne se fabrique pas ailleurs.
 name: Version Mac
+# « Publier » le lance à chaque changement, et rien ne sort s'il échoue.
 on:
   workflow_dispatch:
-  push:
-    # Publier pose une étiquette : elle ne doit pas tout refabriquer une seconde fois.
-    branches: ["**"]
-    paths: ["crates/**", "Cargo.*", "tools/mac.sh", "tools/essai-maj-mac.sh", "LISEZMOI.txt", ".github/workflows/mac.yml"]
+  workflow_call:
 permissions:
   contents: read
-concurrency:
-  group: mac-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
   application:
     runs-on: macos-15

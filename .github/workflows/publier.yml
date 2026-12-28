@@ -1,6 +1,7 @@
-# Quand une version est publiée sur GitHub, fabrique les programmes Mac et Windows et les y joint, avec ce qu'il faut pour
-# que les logiciels déjà installés se mettent à jour seuls. L'annonce part en dernier : tant qu'il manque quelque chose,
-# personne ne voit la nouvelle version. Lancé à la main ou en changeant ces fichiers, il fabrique tout sans rien publier.
+# Publie Hetsika tout seul. À chaque changement, les essais passent. Quand le numéro de Cargo.toml n'est pas encore
+# sorti, les programmes Mac et Windows sont fabriqués, essayés, puis publiés d'un coup : tant qu'il manque quelque chose
+# ou qu'un essai échoue, personne ne voit la nouvelle version. Une version créée à la main sur GitHub est complétée de la
+# même façon. Lancé à la main, il fabrique tout sans rien publier.
 name: Publier
 on:
   release:
@@ -9,70 +10,148 @@ on:
   push:
     # Publier pose une étiquette : elle ne doit pas tout refabriquer une seconde fois.
     branches: ["**"]
-    paths: [".github/workflows/publier.yml", "tools/windows.sh", "tools/gcc-windows.sh", "tools/installateur.nsi"]
+    paths: ["crates/**", "Cargo.*", "tools/**", "LISEZMOI.txt", "NOUVEAUTES.md", ".github/workflows/publier.yml", ".github/workflows/mac.yml"]
 permissions:
   contents: read
 concurrency:
-  group: publier-${{ github.ref }}
-  cancel-in-progress: false
+  group: sortie-${{ github.event_name }}-${{ github.ref }}
+  # Un changement plus récent remplace celui qu'on essayait.
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 env:
-  TAG: ${{ github.event.release.tag_name }}
   GH_TOKEN: ${{ github.token }}
 jobs:
   numero:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.voir.outputs.version }}
+      faire: ${{ steps.voir.outputs.faire }}
+      sortir: ${{ steps.voir.outputs.sortir }}
     steps:
       - uses: actions/checkout@v4
-      - name: Le numéro publié est bien celui du logiciel
+      - name: Faut-il sortir une version ?
+        id: voir
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          MAIN: ${{ github.event.repository.default_branch }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          echo "logiciel : v$version, publié : ${TAG:-rien}"
-          [ -z "$TAG" ] || [ "$TAG" = "v$version" ]
+          faire=true
+          sortir=false
+          case "$GITHUB_EVENT_NAME" in
+            release) [ "$TAG" = "v$version" ] ;;
+            push)
+              deja=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq "any(.[]; .tag_name == \"v$version\" and (.draft | not))")
+              if [ "$deja" = false ] && [ "$GITHUB_REF" = "refs/heads/$MAIN" ]; then
+                sortir=true
+                sh tools/nouveautes.sh "$version"
+              else
+                faire=false
+              fi ;;
+          esac
+          printf 'version=%s\nfaire=%s\nsortir=%s\n' "$version" "$faire" "$sortir" | tee -a "$GITHUB_OUTPUT"
+  essais:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y nasm libasound2-dev
+      - run: cargo test --release --no-fail-fast
+  essais-mac:
+    uses: ./.github/workflows/mac.yml
   mac:
     needs: numero
+    if: needs.numero.outputs.faire == 'true'
     runs-on: macos-15
     timeout-minutes: 60
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - run: brew install nasm
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: sh tools/mac.sh
       - uses: actions/upload-artifact@v4
-        with: { name: paquet-mac, path: dist/*.maj, compression-level: 0, if-no-files-found: error }
-      - if: github.event_name == 'release'
-        run: gh release upload "$TAG" dist/Hetsika-Mac.dmg dist/*.maj --clobber
+        with:
+          name: paquet-mac
+          path: |
+            dist/Hetsika-Mac.dmg
+            dist/*.maj
+          compression-level: 0
+          if-no-files-found: error
   windows:
     needs: numero
+    if: needs.numero.outputs.faire == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix nsis zip nasm libasound2-dev
       - run: rustup target add x86_64-pc-windows-gnu
       - run: sh tools/windows.sh
       - uses: actions/upload-artifact@v4
-        with: { name: paquet-windows, path: dist/*.maj, compression-level: 0, if-no-files-found: error }
-      - if: github.event_name == 'release'
-        run: gh release upload "$TAG" dist/Hetsika-Windows.zip dist/*.maj --clobber
-  annonce:
-    needs: [mac, windows]
+        with:
+          name: paquet-windows
+          path: |
+            dist/Hetsika-Windows.zip
+            dist/*.maj
+          compression-level: 0
+          if-no-files-found: error
+  essai-windows:
+    needs: [numero, windows]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: paquet-windows, path: paquet }
+      - name: Installer, puis désinstaller, sur un vrai Windows
+        env:
+          VERSION: ${{ needs.numero.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive paquet/Hetsika-Windows.zip recu
+          Start-Process -Wait 'recu/Installer Hetsika.exe' /S
+          $exe = "$env:LOCALAPPDATA/Programs/Hetsika/Hetsika.exe"
+          Get-Item $exe
+          $fiche = Get-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/Hetsika
+          $fiche | Format-List DisplayName, DisplayVersion, InstallLocation
+          if ($fiche.DisplayVersion -ne $env:VERSION) { throw "mauvais numéro" }
+          Start-Process -Wait "$env:LOCALAPPDATA/Programs/Hetsika/Désinstaller.exe" /S
+          Start-Sleep 5
+          if (Test-Path $exe) { throw "programme resté" }
+  sortie:
+    needs: [numero, essais, essais-mac, mac, windows, essai-windows]
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.numero.outputs.version }}
+      TAG: v${{ needs.numero.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: paquets, merge-multiple: true }
+        with: { path: paquets, pattern: paquet-*, merge-multiple: true }
       - name: Écrire l'annonce
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          [ -z "$TAG" ] && : > notes || gh release view "$TAG" --json body --jq .body > notes
-          cargo run --release -q -p motion-update --bin paquet -- annonce "$version" notes \
-            "mac=paquets/Hetsika-$version-mac.maj" "windows=paquets/Hetsika-$version-windows.maj" > mise-a-jour.json
-          cat mise-a-jour.json
-      - if: github.event_name == 'release'
-        run: gh release upload "$TAG" mise-a-jour.json --clobber
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            gh release view "$TAG" --json body --jq .body > notes
+          else
+            sh tools/nouveautes.sh "$VERSION" > notes
+          fi
+          cargo run --release -q -p motion-update --bin paquet -- annonce "$VERSION" notes \
+            "mac=paquets/Hetsika-$VERSION-mac.maj" "windows=paquets/Hetsika-$VERSION-windows.maj" > paquets/mise-a-jour.json
+          cat paquets/mise-a-jour.json
+          ls -l paquets
+      - name: Publier
+        if: needs.numero.outputs.sortir == 'true'
+        run: |
+          # Un brouillon laissé par un essai interrompu : personne ne l'a vu.
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Hetsika $VERSION" --notes-file notes paquets/*
+          # Tout est en place : la version devient visible d'un coup.
+          gh release edit "$TAG" --draft=false --latest
+      - name: Compléter la version créée à la main
+        if: github.event_name == 'release'
+        run: |
+          gh release upload "$TAG" paquets/*.dmg paquets/*.zip paquets/*.maj --clobber
+          gh release upload "$TAG" paquets/mise-a-jour.json --clobber

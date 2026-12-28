@@ -11,8 +11,29 @@ permissions:
 env:
   SITE: https://github.com/${{ github.repository }}/releases/latest/download
 jobs:
+  # « Publier » tourne à chaque changement : il n'y a rien à vérifier s'il n'a rien sorti.
+  sortie:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      neuve: ${{ steps.voir.outputs.neuve }}
+    steps:
+      - id: voir
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event.workflow_run.event || 'main' }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          neuve=true
+          if [ "$EVENT" = push ]; then
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .target_commitish)" = "$SHA" ] || neuve=false
+          elif [ "$EVENT" = workflow_dispatch ]; then
+            neuve=false
+          fi
+          echo "neuve=$neuve" | tee -a "$GITHUB_OUTPUT"
   windows:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'release' && github.event.workflow_run.conclusion == 'success')
+    needs: sortie
+    if: needs.sortie.outputs.neuve == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -50,7 +71,8 @@ jobs:
           if (Test-Path "$env:LOCALAPPDATA/Programs/Hetsika/Hetsika.exe") { throw "programme resté" }
           if (Test-Path HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/Hetsika) { throw "fiche restée" }
   mac:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'release' && github.event.workflow_run.conclusion == 'success')
+    needs: sortie
+    if: needs.sortie.outputs.neuve == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
