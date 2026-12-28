@@ -108,7 +108,7 @@ pub(super) fn carry(app: &mut App, ui: &Ui, ax: Axis) {
     app.doc.carry(&c.ids, by, rows, copy);
     ui.ctx().set_cursor_icon(if copy { CursorIcon::Copy } else { CursorIcon::Grabbing });
     if let Some((a, _)) = app.doc.sel.and_then(|id| app.doc.span_of(id)) {
-        let n = c.ids.len();
+        let n = app.doc.chosen().len();
         let when = if a > 60.0 { stage::clock(a) } else { format!("{a:.2} s") }.replace('.', ",");
         let what = match (copy, n) {
             (true, 1) => format!("Copie à {when}"),

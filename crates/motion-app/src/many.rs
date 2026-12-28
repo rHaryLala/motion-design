@@ -196,10 +196,40 @@ impl Doc {
         self.rewind_all();
         self.sel = None;
         self.choose_many(ids.to_vec());
-        if copy {
-            self.double(false);
+        if !copy {
+            return self.shift(by, rows);
         }
-        self.shift(by, rows)
+        let own = |s: &captions::Shown| ids.contains(&s.id);
+        let texts: Vec<_> = self.project.subtitles().into_iter().filter(own).collect();
+        let mut pairs = self.double(false);
+        let by = self.shift(by, rows);
+        for s in texts {
+            let look = self.project.captions.as_ref().and_then(|t| t.get(s.id)).and_then(|c| c.look.clone());
+            let new = self.write_at(&s.text, look, s.start + by, s.end + by);
+            pairs.extend(new.map(|id| (s.id, id)));
+        }
+        self.link_like(&self.project.links.clone(), &pairs);
+        let main = self.sel;
+        self.choose_many(pairs.iter().map(|p| p.1).collect());
+        main.into_iter().for_each(|id| self.lead(id));
+        by
+    }
+
+    /// Un sous-titre de plus, avec ce texte et ce style, de `a` à `b`. Rien s'il n'y a pas la place.
+    fn write_at(&mut self, text: &str, look: Option<Look>, a: f64, b: f64) -> Option<u64> {
+        let id = self.project.add_caption(a)?;
+        self.project.write_caption(id, 0, text);
+        self.project.trim_caption(id, 0, Edge::End, b);
+        self.project.captions.as_mut()?.get_mut(id)?.look = look;
+        Some(id)
+    }
+
+    /// Lie des copies entre elles comme l'étaient leurs modèles, d'après ces groupes.
+    fn link_like(&mut self, groups: &[Vec<u64>], pairs: &[(u64, u64)]) {
+        for g in groups {
+            let new: Vec<u64> = pairs.iter().filter(|p| g.contains(&p.0)).map(|p| p.1).collect();
+            self.project.link(&new);
+        }
     }
 
     /// Décale ce qui est choisi. Rien ne passe avant le début de la vidéo ni sous la première piste.
@@ -321,7 +351,7 @@ impl Doc {
 
     /// Double ce qui est choisi, au même instant. Les copies restent liées entre elles, et deviennent ce qui est choisi.
     /// `apart` : un peu plus loin sur l'image, pour qu'on les voie.
-    pub fn double(&mut self, apart: bool) {
+    pub fn double(&mut self, apart: bool) -> Vec<(u64, u64)> {
         let ids = self.chosen();
         let mut pairs: Vec<(u64, u64)> = Vec::new();
         for id in &ids {
@@ -363,6 +393,7 @@ impl Doc {
             self.sel = main;
             self.choose_many(all);
         }
+        pairs
     }
 
     pub(crate) fn bundle(&self) -> Option<Bundle> {
@@ -427,16 +458,10 @@ impl Doc {
             self.project.sounds.push(s);
         }
         for (old, text, look, a, z) in b.texts {
-            let Some(id) = self.project.add_caption(at + a) else { continue };
-            self.project.write_caption(id, 0, &text);
-            self.project.trim_caption(id, 0, Edge::End, at + z);
-            self.project.captions.as_mut().and_then(|t| t.get_mut(id)).into_iter().for_each(|c| c.look = look.clone());
-            pairs.push((old, id));
+            let new = self.write_at(&text, look, at + a, at + z);
+            pairs.extend(new.map(|id| (old, id)));
         }
-        for g in b.links {
-            let new: Vec<u64> = pairs.iter().filter(|p| g.contains(&p.0)).map(|p| p.1).collect();
-            self.project.link(&new);
-        }
+        self.link_like(&b.links, &pairs);
         self.project.place_cues();
         self.sel = None;
         self.choose_many(pairs.iter().map(|p| p.1).collect());
@@ -679,6 +704,26 @@ mod tests {
         assert_eq!((d.project.layers().count(), d.project.sounds.len(), new.len()), (n + 1, 2, 2));
         assert_eq!((at(&d, b), at(&d, s), at(&d, new[0]), at(&d, new[1])), ((1.0, 2.0), (1.0, 2.0), (6.0, 7.0), (6.0, 7.0)));
         assert_eq!((d.project.linked(b).len(), d.project.linked(new[0])), (2, &new[..]));
+    }
+
+    #[test]
+    fn a_caption_is_copied_with_what_it_is_linked_to() {
+        let (mut d, [_, b, ..]) = doc();
+        let t = d.project.add_caption(1.0).unwrap();
+        d.project.write_caption(t, 0, "Bonjour");
+        d.project.trim_caption(t, 0, Edge::End, 1.8);
+        d.project.link(&[b, t]);
+        d.absorb();
+        for by in [2.5, 3.0] {
+            d.carry(&[b, t], by, 0, true);
+        }
+        let new = d.chosen();
+        assert_eq!((new.len(), d.project.subtitles().len(), d.project.linked(new[0]).len()), (2, 2, 2));
+        assert_eq!((at(&d, t), at(&d, new[1]), at(&d, new[0])), ((1.0, 1.8), (4.0, 4.8), (4.0, 5.0)));
+        assert_eq!(d.project.subtitles()[1].text, "Bonjour");
+        // Sans copie, il se déplace avec le reste.
+        d.carry(&[b, t], 1.0, 0, false);
+        assert_eq!((at(&d, t), d.project.subtitles().len()), ((2.0, 2.8), 1));
     }
 
     #[test]

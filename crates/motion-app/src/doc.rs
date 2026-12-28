@@ -1127,7 +1127,8 @@ impl Doc {
 
     pub fn duplicate(&mut self) {
         if self.many() {
-            return self.double(true);
+            self.double(true);
+            return;
         }
         if let Some(mut s) = self.sound().cloned() {
             // La copie prend la suite, s'il reste de la place dans la vidéo. Elle n'est attachée à rien.

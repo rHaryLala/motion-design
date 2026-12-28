@@ -563,7 +563,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     let (k_body, k_left, k_right, k_in, k_out) = (key("onde"), key("debut"), key("bout"), key("entree"), key("sortie"));
 
     let mut new = s.clone();
-    group::chain(app, &p, bar.translate(vec2(0.0, 1.0)), id);
+    group::chain(app, &p, bar.translate(vec2(-13.0, 1.0)), id);
     let body = ui.interact(seen, k_body, sense);
     if group::take(app, ui, &body, id) {
         return;
