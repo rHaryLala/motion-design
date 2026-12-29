@@ -14,6 +14,8 @@ use std::time::Duration;
 /// Images confiées à la puce sans attendre leur retour.
 const AHEAD: usize = 6;
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Au-delà, l'encodeur attend sans doute d'autres images avant de rendre la première : celui des Mac Intel le fait.
+const SOON: Duration = Duration::from_secs(2);
 
 type Packet = Result<Vec<u8>, String>;
 
@@ -25,6 +27,8 @@ pub(super) struct Chip {
     shape: Shape,
     n: i64,
     waiting: usize,
+    /// Cet encodeur garde des images d'avance : il ne les rend que si on les réclame.
+    holds: bool,
 }
 
 fn ok(code: i32, what: &str) -> Result<(), String> {
@@ -57,7 +61,7 @@ impl Chip {
             );
             ok(code, "Pas d'encodeur matériel")?;
             let session = CFRetained::from_raw(NonNull::new(out).ok_or("Pas d'encodeur matériel")?);
-            let chip = Chip { session, _to: to, from, shape: s, n: 0, waiting: 0 };
+            let chip = Chip { session, _to: to, from, shape: s, n: 0, waiting: 0, holds: false };
             let set = |key: &CFString, v: &CFType| ok(VTSessionSetProperty(&chip.session, key, Some(v)), "réglage refusé");
             set(kVTCompressionPropertyKey_AllowFrameReordering, CFBoolean::new(false).as_ref())?;
             set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel.as_ref())?;
@@ -67,6 +71,7 @@ impl Chip {
             set(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2.as_ref())?;
             set(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2.as_ref())?;
             // De simples souhaits.
+            let _ = set(kVTCompressionPropertyKey_MaxFrameDelayCount, CFNumber::new_i64(AHEAD as i64).as_ref());
             let _ = set(kVTCompressionPropertyKey_RealTime, CFBoolean::new(false).as_ref());
             let _ = set(kVTCompressionPropertyKey_ExpectedFrameRate, CFNumber::new_i64(s.fps as i64).as_ref());
             ok(chip.session.prepare_to_encode_frames(), "Pas d'encodeur matériel")?;
@@ -103,7 +108,7 @@ impl Chip {
         self.n += 1;
         self.waiting += 1;
         while self.waiting > 0 {
-            let got = if self.waiting > AHEAD { self.from.recv_timeout(PATIENCE).ok() } else { self.from.try_recv().ok() };
+            let got = if self.waiting > AHEAD { self.due() } else { self.from.try_recv().ok() };
             match got {
                 Some(b) => out(&b?)?,
                 None if self.waiting > AHEAD => return Err("la puce ne répond plus".into()),
@@ -112,6 +117,23 @@ impl Chip {
             self.waiting -= 1;
         }
         Ok(())
+    }
+
+    /// La plus ancienne des images confiées.
+    fn due(&mut self) -> Option<Packet> {
+        if !self.holds {
+            if let Ok(b) = self.from.recv_timeout(SOON) {
+                return Some(b);
+            }
+            self.holds = true;
+        }
+        if let Ok(b) = self.from.try_recv() {
+            return Some(b);
+        }
+        // SAFETY: appels documentés, sur une session ouverte.
+        let code = unsafe { self.session.complete_frames(CMTime::new(self.n - 1 - AHEAD as i64, self.shape.fps as i32)) };
+        ok(code, "image retenue").ok()?;
+        self.from.recv_timeout(PATIENCE).ok()
     }
 
     pub fn finish(mut self, out: Out) -> Result<(), String> {

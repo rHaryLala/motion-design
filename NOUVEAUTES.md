@@ -12,9 +12,6 @@ Le texte sous un numéro devient celui de la version publiée. Hetsika en montre
 - Nouvelle forme : la flèche d'angle
 - En changeant de piste, un ou plusieurs clips restent collés à leur image de départ, et un trait vert le montre
 - Pousse franchement sur le côté pour les décaler, ou tiens Maj pour les poser librement
-
-## 1.7.0
-
 - Un vrai espace d'étalonnage, bouton en haut : roues, courbes, corrections empilées et instruments de mesure
 - « Styles » : 32 looks prêts, dont 20 de cinéma, et tes packs de LUT (.cube) gardés dans « Mes styles »
 - « Filmé avec » : Canon EOS 6D, Sony Alpha 6000, Nikon série D, modèles récents en log, drone DJI, téléphone

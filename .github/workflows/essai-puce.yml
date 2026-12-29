@@ -1,0 +1,17 @@
+name: Essai de la puce vidéo
+on:
+  push:
+    paths: [".github/essai-puce/**", ".github/workflows/essai-puce.yml"]
+permissions:
+  contents: read
+jobs:
+  puce:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd .github/essai-puce && cargo test --release -- --nocapture --test-threads 1
