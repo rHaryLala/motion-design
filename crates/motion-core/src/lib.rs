@@ -41,6 +41,7 @@ pub mod templates;
 pub mod text;
 mod texture;
 pub mod tint;
+mod unroll;
 pub mod video;
 pub mod voice;
 pub mod want;

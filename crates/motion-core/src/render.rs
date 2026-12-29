@@ -99,19 +99,19 @@ fn smooth(x: f32, a: f32, b: f32) -> f32 {
 
 /// Le rond qui va remplir l'image, en pixels de sortie : le plus grand de la scène, là où il est, avec sa couleur.
 /// Sans rond, il part du milieu, dans la couleur la plus vive des deux scènes.
-fn disc(p: &Project, s: &Scene, next: &Scene, lt: f64, view: View) -> (Color, f32, f32, f32) {
-    let round = |l: &&Layer| match &l.kind {
+fn disc(p: &Project, s: &Scene, all: &[&Layer], lt: f64, view: View, vivid: impl Fn() -> Option<Color>) -> (Color, f32, f32, f32) {
+    let round = |l: &&&Layer| match &l.kind {
         Kind::Shape(k) => k.shape == ShapeKind::Ellipse && l.fill.mode != FillMode::None && l.fill.c1.at(lt - l.start).a == 255 && l.active_at(lt),
         _ => false,
     };
-    let sized = s.layers.iter().filter(round).filter_map(|l| {
+    let sized = all.iter().filter(round).filter_map(|l| {
         let t = lt - l.start;
         let lens = s.lens(l, lt, view.w, view.h)?;
         let b = scene::place(p, l, t, view.through(&lens));
         Some((l.fill.c1.at(t), (b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0, b.w().min(b.h()) / 2.0))
     });
     sized.max_by(|a, b| a.3.total_cmp(&b.3)).unwrap_or_else(|| {
-        let c = vivid(&[s, next]).unwrap_or(Color::BLACK);
+        let c = vivid().unwrap_or(Color::BLACK);
         (c, view.w * view.k / 2.0, view.h * view.k / 2.0, 0.0)
     })
 }
@@ -127,8 +127,23 @@ fn strength(c: &Color) -> u8 {
     c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)
 }
 
+/// La couleur la plus vive de ce qu'une transition fait partir et arriver.
+fn vivid_around(s: &Scene, pass: &Layer) -> Option<Color> {
+    let mid = pass.seam();
+    let mut all = Vec::new();
+    for l in under(s, Some(pass.id), mid).filter(|l| l.active_at(mid) || l.active_at(mid - 0.05)) {
+        l.clone().for_each_color(&mut |c| all.push(*c));
+    }
+    all.into_iter().filter(|c| c.a == 255).max_by_key(strength)
+}
+
+/// Couleur d'un calque de transition qui n'en a pas reçu.
+fn accent_of(s: &Scene, pass: &Layer) -> Color {
+    vivid_around(s, pass).filter(|c| strength(c) > 70).unwrap_or(crate::templates::BLUE)
+}
+
 /// Couleur d'une transition qui n'en a pas reçu : celle des scènes, si l'une est franche.
-fn accent(scenes: &[&Scene]) -> Color {
+pub(crate) fn accent(scenes: &[&Scene]) -> Color {
     vivid(scenes).filter(|c| strength(c) > 70).unwrap_or(crate::templates::BLUE)
 }
 
@@ -209,7 +224,7 @@ fn scenes(dst: &mut Pixmap, p: &Project, i: usize, lt: f64, view: View, o: &Opti
                     let step = SHUTTER / o.fps;
                     let len = (at(progress(lt + step)) - at(q)).max(0.0) * view.k;
                     let cam = View { dx: d.x * at(q), dy: d.y * at(q), ..cam(lt) };
-                    smeared(dst, p, s, lt, cam, o, (d.x * len, d.y * len), 1.0);
+                    smeared(dst, &|b, v| content(b, p, s, lt, v, o), cam, (d.x * len, d.y * len), 1.0);
                 }
                 TransitionKind::Zoom => {
                     first(smooth(q, 0.45, 1.0), dst, None);
@@ -267,7 +282,7 @@ fn scenes(dst: &mut Pixmap, p: &Project, i: usize, lt: f64, view: View, o: &Opti
                         if alpha > 0.0 {
                             let len = (at((q + step).min(1.0)) - at(q)).max(0.0) * view.k;
                             let cam = View { dx: d.x * at(q), dy: d.y * at(q), ..cam };
-                            smeared(dst, p, s, lt, cam, o, (d.x * len, d.y * len), alpha);
+                            smeared(dst, &|b, v| content(b, p, s, lt, v, o), cam, (d.x * len, d.y * len), alpha);
                         }
                     };
                     slide(s, lt, cam(lt), &out, 1.0 - smooth(q, 0.25, 0.65));
@@ -275,17 +290,8 @@ fn scenes(dst: &mut Pixmap, p: &Project, i: usize, lt: f64, view: View, o: &Opti
                 }
                 TransitionKind::Disc => {
                     content(dst, p, s, lt, cam(lt), o);
-                    let (c, x, y, r) = disc(p, s, n, lt, cam(lt));
-                    // Le coin le plus loin de son centre : une fois atteint, toute l'image est couverte.
-                    let far = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0f32)];
-                    let far = far.map(|(i, j)| (i * o.width as f32 - x).hypot(j * o.height as f32 - y)).into_iter().fold(0.0, f32::max) + 2.0;
-                    let e = crate::Ease::In.apply((q / 0.56).min(1.0));
-                    let r = r + (far - r).max(0.0) * e;
-                    if let Some(path) = PathBuilder::from_circle(x, y, r.max(0.1)) {
-                        let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
-                        paint.set_color(sk(c, 1.0));
-                        dst.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-                    }
+                    let (c, x, y, r) = disc(p, s, &s.layers.iter().collect::<Vec<_>>(), lt, cam(lt), || vivid(&[s, n]));
+                    grow_disc(dst, c, x, y, r, q);
                     first(smooth(q, 0.56, 1.0), dst, None);
                 }
                 TransitionKind::Cut => unreachable!(),
@@ -324,7 +330,7 @@ fn shot(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, view: View, size: (u
         content(&mut b, p, s, lt, view, o);
         return b;
     }
-    for l in under(s, upto) {
+    for l in under(s, upto, lt) {
         if !matches!(l.kind, Kind::Pass(_)) && l.active_at(lt) && let Some(lens) = sight(s, l, lt, view) {
             layer(&mut b, p, s, l, lt - l.start, view, lens, o);
         }
@@ -333,9 +339,9 @@ fn shot(p: &Project, s: &Scene, upto: Option<u64>, lt: f64, view: View, size: (u
 }
 
 /// Les calques dessinés avant celui-ci, avec lui : dans le même bloc, ou hors de tout bloc dessiné d'une pièce.
-fn under(s: &Scene, upto: Option<u64>) -> impl Iterator<Item = &Layer> {
+fn under(s: &Scene, upto: Option<u64>, lt: f64) -> impl Iterator<Item = &Layer> {
     let by = upto.and_then(|id| s.layer(id)).and_then(board_of);
-    s.order().into_iter().map(|i| &s.layers[i]).take_while(move |l| Some(l.id) != upto).filter(move |l| board_of(l) == by)
+    s.order(lt).into_iter().map(|i| &s.layers[i]).take_while(move |l| Some(l.id) != upto).filter(move |l| board_of(l) == by)
 }
 
 /// Le bloc dessiné d'une pièce dont ce calque fait partie.
@@ -346,6 +352,10 @@ fn board_of(l: &Layer) -> Option<u64> {
 /// Comment la caméra montre un calque. Dans un bloc qui est lui-même devant elle, les calques sont à plat.
 fn sight(s: &Scene, l: &Layer, lt: f64, view: View) -> Option<Lens> {
     let mut by = board_of(l).and_then(|id| s.layer(id));
+    // Un bloc peut avoir sa propre caméra.
+    if by.is_some() && s.shot_by(l, lt).is_some() {
+        by = None;
+    }
     while let Some(b) = by {
         if !b.still {
             return Some(Lens::FLAT);
@@ -361,10 +371,13 @@ fn passage(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, lt: f64, view: V
     let Kind::Pass(t) = &l.kind else { return };
     let len = l.len().max(1e-3);
     let q = ((lt - l.start) / len) as f32;
-    if q <= 0.0 || q >= 1.0 || !t.kind.is_pass() {
+    if q <= 0.0 || q >= 1.0 || t.kind == TransitionKind::Cut {
         return;
     }
-    let mid = (l.start + l.end) / 2.0;
+    let mid = l.seam();
+    if !t.kind.is_pass() {
+        return simple(dst, p, s, l, t, q, lt, view, base, backed, o);
+    }
     let now = dst.clone();
     let size = (dst.width(), dst.height());
     let zoom = |lt: f64| 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32;
@@ -378,7 +391,7 @@ fn passage(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, lt: f64, view: V
     *dst = Pass {
         kind: t.kind,
         dir: t.dir,
-        color: t.color.unwrap_or_else(|| accent(&[s])),
+        color: t.color.unwrap_or_else(|| accent_of(s, l)),
         q,
         step: (SHUTTER / o.fps / len) as f32,
         dur: len as f32,
@@ -389,6 +402,154 @@ fn passage(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, lt: f64, view: V
         star: &|full| star(p, s, Some(l.id), mid, full, o),
     }
     .draw();
+}
+
+/// Les transitions simples, posées en calque. Ce qui se voit des deux côtés de la coupe ne bouge pas.
+#[allow(clippy::too_many_arguments)]
+fn simple(dst: &mut Pixmap, p: &Project, s: &Scene, pass: &Layer, tr: &Transition, q: f32, lt: f64, view: View, base: Option<&Pixmap>, backed: bool, o: &Options) {
+    let mid = pass.seam();
+    let len = pass.len().max(1e-3);
+    // De l'autre côté de la coupe, l'image attend.
+    let ta = if lt < mid { lt } else { (mid - 0.5 / o.fps).max(0.0) };
+    let tb = if lt < mid { mid } else { lt };
+    let (w, h) = (dst.width(), dst.height());
+    let list = |t: f64| -> Vec<&Layer> { under(s, Some(pass.id), t).filter(|l| !l.is_tool() && l.active_at(t)).collect() };
+    let (old, new) = (list(ta), list(tb));
+    let stays = |l: &Layer| matches!(l.kind, Kind::Ground) || old.iter().any(|x| x.id == l.id) && new.iter().any(|x| x.id == l.id);
+    let one = |b: &mut Pixmap, l: &Layer, t: f64, view: View| {
+        if let Some(lens) = sight(s, l, t, view) {
+            layer(b, p, s, l, t - l.start, view, lens, o);
+        }
+    };
+    let blank = || {
+        let mut b = base.cloned().unwrap_or_else(|| Pixmap::new(w, h).unwrap());
+        if base.is_none() && backed && !o.transparent {
+            background(&mut b, &s.background, mid);
+        }
+        b
+    };
+    let head = |all: &[&Layer]| all.iter().position(|l| !stays(l)).unwrap_or(all.len());
+    let drawn = |all: &[&Layer], t: f64| {
+        let mut b = blank();
+        all.iter().for_each(|l| one(&mut b, l, t, view));
+        b
+    };
+    let whole = || drawn(&new, tb);
+    let over = |dst: &mut Pixmap, b: &Pixmap, alpha: f32| {
+        dst.draw_pixmap(0, 0, b.as_ref(), &PixmapPaint { opacity: alpha, ..Default::default() }, Transform::identity(), None);
+    };
+    // Ce qui bouge avec la coupe, groupe par groupe, et ce qui reste, à sa place dans la pile.
+    let runs = |dst: &mut Pixmap, all: &[&Layer], t: f64, keep: f32, go: &mut dyn FnMut(&mut Pixmap, &dyn Fn(&mut Pixmap, View))| {
+        for run in all[head(all)..].chunk_by(|a, b| stays(a) == stays(b)) {
+            if !stays(run[0]) {
+                go(dst, &|b, v| run.iter().for_each(|l| one(b, l, t, v)));
+            } else if keep > 0.0 {
+                let mut b = Pixmap::new(w, h).unwrap();
+                run.iter().for_each(|l| one(&mut b, l, t, view));
+                over(dst, &b, keep);
+            }
+        }
+    };
+    let d = tr.dir.vec();
+    match tr.kind {
+        TransitionKind::Fade => {
+            *dst = drawn(&old, ta);
+            over(dst, &whole(), crate::Ease::Smooth.apply(q));
+        }
+        TransitionKind::Whip => {
+            *dst = drawn(&old[..head(&old)], ta);
+            let come = smooth(q, 0.6, 1.0);
+            over(dst, &whole(), come);
+            let far = if d.x != 0.0 { view.w } else { view.h } * 1.15;
+            // Départ franc puis accélération jusqu'à la sortie complète.
+            let at = |q: f32| far * (0.12 * q + 0.88 * q.powf(3.2));
+            let step = (SHUTTER / o.fps / len) as f32;
+            let long = (at((q + step).min(1.0)) - at(q)).max(0.0) * view.k;
+            let gone = View { dx: view.dx + d.x * at(q), dy: view.dy + d.y * at(q), ..view };
+            runs(dst, &old, ta, 1.0 - come, &mut |dst, draw| smeared(dst, draw, gone, (d.x * long, d.y * long), 1.0));
+        }
+        TransitionKind::Zoom => {
+            *dst = drawn(&old[..head(&old)], ta);
+            over(dst, &whole(), smooth(q, 0.45, 1.0));
+            let z = |q: f32| 1.0 + 3.5 * q.powi(3);
+            let step = (SHUTTER / o.fps / len) as f32;
+            let n = if o.quality == Quality::Full { 10 } else { 3 };
+            let left = 1.0 - smooth(q, 0.4, 1.0);
+            runs(dst, &old, ta, left, &mut |dst, draw| {
+                let mut acc = Accum::new(w, h);
+                for k in 0..n {
+                    let q = (q + step * k as f32 / n as f32).min(1.0);
+                    let mut b = Pixmap::new(w, h).unwrap();
+                    draw(&mut b, View { zoom: view.zoom * z(q), ..view });
+                    acc.add(&b);
+                }
+                over(dst, &acc.finish(), left);
+            });
+        }
+        TransitionKind::Panel => {
+            *dst = drawn(&old[..head(&old)], ta);
+            let e = crate::Ease::Snappy.apply(q);
+            let push = View { dx: view.dx + d.x * e * view.w * 0.25, dy: view.dy + d.y * e * view.h * 0.25, ..view };
+            runs(dst, &old, ta, 1.0, &mut |dst, draw| draw(dst, push));
+            let (w, h) = (w as f32, h as f32);
+            let r = match tr.dir {
+                Dir::Up => Rect::from_xywh(0.0, h * (1.0 - e), w, h * e),
+                Dir::Down => Rect::from_xywh(0.0, 0.0, w, h * e),
+                Dir::Left => Rect::from_xywh(w * (1.0 - e), 0.0, w * e, h),
+                Dir::Right => Rect::from_xywh(0.0, 0.0, w * e, h),
+            };
+            if let Some(r) = r.filter(|r| r.width() > 0.5 && r.height() > 0.5) {
+                let b = whole();
+                let sh = tiny_skia::Pattern::new(b.as_ref(), SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, Transform::identity());
+                dst.fill_rect(r, &tiny_skia::Paint { shader: sh, ..Default::default() }, Transform::identity(), None);
+            }
+        }
+        TransitionKind::Mosaic => {
+            *dst = drawn(&old, ta);
+            mosaic(dst, &whole(), q, tr.dir, pass.id as u32, scene::tiles(view.w, view.h, 4.0));
+        }
+        TransitionKind::Glide => {
+            *dst = drawn(&old[..head(&old)], ta);
+            over(dst, &drawn(&new[..head(&new)], tb), smooth(q, 0.2, 0.8));
+            let far = if d.x != 0.0 { view.w } else { view.h } * 0.75;
+            let step = (SHUTTER / o.fps / len) as f32;
+            // L'ancienne part en accélérant et s'efface ; la nouvelle la suit et freine jusqu'à sa place.
+            let out = |q: f32| far * q * q * (1.8 - 0.8 * q);
+            let into = |q: f32| -far * (1.0 - q).powi(3);
+            let mut slide = |all: &[&Layer], t: f64, at: &dyn Fn(f32) -> f32, alpha: f32, keep: f32| {
+                let long = (at((q + step).min(1.0)) - at(q)).max(0.0) * view.k;
+                let v = View { dx: view.dx + d.x * at(q), dy: view.dy + d.y * at(q), ..view };
+                runs(dst, all, t, keep, &mut |dst, draw| {
+                    if alpha > 0.0 {
+                        smeared(dst, draw, v, (d.x * long, d.y * long), alpha);
+                    }
+                });
+            };
+            slide(&old, ta, &out, 1.0 - smooth(q, 0.25, 0.65), 0.0);
+            slide(&new, tb, &into, smooth(q, 0.3, 0.65), 1.0);
+        }
+        TransitionKind::Disc => {
+            *dst = drawn(&old, ta);
+            let (c, x, y, r) = disc(p, s, &old, ta, view, || vivid_around(s, pass));
+            grow_disc(dst, c, x, y, r, q);
+            over(dst, &whole(), smooth(q, 0.56, 1.0));
+        }
+        _ => {}
+    }
+}
+
+/// Un rond qui grandit depuis (`x`, `y`) jusqu'à remplir l'image.
+fn grow_disc(dst: &mut Pixmap, c: Color, x: f32, y: f32, r: f32, q: f32) {
+    // Le coin le plus loin de son centre : une fois atteint, toute l'image est couverte.
+    let far = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0f32)];
+    let far = far.map(|(i, j)| (i * dst.width() as f32 - x).hypot(j * dst.height() as f32 - y)).into_iter().fold(0.0, f32::max) + 2.0;
+    let e = crate::Ease::In.apply((q / 0.56).min(1.0));
+    let r = r + (far - r).max(0.0) * e;
+    if let Some(path) = PathBuilder::from_circle(x, y, r.max(0.1)) {
+        let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        paint.set_color(sk(c, 1.0));
+        dst.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
 }
 
 /// Petit côté du plan où l'on cherche un sujet.
@@ -426,7 +587,7 @@ fn leads<'a>(p: &Project, s: &'a Scene, upto: Option<u64>, lt: f64) -> Vec<&'a L
         let z = scene::place(p, l, lt - l.start, View::new(p, 1.0));
         z.w() * z.h()
     };
-    let all: Vec<&Layer> = under(s, upto).filter(|l| matches!(l.kind, Kind::Image(_)) && l.active_at(lt)).collect();
+    let all: Vec<&Layer> = under(s, upto, lt).filter(|l| matches!(l.kind, Kind::Image(_)) && l.active_at(lt)).collect();
     let here = |l: &Layer| l.enter.as_ref().is_none_or(|m| lt - l.start >= (m.delay + m.dur) as f64);
     let least = p.width as f32 * p.height as f32 * 0.1;
     let some: Vec<&Layer> = all.iter().copied().filter(|l| bare(p, l) && here(l) && size(l) > least).collect();
@@ -545,7 +706,7 @@ fn stack(dst: &mut Pixmap, p: &Project, s: &Scene, by: Option<u64>, lt: f64, vie
     let own = |l: &&Layer| board_of(l) == by && l.active_at(lt);
     let passes = s.layers.iter().any(|l| matches!(l.kind, Kind::Pass(_)) && own(&l));
     let backed = passes && dst.pixels()[0].alpha() > 0;
-    for l in s.order().into_iter().map(|i| &s.layers[i]).filter(own) {
+    for l in s.order(lt).into_iter().map(|i| &s.layers[i]).filter(own) {
         if matches!(l.kind, Kind::Pass(_)) {
             passage(dst, p, s, l, lt, view, base, backed, o);
             continue;
@@ -557,25 +718,16 @@ fn stack(dst: &mut Pixmap, p: &Project, s: &Scene, by: Option<u64>, lt: f64, vie
 }
 
 /// Toute la scène étirée le long d'un déplacement (balayage entre deux scènes).
-fn smeared(
-    dst: &mut Pixmap,
-    p: &Project,
-    s: &Scene,
-    lt: f64,
-    view: View,
-    o: &Options,
-    v: (f32, f32),
-    alpha: f32,
-) {
+fn smeared(dst: &mut Pixmap, draw: &dyn Fn(&mut Pixmap, View), view: View, v: (f32, f32), alpha: f32) {
     // On dessine un peu plus large que l'image : ce qui est au-delà du bord entre dans le flou.
     let (px, py) = ((v.0.abs() / 2.0).ceil() as u32, (v.1.abs() / 2.0).ceil() as u32);
-    let Some(mut b) = Pixmap::new(o.width + 2 * px, o.height + 2 * py) else { return };
+    let Some(mut b) = Pixmap::new(dst.width() + 2 * px, dst.height() + 2 * py) else { return };
     let shifted = View {
         dx: view.dx + (px as f32 + v.0 / 2.0) / view.k,
         dy: view.dy + (py as f32 + v.1 / 2.0) / view.k,
         ..view
     };
-    content(&mut b, p, s, lt, shifted, o);
+    draw(&mut b, shifted);
     streak(&mut b, v);
     let paint = PixmapPaint { opacity: alpha, ..Default::default() };
     dst.draw_pixmap(-(px as i32), -(py as i32), b.as_ref(), &paint, Transform::identity(), None);
@@ -708,6 +860,9 @@ fn region(b: Box2, limit: Box2) -> Option<(i32, i32, u32, u32)> {
 
 #[allow(clippy::too_many_arguments)]
 fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View, lens: Lens, o: &Options) {
+    if matches!(l.kind, Kind::Ground) {
+        return ground(dst, l, t, o);
+    }
     let view = bare.through(&lens);
     let opacity = follow::resolve(p, l, t).opacity.at(t).clamp(0.0, 1.0) * lens.alpha;
     if opacity <= 0.001 {
@@ -1581,6 +1736,22 @@ fn noise(x: u32, y: u32) -> f32 {
 type BackKey = (FillMode, Color, Color, u32, u32, u32);
 static BACKS: Mutex<Vec<(BackKey, Arc<Pixmap>)>> = Mutex::new(Vec::new());
 
+/// Un calque de fond. Une vidéo transparente n'en montre aucun.
+fn ground(dst: &mut Pixmap, l: &Layer, t: f64, o: &Options) {
+    let alpha = l.opacity.at(t).clamp(0.0, 1.0) * scene::fading(l, t);
+    if o.transparent && board_of(l).is_none() || alpha <= 0.001 || l.fill.mode == FillMode::None {
+        return;
+    }
+    let clear = |c: Color| l.fill.mode != FillMode::Solid && c.a < 255;
+    if alpha >= 0.999 && l.blend == Blend::Normal && !clear(l.fill.c1.at(t)) && !clear(l.fill.c2.at(t)) {
+        return background(dst, &l.fill, t);
+    }
+    let mut b = Pixmap::new(dst.width(), dst.height()).unwrap();
+    background(&mut b, &l.fill, t);
+    let paint = PixmapPaint { opacity: alpha, blend_mode: blend_mode(l.blend), ..Default::default() };
+    dst.draw_pixmap(0, 0, b.as_ref(), &paint, Transform::identity(), None);
+}
+
 fn background(dst: &mut Pixmap, f: &Fill, t: f64) {
     let (c1, c2) = (f.c1.at(t), f.c2.at(t));
     let (w, h) = (dst.width(), dst.height());
@@ -1755,7 +1926,7 @@ mod tests {
                 let mut n = p.clone_scene(0);
                 n.background = Fill::solid(Color::WHITE);
                 p.scenes.push(n);
-                p.scenes[0].transition = Transition { kind, dir, dur: 0.5, color: None };
+                p.scenes[0].transition = Transition { kind, dir, dur: 0.5, color: None, late: false };
                 assert_eq!(px(&shot(&p, 4.4, 54), 27, 27)[0], 0, "{name}");
                 assert_eq!(px(&shot(&p, 5.0, 54), 27, 27)[0], 255, "{name}");
                 if kind != TransitionKind::Cut {
@@ -1771,7 +1942,7 @@ mod tests {
         let mut n = p.clone_scene(0);
         n.layers[0].fill = Fill::solid(Color::hex(0xFF0000));
         p.scenes.push(n);
-        p.scenes[0].transition = Transition { kind, dir, dur: 1.0, color: None };
+        p.scenes[0].transition = Transition { kind, dir, dur: 1.0, color: None, late: false };
         p
     }
 
@@ -1826,7 +1997,7 @@ mod tests {
         let red = Fill::solid(Color::hex(0xB00000));
         p.scenes.push(Scene::new(1, "a", 2.0, Fill::solid(Color::BLACK)));
         p.scenes.push(Scene::new(2, "b", 2.0, red));
-        p.scenes[0].transition = Transition { kind: TransitionKind::Mosaic, dir: Dir::Right, dur: 1.0, color: None };
+        p.scenes[0].transition = Transition { kind: TransitionKind::Mosaic, dir: Dir::Right, dur: 1.0, color: None, late: false };
         let (cols, rows) = scene::tiles(1920.0, 1080.0, 4.0);
         assert_eq!((cols, rows), (7, 4));
         assert_eq!(scene::tiles(1080.0, 1920.0, 4.0), (4, 7));

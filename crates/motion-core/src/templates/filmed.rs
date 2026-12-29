@@ -251,7 +251,7 @@ pub(super) mod tests {
     fn every_scene_is_filmed_with_real_depth() {
         for (n, a, p) in filmed() {
             for s in &p.scenes {
-                assert!(s.eye().is_some(), "{n} {a:?} : « {} » n'a pas de caméra", s.name);
+                assert!((s.camera.is_some() && s.travel <= 0.0), "{n} {a:?} : « {} » n'a pas de caméra", s.name);
                 let mut far: Vec<f32> = s.layers.iter().filter(|l| !l.still).map(|l| l.away).collect();
                 far.sort_by(f32::total_cmp);
                 far.dedup();

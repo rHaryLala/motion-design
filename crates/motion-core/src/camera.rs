@@ -5,7 +5,7 @@
 
 use crate::Within;
 use crate::anim::{Anim, Ease, KEY_EPS, Key, Lerp};
-use crate::cloud::Lens;
+use crate::cloud::{Filming, Lens};
 use crate::geom::{Box2, M3, Proj};
 use crate::model::*;
 use crate::center::trimmed;
@@ -463,24 +463,19 @@ fn grown(b: Box2, sides: [bool; 4], need: Box2) -> Box2 {
 }
 
 impl Scene {
-    /// La caméra, si c'est elle qui montre la scène. Une traversée a déjà la sienne.
-    pub fn eye(&self) -> Option<&Camera> {
-        self.camera.as_ref().filter(|_| self.travel <= 0.0)
-    }
-
     /// Calque avec lequel un autre se place dans la profondeur : celui qui porte l'objet qu'il suit, ou lui-même.
     fn ground<'a>(&'a self, l: &'a Layer) -> &'a Layer {
         l.follow.as_ref().and_then(|f| self.layer(f.on)).unwrap_or(l)
     }
 
     /// Profondeur d'un calque sous la caméra. Rien : il ne bouge pas avec elle.
-    pub fn away_of(&self, l: &Layer) -> Option<f32> {
+    pub fn away_of(&self, l: &Layer, by: &Filming) -> Option<f32> {
         let on = self.ground(l);
-        (self.eye().is_some() && !on.still).then_some(on.away)
+        (by.eye().is_some() && !on.still).then_some(on.away)
     }
 
     /// Distance à laquelle on fait la mise au point.
-    fn sharp(&self, c: &Camera, p: &Pose, lt: f64, w: f32, h: f32) -> f32 {
+    fn sharp(&self, by: &Filming, c: &Camera, p: &Pose, lt: f64, w: f32, h: f32) -> f32 {
         let focal = w.max(h) * crate::scene::FOCAL;
         let known = |f: &&Focus| self.layer(f.on).is_some_and(|l| !self.ground(l).still);
         let far = |f: &Focus| {
@@ -490,15 +485,15 @@ impl Scene {
         };
         let all: Vec<&Focus> = c.focus.iter().filter(known).collect();
         let Some(first) = all.first() else { return Eye::new(p, 1.0, focal).distance(0.0, 0.0) };
-        let i = all.iter().rposition(|f| f.t <= lt).unwrap_or(0);
-        let u = Ease::Smooth.apply(((lt - all[i].t) / PULL) as f32);
+        let own = lt - by.start;
+        let i = all.iter().rposition(|f| f.t <= own).unwrap_or(0);
+        let u = Ease::Smooth.apply(((own - all[i].t) / PULL) as f32);
         if i == 0 || u >= 1.0 { far(all.get(i).unwrap_or(first)) } else { far(all[i - 1]) + (far(all[i]) - far(all[i - 1])) * u }
     }
 
     /// Poses par où passe la caméra au fil de la scène.
-    fn stops(&self, c: &Camera) -> impl Iterator<Item = Pose> {
+    fn stops(c: &Camera, long: f64) -> impl Iterator<Item = Pose> + use<> {
         const N: usize = 32;
-        let long = self.duration;
         let mut all: Vec<f64> = (0..=N).map(|i| long * i as f64 / N as f64).collect();
         all.extend(c.path.keys.iter().filter(|_| c.make.is_none()).map(|k| k.t));
         let all: Vec<Pose> = all.into_iter().map(|t| c.steady(t, long)).collect();
@@ -506,13 +501,13 @@ impl Scene {
     }
 
     /// Ce que la caméra montrera, au fil de la scène, du plan placé à la distance `far`.
-    fn need(&self, c: &Camera, far: f32, w: f32, h: f32) -> Box2 {
+    fn need(c: &Camera, long: f64, far: f32, w: f32, h: f32) -> Box2 {
         /// Au-delà, on ne distingue plus rien.
         const WIDE: f32 = 40.0;
         let focal = w.max(h) * crate::scene::FOCAL;
         let mut b = Box2::centered(w, h);
         let wide = Box2::centered(w * WIDE, h * WIDE);
-        for p in self.stops(c) {
+        for p in Self::stops(c, long) {
             let Some(inv) = Eye::new(&p, far, focal).plane((0.0, 0.0)).inverse() else { return wide };
             for (x, y) in Box2::centered(w, h).corners() {
                 // Un coin qui regarde au-dessus de l'horizon ne tombe nulle part sur ce plan.
@@ -527,17 +522,18 @@ impl Scene {
     }
 
     /// Comment la caméra montre un calque. Rien : il est derrière elle.
-    pub(crate) fn seen(&self, c: &Camera, l: &Layer, lt: f64, w: f32, h: f32) -> Option<Lens> {
+    pub(crate) fn seen(&self, by: &Filming, l: &Layer, lt: f64, w: f32, h: f32) -> Option<Lens> {
         let on = &*trimmed(self.ground(l), (lt - l.start).max(0.0), w, h);
-        let p = c.at(lt, self.duration);
-        if on.still || c.idle(&p) && c.trembling() == 0.0 && c.keys(self.duration).iter().all(|k| k.v == Pose::default()) {
+        let Some(c) = by.eye() else { return Some(Lens::FLAT) };
+        let p = c.at(lt - by.start, by.long);
+        if on.still || c.idle(&p) && c.trembling() == 0.0 && c.keys(by.long).iter().all(|k| k.v == Pose::default()) {
             return Some(Lens::FLAT);
         }
         let far = 1.0 + on.away.within(*AWAY.start(), *AWAY.end());
         let focal = w.max(h) * crate::scene::FOCAL;
         let mut e = Eye::new(&p, far, focal);
         if e.to.apply([0.0, 0.0, far * focal])[2] > GONE * focal {
-            self.hide_edges(c, &p, &mut e, on, w, h);
+            self.hide_edges(c, by.long, &p, &mut e, on, w, h);
         }
         let q = on.pos.at((lt - on.start).within(0.0, on.len()));
         let d = e.distance(q.x - w / 2.0, q.y - h / 2.0);
@@ -546,7 +542,7 @@ impl Scene {
         }
         e.mag = e.zoom * e.size / d;
         let blur = if c.blur > 0.0 {
-            let sharp = self.sharp(c, &p, lt, w, h);
+            let sharp = self.sharp(by, c, &p, lt, w, h);
             (0.034 * c.blur * (d - sharp).abs() / d).min(0.06) * w.min(h) * e.zoom
         } else {
             0.0
@@ -556,16 +552,16 @@ impl Scene {
     }
 
     /// Un calque qui touche les bords de l'image ne doit pas les montrer quand la caméra bouge.
-    fn hide_edges(&self, c: &Camera, p: &Pose, e: &mut Eye, l: &Layer, w: f32, h: f32) {
+    fn hide_edges(&self, c: &Camera, long: f64, p: &Pose, e: &mut Eye, l: &Layer, w: f32, h: f32) {
         if matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_) | Kind::Globe(_)) {
             return;
         }
         if let Some(b) = backdrop(l, w, h) {
-            self.face(c, p, e, b, w, h);
+            self.face(c, long, p, e, b, w, h);
             return;
         }
         let Some((b, on)) = around(l, l.rest_time() - l.start, w, h).zip(touching(l, w, h)) else { return };
-        let need = self.need(c, e.far, w, h);
+        let need = Self::need(c, long, e.far, w, h);
         if plain(l) {
             e.need = need;
             return;
@@ -590,7 +586,7 @@ impl Scene {
 
     /// Tourne vers la caméra un décor qui couvre `b`, l'agrandit juste assez pour toute la scène, et le retient s'il
     /// le faut : quoi qu'elle fasse, il remplit l'image.
-    fn face(&self, c: &Camera, p: &Pose, e: &mut Eye, b: Box2, w: f32, h: f32) {
+    fn face(&self, c: &Camera, long: f64, p: &Pose, e: &mut Eye, b: Box2, w: f32, h: f32) {
         let focal = e.focal;
         // Ce que montrent les quatre coins si le décor ne glissait pas, et de combien il glisse, dans son plan.
         let shown = |p: &Pose| {
@@ -611,7 +607,7 @@ impl Scene {
             [(n.x0 + d.0) / b.x0, (n.x1 + d.0) / b.x1, (n.y0 + d.1) / b.y0, (n.y1 + d.1) / b.y1].into_iter().fold(1.0, f32::max)
         };
         let soft = w.min(h) * (0.002 + 0.05 * c.blur) / e.far.min(1.0) + focal * 0.055 * c.trembling();
-        let all: Vec<_> = self.stops(c).map(|p| shown(&p)).map(|(n, d, _)| (n.grow(soft), d)).collect();
+        let all: Vec<_> = Self::stops(c, long).map(|p| shown(&p)).map(|(n, d, _)| (n.grow(soft), d)).collect();
         let still = all.iter().map(|(n, _)| fit(n, (0.0, 0.0))).fold(1.0, f32::max);
         let k = all.iter().map(|(n, d)| fit(n, *d)).fold(1.0, f32::max).min(still.max(MOST));
         // S'il fallait trop l'agrandir, il glisse un peu moins que ne le voudrait la perspective.
@@ -987,12 +983,12 @@ mod tests {
         let mut s = project(Some(Camera::default()), vec![]).scenes.remove(0);
         s.layers = [(1, 0.0), (2, 2.0), (3, -0.5), (4, 0.0), (5, 0.0)].map(|(id, a)| at(shape(id, 10.0, 10.0, 0), 0.0, 0.0, a)).to_vec();
         s.layers[4].still = true;
-        assert_eq!(s.order(), [1, 0, 3, 2, 4]);
+        assert_eq!(s.order(0.0), [1, 0, 3, 2, 4]);
         // Un calque fixe garde sa place, même au milieu.
         s.layers.swap(4, 1);
-        assert_eq!(s.order(), [4, 1, 0, 3, 2]);
+        assert_eq!(s.order(0.0), [4, 1, 0, 3, 2]);
         s.camera = None;
-        assert_eq!(s.order(), [0, 1, 2, 3, 4]);
+        assert_eq!(s.order(0.0), [0, 1, 2, 3, 4]);
     }
 
     #[test]

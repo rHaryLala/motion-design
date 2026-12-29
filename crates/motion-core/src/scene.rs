@@ -142,7 +142,7 @@ pub fn content_area(l: &Layer, t: f64) -> Box2 {
         Kind::Label(p) => p.plan().area,
         Kind::Banner(p) => p.plan().area,
         // Un calque de transition n'a pas de place à lui : il agit sur toute l'image.
-        Kind::Pass(_) => Box2::centered(1.0, 1.0),
+        Kind::Pass(_) | Kind::Ground | Kind::Camera(_) => Box2::centered(1.0, 1.0),
         Kind::Block(b) => Box2::new(b.area[0], b.area[1], b.area[2].max(b.area[0] + 1.0), b.area[3].max(b.area[1] + 1.0)),
     }
 }
@@ -365,7 +365,7 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
         Kind::Globe(g) => globe_items(&c, g, &mut out),
         Kind::Decor(d) => decor_items(&c, d, &mut out),
         Kind::Label(p) => label_items(&c, p, &mut out),
-        Kind::Pass(_) => {}
+        Kind::Pass(_) | Kind::Ground | Kind::Camera(_) => {}
         Kind::Block(_) => {
             if let Some((asset, ink)) = board {
                 let fx = fx_at(&c, &[0; 4], area, area);
@@ -596,6 +596,14 @@ fn ticker_bits(p: &TextProps, lay: &Layout, t: f64) -> Vec<Bit> {
         x += pitch;
     }
     out
+}
+
+/// Ce qu'un fond, qui ne fait qu'apparaître et disparaître, laisse voir de lui.
+pub fn fading(l: &Layer, t: f64) -> f32 {
+    let (t, len) = (t as f32, l.len() as f32);
+    let come = l.enter.as_ref().map_or(1.0, |m| m.progress(t - m.delay, 0, 1));
+    let go = l.exit.as_ref().map_or(0.0, |m| m.progress(t - (len - m.dur), 0, 1));
+    (come * (1.0 - go)).clamp(0.0, 1.0)
 }
 
 fn fx_at(c: &Ctx, idx: &[usize; 4], area: Box2, frame: Box2) -> Fx {

@@ -848,8 +848,25 @@ pub enum Kind {
     Banner(BannerProps),
     /// Calque de transition : il mélange ce qu'il y a sous lui avant et après son milieu. Sa durée est celle du calque.
     Pass(Transition),
+    /// Fond qui remplit toute l'image : son `fill`. Aucune caméra ne le fait bouger.
+    Ground,
+    /// Caméra : pendant qu'elle dure, elle filme tout ce qui est sous elle.
+    Camera(Rig),
     /// Plusieurs calques fusionnés en un seul.
     Block(Block),
+}
+
+/// Ce que fait un calque de caméra. Ses temps se comptent depuis son début.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera>,
+    /// Avancée lente sur toute sa durée : 0.05 = 5 % plus grand à la fin.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub drift: f32,
+    /// Chemin à travers les calques en profondeur, en distances de regard. 0 : elle ne le parcourt pas.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub travel: f32,
 }
 
 // ---------------------------------------------------------------- calque
@@ -1079,6 +1096,24 @@ impl Layer {
 
     pub fn len(&self) -> f64 {
         self.end - self.start
+    }
+
+    /// Vrai pour ce qui agit sur ce qu'il y a dessous, sans rien montrer à lui.
+    pub fn is_tool(&self) -> bool {
+        matches!(self.kind, Kind::Pass(_) | Kind::Camera(_))
+    }
+
+    /// Vrai pour ce qui prend toute l'image, sans place à lui : une transition, une caméra, un fond.
+    pub fn is_whole(&self) -> bool {
+        self.is_tool() || matches!(self.kind, Kind::Ground)
+    }
+
+    /// Coupe qu'accompagne un calque de transition.
+    pub fn seam(&self) -> f64 {
+        match &self.kind {
+            Kind::Pass(t) if t.late => self.end,
+            _ => (self.start + self.end) / 2.0,
+        }
     }
 
     pub fn active_at(&self, t: f64) -> bool {
@@ -1989,6 +2024,9 @@ pub struct Transition {
     /// Couleur de ses papiers ou de ses formes. Rien : la plus vive de l'image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
+    /// Posée en calque, elle finit sur la coupe au lieu d'avoir la coupe en son milieu.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 /// Durées possibles d'une transition.
@@ -1996,7 +2034,7 @@ pub const PASSAGE: std::ops::RangeInclusive<f32> = 0.1..=3.0;
 
 impl Default for Transition {
     fn default() -> Self {
-        Transition { kind: TransitionKind::Whip, dir: Dir::Up, dur: 0.35, color: None }
+        Transition { kind: TransitionKind::Whip, dir: Dir::Up, dur: 0.35, color: None, late: false }
     }
 }
 
@@ -2008,7 +2046,7 @@ impl Transition {
             TransitionKind::Burn | TransitionKind::Pinwheel | TransitionKind::Bands => Dir::Right,
             _ => Dir::Up,
         };
-        Transition { kind, dir, dur: kind.length(), color: None }
+        Transition { kind, dir, dur: kind.length(), color: None, late: false }
     }
 }
 
@@ -2258,6 +2296,12 @@ fn heal(l: &mut Layer) {
         Kind::Pass(t) => {
             (l.still, l.follow, l.depth) = (true, None, None);
             t.dur = sane(t.dur, PASSAGE);
+        }
+        Kind::Ground => (l.still, l.follow, l.depth) = (true, None, None),
+        Kind::Camera(r) => {
+            (l.still, l.follow, l.depth) = (true, None, None);
+            r.camera.iter_mut().for_each(Camera::sanitize);
+            (r.drift, r.travel) = (sane(r.drift, -0.9..=5.0), sane(r.travel, crate::cloud::TRAVELS));
         }
         Kind::Text(p) => {
             if let Some(n) = &mut p.next {

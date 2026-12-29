@@ -1,7 +1,7 @@
 //! La traversée : la caméra d'une scène avance, et ses calques en profondeur grossissent, se troublent puis sortent.
 
 use crate::Within;
-use crate::camera::Eye;
+use crate::camera::{Camera, Eye};
 use crate::geom::Proj;
 use crate::model::*;
 
@@ -39,6 +39,16 @@ impl Lens {
             alpha: ((distance - GONE) / (FADE - GONE)).min(1.0),
             eye: None,
         })
+    }
+
+    /// La même, tout grossi de `z` autour du centre de l'image.
+    fn grown(mut self, z: f32) -> Lens {
+        self.zoom *= z;
+        if let Some(e) = &mut self.eye {
+            e.zoom *= z;
+            e.mag *= z;
+        }
+        self
     }
 
     /// Du projet à l'image, dont le centre est `c`, pour ce qui est dans le plan du calque.
@@ -92,22 +102,76 @@ impl Project {
     }
 }
 
-impl Scene {
-    /// Part du chemin parcourue par la caméra, `lt` secondes après le début de la scène.
+/// Ce qui filme à un instant : la caméra, et le passage qu'elle couvre.
+#[derive(Clone, Copy, Debug)]
+pub struct Filming<'a> {
+    pub camera: Option<&'a Camera>,
+    pub drift: f32,
+    pub travel: f32,
+    pub start: f64,
+    pub long: f64,
+}
+
+impl<'a> Filming<'a> {
+    /// La caméra libre. Une traversée a déjà la sienne.
+    pub fn eye(&self) -> Option<&'a Camera> {
+        self.camera.filter(|_| self.travel <= 0.0)
+    }
+
+    /// Grossissement de son avancée lente.
+    pub fn slow(&self, lt: f64) -> f32 {
+        1.0 + self.drift * ((lt - self.start) / self.long.max(0.01)) as f32
+    }
+
+    /// Part du chemin parcourue par la caméra à l'instant `lt`.
     pub fn advance(&self, lt: f64) -> f32 {
-        let u = (lt / (self.duration * STOP).max(0.01)).clamp(0.0, 1.0);
+        let u = ((lt - self.start) / (self.long * STOP).max(0.01)).clamp(0.0, 1.0);
         (1.0 - (1.0 - u).powf(SLOW)) as f32
     }
 
     /// L'inverse : quand la caméra atteint un calque de cette profondeur.
     pub fn reached(&self, depth: f32) -> f64 {
-        (1.0 - (1.0 - depth.clamp(0.0, 1.0) as f64).powf(1.0 / SLOW)) * self.duration * STOP
+        self.start + (1.0 - (1.0 - depth.clamp(0.0, 1.0) as f64).powf(1.0 / SLOW)) * self.long * STOP
     }
 
     /// Instant où la caméra laisse derrière elle un calque de cette profondeur, si cela arrive.
     pub fn passed(&self, depth: f32) -> Option<f64> {
         let d = depth + (1.0 - GONE) / self.travel.max(1e-3);
         (d < 1.0 + 1e-4).then(|| self.reached(d))
+    }
+}
+
+impl Layer {
+    /// Ce que filme un calque de caméra.
+    pub fn filming(&self) -> Option<Filming<'_>> {
+        let Kind::Camera(r) = &self.kind else { return None };
+        Some(Filming { camera: r.camera.as_ref(), drift: r.drift, travel: r.travel, start: self.start, long: self.len() })
+    }
+}
+
+impl Scene {
+    /// Ce qui filme un calque à l'instant `lt` : la première caméra au-dessus de lui, ou celle de la scène.
+    pub fn filming(&self, l: &Layer, lt: f64) -> Filming<'_> {
+        self.shot_by(l, lt).unwrap_or(Filming { camera: self.camera.as_ref(), drift: 0.0, travel: self.travel, start: 0.0, long: self.duration })
+    }
+
+    /// Le calque de caméra qui filme celui-ci à l'instant `lt`.
+    pub fn shot_by(&self, l: &Layer, lt: f64) -> Option<Filming<'_>> {
+        self.camera_over(l, lt).and_then(Layer::filming)
+    }
+
+    pub fn camera_over(&self, l: &Layer, lt: f64) -> Option<&Layer> {
+        let by = |l: &Layer| l.held.and_then(|h| h.by);
+        let is = |c: &&Layer| matches!(c.kind, Kind::Camera(_));
+        if !self.layers.iter().any(|c| is(&c)) {
+            return None;
+        }
+        self.layers.iter().skip_while(|c| c.id != l.id).skip(1).filter(is).find(|c| by(c) == by(l) && c.active_at(lt))
+    }
+
+    /// Le calque de caméra qui filme à l'instant `lt`, quel que soit ce qu'il filme.
+    pub fn camera_at(&self, lt: f64) -> Option<&Layer> {
+        self.layers.iter().rev().find(|c| matches!(c.kind, Kind::Camera(_)) && c.active_at(lt))
     }
 
     /// Profondeur d'un calque. Celui qui suit un objet est avec l'image qui porte cet objet.
@@ -124,27 +188,42 @@ impl Scene {
             // Il traverse les scènes : ni leur caméra ni leur zoom lent ne le touchent.
             return Some(Lens { zoom: 1.0 / (1.0 + self.drift * (lt / self.duration.max(0.01)) as f32), ..Lens::FLAT });
         }
-        if let Some(c) = self.eye() {
-            return self.seen(c, l, lt, w, h);
+        if l.is_whole() {
+            return Some(Lens::FLAT);
         }
-        match self.depth_of(l) {
-            Some(d) if self.travel > 0.0 => Lens::at(1.0 + self.travel * (d - self.advance(lt)), w.min(h) * 0.022),
-            _ => Some(Lens::FLAT),
-        }
+        let f = self.filming(l, lt);
+        let z = if l.still { 1.0 } else { f.slow(lt) };
+        let lens = if f.eye().is_some() {
+            self.seen(&f, l, lt, w, h)
+        } else {
+            match self.depth_of(l) {
+                Some(d) if f.travel > 0.0 => Lens::at(1.0 + f.travel * (d - f.advance(lt)), w.min(h) * 0.022),
+                _ => Some(Lens::FLAT),
+            }
+        };
+        lens.map(|l| if z == 1.0 { l } else { l.grown(z) })
     }
 
     /// Ordre du dessin. Les calques en profondeur prennent les places qu'ils occupent, du plus loin au plus proche.
-    pub fn order(&self) -> Vec<usize> {
+    pub fn order(&self, lt: f64) -> Vec<usize> {
         let mut all: Vec<usize> = (0..self.layers.len()).collect();
-        if self.travel <= 0.0 && self.camera.is_none() {
-            return all;
-        }
-        let far = |l: &Layer| if self.travel > 0.0 { self.depth_of(l) } else { self.away_of(l) };
-        let deep: Vec<(usize, f32)> = all.iter().filter_map(|i| Some((*i, far(&self.layers[*i])?))).collect();
-        let mut far = deep.clone();
-        far.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for ((place, _), (i, _)) in deep.iter().zip(far) {
-            all[*place] = i;
+        let far = |l: &Layer, f: &Filming| if f.travel > 0.0 { self.depth_of(l) } else { self.away_of(l, f) };
+        let mut sort = |deep: Vec<(usize, f32)>| {
+            let mut far = deep.clone();
+            far.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for ((place, _), (i, _)) in deep.iter().zip(far) {
+                all[*place] = i;
+            }
+        };
+        if self.layers.iter().any(|l| matches!(l.kind, Kind::Camera(_))) {
+            // Chaque caméra range ce qu'elle filme.
+            for c in self.layers.iter().filter(|c| matches!(c.kind, Kind::Camera(_)) && c.active_at(lt)) {
+                let f = c.filming().unwrap();
+                let mine = |l: &Layer| !l.is_whole() && l.active_at(lt) && self.camera_over(l, lt).is_some_and(|x| x.id == c.id);
+                sort(self.layers.iter().enumerate().filter(|(_, l)| mine(l)).filter_map(|(i, l)| Some((i, far(l, &f)?))).collect());
+            }
+        } else if self.travel > 0.0 || self.camera.is_some() {
+            sort(self.layers.iter().enumerate().filter_map(|(i, l)| Some((i, far(l, &self.filming(l, lt))?))).collect());
         }
         all
     }
@@ -208,6 +287,10 @@ pub fn seat(i: usize, ratio: f32, w: f32, h: f32) -> (Vec2, Vec2) {
 mod tests {
     use super::*;
 
+    fn film(s: &Scene) -> Filming<'_> {
+        Filming { camera: s.camera.as_ref(), drift: s.drift, travel: s.travel, start: 0.0, long: s.duration }
+    }
+
     fn scene(travel: f32, depths: &[Option<f32>]) -> Scene {
         let mut s = Scene::new(1, "", 10.0, Fill::none());
         s.travel = travel;
@@ -222,16 +305,16 @@ mod tests {
     fn a_card_has_its_own_size_when_the_camera_reaches_it() {
         let s = scene(6.0, &[Some(0.4)]);
         let at = |t: f64| s.lens(&s.layers[0], t, 1920.0, 1080.0);
-        let t = s.reached(0.4);
+        let t = film(&s).reached(0.4);
         assert!(t > 1.0 && (at(t).unwrap().zoom - 1.0).abs() < 1e-3);
-        assert!((s.advance(t) - 0.4).abs() < 1e-4);
+        assert!((film(&s).advance(t) - 0.4).abs() < 1e-4);
         assert!(at(t).unwrap().blur == 0.0 && at(t).unwrap().alpha == 1.0);
         // Elle ne fait que grossir, se trouble tout près, puis disparaît pour de bon.
         let all: Vec<_> = (0..200).map(|i| at(i as f64 * 0.05)).collect();
         let shown: Vec<Lens> = all.iter().map_while(|l| *l).collect();
         assert!(shown.windows(2).all(|w| w[1].zoom >= w[0].zoom));
         assert!(shown.last().unwrap().blur > 15.0 && shown.last().unwrap().alpha < 0.7);
-        assert!((s.passed(0.4).unwrap() - shown.len() as f64 * 0.05).abs() < 0.06 && s.passed(1.0).is_none());
+        assert!((film(&s).passed(0.4).unwrap() - shown.len() as f64 * 0.05).abs() < 0.06 && film(&s).passed(1.0).is_none());
         assert!(shown.len() < 200 && all[shown.len()..].iter().all(|l| l.is_none()));
     }
 
@@ -239,7 +322,7 @@ mod tests {
     fn without_a_journey_nothing_changes() {
         let s = scene(0.0, &[Some(0.9), None, Some(0.1)]);
         assert!(s.layers.iter().all(|l| s.lens(l, 5.0, 1920.0, 1080.0) == Some(Lens::FLAT)));
-        assert_eq!(s.order(), [0, 1, 2]);
+        assert_eq!(s.order(0.0), [0, 1, 2]);
         let s = scene(5.0, &[None]);
         assert_eq!(s.lens(&s.layers[0], 5.0, 1920.0, 1080.0), Some(Lens::FLAT));
     }
@@ -247,13 +330,13 @@ mod tests {
     #[test]
     fn the_nearest_is_drawn_last() {
         let s = scene(5.0, &[None, Some(0.1), Some(0.9), None, Some(0.5)]);
-        assert_eq!(s.order(), [0, 2, 4, 3, 1]);
+        assert_eq!(s.order(0.0), [0, 2, 4, 3, 1]);
     }
 
     #[test]
     fn the_camera_stops_before_the_end() {
         let s = scene(5.0, &[Some(1.0)]);
-        assert_eq!((s.advance(-1.0), s.advance(0.0), s.advance(8.8), s.advance(10.0)), (0.0, 0.0, 1.0, 1.0));
+        assert_eq!((film(&s).advance(-1.0), film(&s).advance(0.0), film(&s).advance(8.8), film(&s).advance(10.0)), (0.0, 0.0, 1.0, 1.0));
         assert_eq!(s.lens(&s.layers[0], 9.5, 1920.0, 1080.0), Some(Lens::FLAT));
         assert!((s.lens(&s.layers[0], 0.0, 1920.0, 1080.0).unwrap().zoom - 1.0 / 6.0).abs() < 1e-3);
     }
@@ -306,7 +389,7 @@ mod tests {
         s.layers[0].pos = vec2(960.0 + 200.0, 540.0).into();
         p.scenes = vec![s];
         // À un quart du projet : 25 pixels de large, à 50 du milieu.
-        let (w, x, y) = lit(&p, p.scenes[0].reached(0.5)).unwrap();
+        let (w, x, y) = lit(&p, film(&p.scenes[0]).reached(0.5)).unwrap();
         assert!((w - 25.0).abs() < 2.0 && (x - 290.0).abs() < 1.0 && (y - 135.0).abs() < 1.0, "{w} {x} {y}");
         let (w0, x0, _) = lit(&p, 0.0).unwrap();
         let z = p.scenes[0].lens(&p.scenes[0].layers[0], 0.0, 1920.0, 1080.0).unwrap().zoom;
