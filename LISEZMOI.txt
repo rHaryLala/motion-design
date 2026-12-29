@@ -304,6 +304,10 @@ laisse des traces. Sur une photo, le logiciel invente ce qui manque d'après le 
 L'ÉTALONNAGE (LES COULEURS)
 Clique sur « Étalonnage », tout en haut. L'image passe en grand ; « Montage » ramène à la timeline.
 - Le plus simple : onglet « Styles », clique sur une vignette, puis baisse « Force du style » si c'est trop.
+- « Filmé avec », à droite des styles : choisis ton appareil (Canon EOS 6D, Sony Alpha 6000, Nikon série D, un modèle
+  récent en log, un drone DJI, un téléphone), puis le réglage d'image du tournage. Les styles tombent alors juste.
+- Tes LUT : « Importer des LUT (.cube) », ou lâche le dossier du pack sur la fenêtre. Une archive .zip s'extrait d'abord.
+  Elles restent dans « Mes styles » pour tous tes projets ; clic droit pour en retirer une.
 - « Bases » : exposition, contraste, température… « Pipette du blanc », puis un clic sur un mur ou une chemise blanche,
   retire la dominante jaune ou bleue.
 - « Roues » et « Courbes » : pour aller plus loin, comme dans DaVinci Resolve.

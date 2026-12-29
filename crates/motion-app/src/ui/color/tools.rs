@@ -7,7 +7,8 @@ use crate::app::App;
 use crate::grade;
 use crate::theme::*;
 use eframe::egui::*;
-use motion_core::grade::looks::LOOKS;
+use motion_core::grade::cameras::CAMERAS;
+use motion_core::grade::looks::{EVERYDAY, LOOKS};
 use motion_core::grade::{Curves, Finish, Grade, Pick, Recipe, SHAPES, Shape, ShapeKind, Step, Tone, Wheels, color, painted, subject};
 use motion_core::video::For;
 use motion_core::{CutMode, Kind};
@@ -401,78 +402,193 @@ fn progress(app: &App, ui: &mut Ui, i: &motion_core::ImageProps) {
 fn looks(app: &mut App, ui: &mut Ui, id: u64, g: &mut Grade) {
     let (l, now) = (app.doc.scene().layer(id).cloned(), app.time);
     let Some(l) = l else { return };
-    let worn = g.steps.iter().find_map(|s| LOOKS.iter().position(|l| l.name == s.name));
+    let from = grade::camera_of(g);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 20.0;
         let w = ui.available_width() - 210.0;
         ui.vertical(|ui| {
             ui.set_width(w);
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    // Le même instant sert un moment : ces petites images ne se refont pas à chaque seconde.
-                    let t = (((now - l.start) / 2.0).round() * 2.0).clamp(0.0, (l.len() - 0.05).max(0.0)) + l.start;
-                    for (i, look) in LOOKS.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(vec2(128.0, 94.0), Sense::click());
-                        if !ui.is_rect_visible(r) {
-                            continue;
-                        }
-                        let pic = Rect::from_min_size(r.min, vec2(128.0, 72.0));
-                        ui.painter().rect_filled(pic, 6, CARD);
-                        let doc = &app.doc;
-                        let tex = app.thumbs.get(&app.engine, &format!("style:{i}:{id}:{t:.1}"), || {
-                            let mut p = doc.alone_for_colours(id);
-                            if let Some(x) = p.scenes[0].layer_mut(id).and_then(motion_core::Layer::grade_mut) {
-                                *x = look.grade();
-                            }
-                            (Arc::new(p), t, 256)
-                        });
-                        if let Some(tex) = tex {
-                            let s = tex.resolution_vec2();
-                            let k = (pic.width() / s.x).max(pic.height() / s.y);
-                            Image::from_texture(&tex).uv(Rect::from_center_size(pos2(0.5, 0.5), pic.size() / (s * k))).corner_radius(6).paint_at(ui, pic);
-                        }
-                        let on = worn == Some(i);
-                        if on || resp.hovered() {
-                            ui.painter().rect_stroke(pic, 6, Stroke::new(2.0, if on { LIME } else { TEXT }), StrokeKind::Inside);
-                        }
-                        ui.painter().text(pos2(r.center().x, r.bottom() - 9.0), Align2::CENTER_CENTER, look.name, FontId::new(12.0, bold()), if on { LIME } else { TEXT });
-                        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, look.name));
-                        if resp.on_hover_text(look.about).clicked() {
-                            if on {
-                                g.steps.retain(|s| s.name != look.name);
-                                if g.finish == look.grade().finish {
-                                    g.finish = Finish::default();
-                                }
-                                pick_step(app, 0);
-                            } else {
-                                match grade::dress(g, i) {
-                                    Some(i) => pick_step(app, i),
-                                    None => app.fail(super::FULL),
-                                }
-                            }
-                        }
-                    }
-                });
+                // Le même instant sert un moment : ces petites images ne se refont pas à chaque seconde.
+                let t = (((now - l.start) / 2.0).round() * 2.0).clamp(0.0, (l.len() - 0.05).max(0.0)) + l.start;
+                mine(app, ui, id, g, from, t);
+                ui.label(strong("Tous les jours", 12.5));
+                tiles(app, ui, id, g, from, t, 0..EVERYDAY);
+                ui.add_space(6.0);
+                ui.label(strong("Cinéma", 12.5));
+                tiles(app, ui, id, g, from, t, EVERYDAY..LOOKS.len());
             });
         });
-        column(ui, 180.0, |ui| {
-            if let Some(s) = g.steps.iter_mut().find(|s| worn.is_some_and(|w| s.name == LOOKS[w].name)) {
-                ui.label(strong("Force du style", 12.5));
-                ui.spacing_mut().slider_width = 120.0;
-                let mut k = s.recipe.force * 100.0;
-                ui.add(Slider::new(&mut k, 0.0..=100.0).max_decimals(0).suffix(" %"));
-                s.recipe.force = (k / 100.0).clamp(0.0, 1.0);
+        column(ui, 180.0, |ui| side(app, ui, g, from));
+    });
+}
+
+/// L'appareil qui a filmé, la force du style et les fichiers.
+fn side(app: &mut App, ui: &mut Ui, g: &mut Grade, from: From) {
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let mut new = from;
+    ui.label(strong("Filmé avec", 12.5));
+    let shown = from.map_or("Choisir l'appareil", |f| CAMERAS[f.0].name);
+    let r = ComboBox::from_id_salt("appareil").width(172.0).height(320.0).selected_text(shown).show_ui(ui, |ui| {
+        ui.selectable_value(&mut new, None, "Aucun réglage");
+        for (i, c) in CAMERAS.iter().enumerate() {
+            if ui.selectable_label(from.is_some_and(|f| f.0 == i), c.name).on_hover_text(c.menu).clicked() && from.is_none_or(|f| f.0 != i) {
+                new = Some((i, 0));
             }
-            if ui.add(Button::new("Importer un style (.cube)").min_size(vec2(180.0, 28.0))).on_hover_text("Les styles vendus ou offerts pour Premiere Pro et DaVinci Resolve").clicked() {
-                app.ask_cube();
-            }
-            let all = g.steps.iter().any(|s| s.on && s.zone.is_whole() && !s.recipe.is_idle());
-            if ui.add_enabled(all, Button::new("Enregistrer le mien (.cube)").min_size(vec2(180.0, 28.0))).on_hover_text("Garde ces couleurs dans un fichier, pour un autre projet ou un autre logiciel. Les zones et la finition n'y vont pas.").clicked() {
-                app.save_cube(g);
+        }
+    });
+    r.response.on_hover_text("Prépare l'image de cet appareil : les styles donnent alors le même rendu avec chacun. Dis ensuite le réglage d'image choisi au tournage.");
+    if let Some((c, p)) = from {
+        let cam = &CAMERAS[c];
+        let r = ComboBox::from_id_salt("profil").width(172.0).height(320.0).selected_text(format!("Profil : {}", cam.profiles[p].name)).show_ui(ui, |ui| {
+            for (i, k) in cam.profiles.iter().enumerate() {
+                if ui.selectable_label(i == p, k.name).on_hover_text(k.about).clicked() {
+                    new = Some((c, i));
+                }
             }
         });
+        r.response.on_hover_text(format!("{}\nDans l'appareil : « {} ».", cam.profiles[p].about, cam.menu));
+    }
+    if new != from {
+        match grade::set_camera(g, new) {
+            Ok(()) => pick_step(app, g.steps.len().saturating_sub(1)),
+            Err(why) => app.fail(why),
+        }
+    }
+    if let Some(s) = g.steps.iter_mut().find(|s| s.recipe.lut.is_some() || LOOKS.iter().any(|l| l.name == s.name)) {
+        ui.label(strong("Force du style", 12.5));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = 110.0;
+            let mut k = s.recipe.force * 100.0;
+            ui.add(Slider::new(&mut k, 0.0..=100.0).max_decimals(0).suffix(" %"));
+            s.recipe.force = (k / 100.0).clamp(0.0, 1.0);
+        });
+    }
+    if ui.add(Button::new("Importer des LUT (.cube)").min_size(vec2(180.0, 26.0))).on_hover_text("Les LUT vendues ou offertes pour Premiere Pro et DaVinci Resolve, une seule ou tout un pack. Tu peux aussi lâcher leur dossier sur la fenêtre.").clicked() {
+        app.ask_cube();
+    }
+    let all = g.steps.iter().any(|s| s.on && s.zone.is_whole() && !s.recipe.is_idle());
+    if ui.add_enabled(all, Button::new("Enregistrer le mien").min_size(vec2(180.0, 26.0))).on_hover_text("Garde ces couleurs dans un fichier .cube, pour un autre projet ou un autre logiciel. Les zones et la finition n'y vont pas.").clicked() {
+        app.save_cube(g);
+    }
+}
+
+/// Une vignette de style, avec son nom. Dessinée par `make` si elle ne l'est pas encore.
+fn tile(app: &mut App, ui: &mut Ui, key: &str, t: f64, name: &str, on: bool, make: impl FnOnce(&App) -> Option<motion_core::Project>) -> Option<Response> {
+    let (r, resp) = ui.allocate_exact_size(vec2(128.0, 92.0), Sense::click());
+    if !ui.is_rect_visible(r) {
+        return None;
+    }
+    let pic = Rect::from_min_size(r.min, vec2(128.0, 72.0));
+    ui.painter().rect_filled(pic, 6, CARD);
+    let made = if app.thumbs.has(key) { None } else { make(app) };
+    let tex = if app.thumbs.has(key) || made.is_some() { app.thumbs.get(&app.engine, key, || (Arc::new(made.unwrap()), t, 256)) } else { None };
+    if let Some(tex) = tex {
+        let s = tex.resolution_vec2();
+        let k = (pic.width() / s.x).max(pic.height() / s.y);
+        Image::from_texture(&tex).uv(Rect::from_center_size(pos2(0.5, 0.5), pic.size() / (s * k))).corner_radius(6).paint_at(ui, pic);
+    }
+    if on || resp.hovered() {
+        ui.painter().rect_stroke(pic, 6, Stroke::new(2.0, if on { LIME } else { TEXT }), StrokeKind::Inside);
+    }
+    let f = FontId::new(12.0, bold());
+    let short = shorten(ui.painter(), name, &f, 126.0);
+    ui.painter().text(pos2(r.center().x, r.bottom() - 9.0), Align2::CENTER_CENTER, short, f, if on { LIME } else { TEXT });
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+    Some(resp)
+}
+
+type From = Option<(usize, usize)>;
+
+fn tiles(app: &mut App, ui: &mut Ui, id: u64, g: &mut Grade, from: From, t: f64, range: std::ops::Range<usize>) {
+    let worn = grade::style_at(g).map(|i| g.steps[i].name.clone());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        for i in range {
+            let look = &LOOKS[i];
+            let on = worn.as_deref() == Some(look.name);
+            let resp = tile(app, ui, &format!("style:{i}:{from:?}:{id}:{t:.1}"), t, look.name, on, |app| {
+                let mut p = app.doc.alone_for_colours(id);
+                let x = p.scenes[0].layer_mut(id)?.grade_mut()?;
+                *x = look.grade();
+                _ = grade::set_camera(x, from);
+                Some(p)
+            });
+            if !resp.is_some_and(|r| r.on_hover_text(look.about).clicked()) {
+                continue;
+            }
+            if on {
+                grade::undress(g);
+                pick_step(app, g.steps.len().saturating_sub(1));
+            } else {
+                match grade::dress(g, i) {
+                    Some(i) => pick_step(app, i),
+                    None => app.fail(super::FULL),
+                }
+            }
+        }
     });
+}
+
+/// Les styles « .cube » gardés pour tous les projets.
+fn mine(app: &mut App, ui: &mut Ui, id: u64, g: &mut Grade, from: From, t: f64) {
+    if !std::mem::replace(&mut app.color.listed, true) {
+        let known: Vec<_> = app.color.mine.iter().map(|s| s.path.clone()).collect();
+        let new = grade::cubes(&[grade::styles_dir()]).into_iter().filter(|p| !known.contains(p));
+        app.color.mine.extend(new.map(|p| grade::Style::new(p, None)));
+        app.color.mine.sort_by_cached_key(|s| s.name.to_lowercase());
+    }
+    if app.color.mine.is_empty() {
+        return;
+    }
+    ui.label(strong("Mes styles", 12.5));
+    let worn = grade::style_at(g).map(|i| g.steps[i].name.clone());
+    let mut gone = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        for i in 0..app.color.mine.len() {
+            let s = &app.color.mine[i];
+            let (name, cube, path) = (s.name.clone(), s.cube.clone(), s.path.clone());
+            let on = worn.as_ref() == Some(&name);
+            let resp = tile(app, ui, &format!("mien:{name}:{from:?}:{id}:{t:.1}"), t, &name, on, |app| {
+                let mut p = app.doc.alone_for_colours(id);
+                let lut = p.keep_lut((*cube.clone()?).clone());
+                let x = p.scenes[0].layer_mut(id)?.grade_mut()?;
+                *x = Grade::default();
+                grade::dress_lut(x, &name, lut);
+                _ = grade::set_camera(x, from);
+                Some(p)
+            });
+            let Some(resp) = resp else { continue };
+            if cube.is_none() && !std::mem::replace(&mut app.color.reading, true) {
+                let p = path.clone();
+                app.in_background(move |tx| {
+                    let c = grade::read_cube(&p);
+                    _ = tx.send(crate::app::FileMsg::Cube(p, c));
+                });
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Retirer de « Mes styles »").clicked() {
+                    gone = Some(i);
+                    ui.close();
+                }
+            });
+            if resp.on_hover_text(&name).clicked() {
+                if on {
+                    grade::undress(g);
+                    pick_step(app, g.steps.len().saturating_sub(1));
+                } else {
+                    app.wear_mine(i, g);
+                }
+            }
+        }
+    });
+    if let Some(i) = gone {
+        // Une copie rangée par le logiciel ; les projets qui s'en servent ont la leur.
+        let s = app.color.mine.remove(i);
+        _ = std::fs::remove_file(s.path);
+    }
+    ui.add_space(6.0);
 }
 
 fn finish(ui: &mut Ui, f: &mut Finish) {

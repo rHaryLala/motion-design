@@ -50,6 +50,10 @@ pub struct State {
     views: [scopes::View; 2],
     meter: scopes::Meter,
     copied: Option<Grade>,
+    /// « Mes styles », lus un par un quand on les voit.
+    mine: Vec<grade::Style>,
+    listed: bool,
+    reading: bool,
     rename: Option<(usize, String)>,
     /// Une correction qui se prépare, pour ce calque.
     matching: Option<(u64, Receiver<Option<Step>>)>,
@@ -72,6 +76,9 @@ impl Default for State {
             views: [scopes::View::Parade, scopes::View::Vector],
             meter: Default::default(),
             copied: None,
+            mine: Vec::new(),
+            listed: false,
+            reading: false,
             rename: None,
             matching: None,
         }
@@ -155,19 +162,53 @@ impl App {
         self.doc.set_grade(id, g);
     }
 
-    /// Un style « .cube » vient d'être lu.
-    pub fn add_cube(&mut self, c: motion_core::grade::Cube) {
-        let Some(id) = self.color.on.filter(|_| self.color.open) else { return };
-        let name = c.name.clone();
-        let lut = self.doc.project.keep_lut(c);
-        let mut g = self.doc.grade_of(id);
-        let mut s = Step::new(&name);
-        s.recipe.lut = Some(motion_core::grade::Lut { id: lut, force: 1.0 });
-        match grade::add(&mut g, usize::MAX - 1, s) {
-            Some(i) => self.color.step = i,
-            None => return self.fail(FULL),
+    /// Un style de « Mes styles » vient d'être lu, pour sa vignette.
+    pub fn style_read(&mut self, p: std::path::PathBuf, c: Result<motion_core::grade::Cube, String>) {
+        self.color.reading = false;
+        match c {
+            Ok(c) => {
+                if let Some(s) = self.color.mine.iter_mut().find(|s| s.path == p) {
+                    s.cube = Some(Arc::new(c));
+                }
+            }
+            // Abîmé ou parti : il ne sert plus à rien ici.
+            Err(_) => self.color.mine.retain(|s| s.path != p),
         }
-        self.doc.set_grade(id, g);
+    }
+
+    /// Des styles viennent d'être copiés dans « Mes styles ». Un seul se pose tout de suite.
+    pub fn styles_kept(&mut self, new: Vec<(std::path::PathBuf, motion_core::grade::Cube)>, bad: Vec<String>) {
+        let n = new.len();
+        for (p, c) in new {
+            self.color.mine.retain(|s| s.path != p);
+            self.color.mine.push(grade::Style::new(p, Some(Arc::new(c))));
+        }
+        let mine = &mut self.color.mine;
+        let last = mine.last().map(|s| s.path.clone());
+        mine.sort_by_cached_key(|s| s.name.to_lowercase());
+        self.color.tab = Tab::Looks;
+        match (n, bad.first()) {
+            (0, Some(e)) => self.fail(e.clone()),
+            (0, None) => self.fail("Il n'y a pas de style .cube dans ce dossier. Si c'est une archive .zip, ouvre-la et extrais-la d'abord."),
+            (1, _) => {
+                if let Some((i, id)) = self.color.mine.iter().position(|s| Some(&s.path) == last.as_ref()).zip(self.color.on.filter(|_| self.color.open)) {
+                    let mut g = self.doc.grade_of(id);
+                    self.wear_mine(i, &mut g);
+                    self.doc.set_grade(id, g);
+                }
+            }
+            (n, None) => self.say(format!("{n} styles ajoutés dans « Mes styles », pour tous tes projets.")),
+            (n, Some(_)) => self.say(format!("{n} styles ajoutés dans « Mes styles ». {} fichiers ne se lisent pas.", bad.len())),
+        }
+    }
+
+    fn wear_mine(&mut self, i: usize, g: &mut Grade) {
+        let Some((name, c)) = self.color.mine.get(i).and_then(|s| Some((s.name.clone(), s.cube.clone()?))) else { return };
+        let lut = self.doc.project.keep_lut((*c).clone());
+        match grade::dress_lut(g, &name, lut) {
+            Some(i) => self.color.step = i,
+            None => self.fail(FULL),
+        }
     }
 
     fn match_with(&mut self, other: u64) {
@@ -204,7 +245,7 @@ impl App {
     }
 }
 
-pub(super) const FULL: &str = "Il y a déjà douze corrections : retires-en une d'abord";
+pub const FULL: &str = "Il y a déjà douze corrections : retires-en une d'abord";
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let side = Frame::new().fill(PANEL);

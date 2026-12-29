@@ -150,7 +150,7 @@ const RESOLVE: &[Row] = &[
     ("Tracker", "« Suivre ce qu'il y a dessous », sur une forme."),
     ("Magic Mask", "« Zones », puis « Sujet », « Arrière-plan » ou « Pinceau »."),
     ("Scopes", "À droite : onde, parade, vecteurs, histogramme."),
-    ("LUT", "« Styles » : importer un fichier .cube, ou enregistrer le tien."),
+    ("LUT", "« Styles » : importe un pack de fichiers .cube, il reste dans « Mes styles ». Ou enregistre le tien."),
     ("Galerie, plans fixes", "« Copier » et « Coller », à gauche, ou Ctrl+C et Ctrl+V d'un clip à l'autre."),
     ("Shot Match", "« Assortir à… », à gauche, puis le clip à imiter."),
     ("Désactiver l'étalonnage", "« Voir l'image d'avant »."),

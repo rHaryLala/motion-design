@@ -1,6 +1,7 @@
 //! Étalonnage : une suite de corrections sur une vidéo, une photo ou tout ce qui est en dessous, chacune sur toute
 //! l'image ou sur une zone.
 
+pub mod cameras;
 pub mod color;
 pub mod cube;
 pub mod looks;

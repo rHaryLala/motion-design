@@ -275,3 +275,26 @@ fn an_error_never_closes_the_app_and_the_work_stays() {
     (0..14).for_each(|_| m.show(vec![], Modifiers::NONE));
     assert!(!m.app.open && m.app.home.recovery);
 }
+
+/// Un style ajouté seul se pose sur le clip ; tout un paquet attend dans « Mes styles ».
+#[test]
+fn a_new_style_is_worn_at_once() {
+    use motion_core::grade::Cube;
+    let mut m = Monkey::new(7);
+    m.app.start(Project::fresh(Aspect::Wide), None);
+    let v = Video::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../motion-core/tests/videos/images-b.mp4")).unwrap();
+    m.app.add(Media::Video(Arc::new(v)), None, None);
+    let id = m.app.doc.sel.unwrap();
+    m.app.grade_space(true);
+    m.show(vec![], Modifiers::NONE);
+    let cube = |name: &str, k: f32| (format!("/nulle/part/{name}.cube").into(), Cube::of(name, 2, |c| c.map(|v| v * k)));
+    m.app.styles_kept(vec![cube("Zèbre", 0.5)], vec![]);
+    m.show(vec![], Modifiers::NONE);
+    let g = m.app.doc.grade_of(id);
+    assert_eq!((g.steps.len(), g.steps[0].name.as_str()), (1, "Zèbre"));
+    assert!(m.app.doc.project.luts.contains_key(&g.steps[0].recipe.lut.unwrap().id));
+    m.app.styles_kept(vec![cube("Alpha", 0.7), cube("Bêta", 0.8)], vec![]);
+    (0..3).for_each(|_| m.show(vec![], Modifiers::NONE));
+    assert_eq!(m.app.doc.grade_of(id), g);
+    assert!(!m.app.fallen());
+}

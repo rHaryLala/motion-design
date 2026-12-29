@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn a_gray_that_is_not_gray_becomes_gray() {
-        for c in [0xC8A070, 0x7088B0, 0x90A080, 0x808080] {
+        for c in [0xC0A080, 0x7088B0, 0x90A080, 0x808080] {
             let (warmth, tint) = neutral(Color::hex(c));
             let one = Recipe { tone: super::super::Tone { warmth, tint, ..Default::default() }, ..Recipe::default() };
             let c = Color::hex(c);

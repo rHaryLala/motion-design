@@ -1,10 +1,13 @@
 //! L'étalonnage d'un calque : ce qu'on lui ajoute, copie ou fait suivre.
 
 use crate::doc::Doc;
+use motion_core::grade::cameras;
 use motion_core::grade::looks::LOOKS;
-use motion_core::grade::{self, Finish, Grade, Recipe, SHAPES, Shape, Step, Zone, cube};
+use motion_core::grade::{self, Finish, Grade, Lut, Recipe, SHAPES, Shape, Step, Zone, cube};
 use motion_core::video::Mark;
 use motion_core::*;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Vrai pour ce qui peut s'étalonner.
 pub fn gradable(l: &Layer) -> bool {
@@ -130,24 +133,128 @@ pub fn add(g: &mut Grade, after: usize, s: Step) -> Option<usize> {
     Some(at)
 }
 
+/// La correction qui porte le style : un des nôtres, ou un fichier « .cube ».
+pub fn style_at(g: &Grade) -> Option<usize> {
+    g.steps.iter().position(|s| s.recipe.lut.is_some() || LOOKS.iter().any(|l| l.name == s.name))
+}
+
 /// Pose un style. Il remplace celui d'avant, et garde les corrections faites à la main.
 pub fn dress(g: &mut Grade, look: usize) -> Option<usize> {
-    let new = LOOKS[look].grade();
-    let old = g.steps.iter().position(|s| LOOKS.iter().any(|l| l.name == s.name));
-    let worn = old.map(|i| LOOKS.iter().find(|l| l.name == g.steps[i].name).unwrap().grade().finish);
-    let step = new.steps.into_iter().next()?;
+    let mut new = LOOKS[look].grade();
+    wear(g, new.steps.remove(0), new.finish)
+}
+
+/// Pareil, avec un style venu d'un fichier.
+pub fn dress_lut(g: &mut Grade, name: &str, id: u64) -> Option<usize> {
+    let mut s = Step::new(name);
+    s.recipe.lut = Some(Lut { id, force: 1.0 });
+    wear(g, s, Finish::default())
+}
+
+fn wear(g: &mut Grade, step: Step, finish: Finish) -> Option<usize> {
+    let old = style_at(g);
+    let worn = old.and_then(|i| LOOKS.iter().find(|l| l.name == g.steps[i].name)).map(|l| l.grade().finish);
     let at = match old {
         Some(i) => {
             g.steps[i] = step;
             i
         }
-        None => add(g, g.steps.len().saturating_sub(1), step)?,
+        None => add(g, usize::MAX - 1, step)?,
     };
     // Une finition réglée à la main reste.
     if g.finish == Finish::default() || Some(g.finish) == worn {
-        g.finish = new.finish;
+        g.finish = finish;
     }
     Some(at)
+}
+
+/// Ôte le style, avec la finition qu'il avait apportée.
+pub fn undress(g: &mut Grade) {
+    let Some(i) = style_at(g) else { return };
+    let s = g.steps.remove(i);
+    if LOOKS.iter().any(|l| l.name == s.name && l.grade().finish == g.finish) {
+        g.finish = Finish::default();
+    }
+}
+
+// ------------------------------------------------------------ mes styles
+
+/// Un fichier « .cube » gardé pour tous les projets.
+pub struct Style {
+    pub path: PathBuf,
+    pub name: String,
+    pub cube: Option<Arc<grade::Cube>>,
+}
+
+impl Style {
+    pub fn new(path: PathBuf, cube: Option<Arc<grade::Cube>>) -> Style {
+        Style { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path, cube }
+    }
+}
+
+pub fn styles_dir() -> PathBuf {
+    crate::app::data_dir().unwrap_or_else(std::env::temp_dir).join("styles")
+}
+
+pub fn is_cube(p: &Path) -> bool {
+    // Un Mac laisse des fichiers « ._nom » dans les archives : ils ne contiennent rien.
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("._"))
+}
+
+/// Tous les styles de ces fichiers et de ces dossiers, par ordre alphabétique.
+pub fn cubes(from: &[PathBuf]) -> Vec<PathBuf> {
+    let mut left: Vec<(PathBuf, u32)> = from.iter().map(|p| (p.clone(), 0)).collect();
+    let mut out = Vec::new();
+    while let Some((p, deep)) = left.pop() {
+        if !p.is_dir() {
+            out.extend(Some(p).filter(|p| is_cube(p)));
+        } else if deep < 6 && !p.is_symlink() {
+            left.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| (e.path(), deep + 1)));
+        }
+    }
+    out.sort_by_cached_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    out
+}
+
+/// Range une copie de ce style, après avoir vérifié qu'il se lit. Le même n'y va qu'une fois.
+pub fn keep_style(dir: &Path, from: &Path) -> Result<(PathBuf, grade::Cube), String> {
+    let c = read_cube(from)?;
+    let bad = |e: std::io::Error| format!("Impossible de garder ce style : {e}");
+    std::fs::create_dir_all(dir).map_err(bad)?;
+    let bytes = std::fs::read(from).map_err(bad)?;
+    for n in 1.. {
+        let name = if n == 1 { format!("{}.cube", c.name) } else { format!("{} {n}.cube", c.name) };
+        let to = dir.join(name);
+        match std::fs::read(&to) {
+            Ok(old) if old == bytes => return Ok((to, c)),
+            Ok(_) => continue,
+            Err(_) => {
+                std::fs::write(&to, bytes).map_err(bad)?;
+                return Ok((to, c));
+            }
+        }
+    }
+    unreachable!()
+}
+
+/// L'appareil et le profil dont part cet étalonnage.
+pub fn camera_of(g: &Grade) -> Option<(usize, usize)> {
+    g.steps.iter().find_map(|s| cameras::known(&s.name))
+}
+
+/// Part de cet appareil, ou d'aucun. Sa correction passe avant toutes les autres.
+pub fn set_camera(g: &mut Grade, from: Option<(usize, usize)>) -> Result<(), &'static str> {
+    let old = g.steps.iter().position(|s| cameras::known(&s.name).is_some());
+    if from.is_some() && old.is_none() && g.steps.len() >= grade::MOST {
+        return Err(crate::ui::color::FULL);
+    }
+    if let Some(i) = old {
+        g.steps.remove(i);
+    }
+    if let Some((c, p)) = from {
+        g.steps.insert(0, cameras::base(c, p));
+    }
+    Ok(())
 }
 
 /// Pose une forme de plus dans la zone de cette correction, et donne son rang.
@@ -179,7 +286,7 @@ pub fn match_to(a: (Project, f64), b: (Project, f64)) -> Option<Step> {
 
 
 /// Un style de couleurs, depuis son fichier.
-pub fn read_cube(p: &std::path::Path) -> Result<grade::Cube, String> {
+pub fn read_cube(p: &Path) -> Result<grade::Cube, String> {
     let name = p.file_stem().map_or_else(|| "Style".into(), |s| s.to_string_lossy().into_owned());
     let read = || {
         if std::fs::metadata(p).map_err(|e| e.to_string())?.len() > 40 << 20 {
@@ -197,8 +304,6 @@ mod tests {
     use crate::doc::{Element, Media};
     use motion_core::grade::{ShapeKind, Tone};
     use motion_core::video::Video;
-    use std::path::Path;
-    use std::sync::Arc;
 
     fn doc() -> Doc {
         Doc::new(Project::fresh(Aspect::Wide), None)
@@ -223,6 +328,52 @@ mod tests {
         assert_eq!(g.finish.grain, 0.9);
         (0..40).for_each(|_| _ = add(&mut g, 0, own.clone()));
         assert_eq!(g.steps.len(), grade::MOST);
+    }
+
+    #[test]
+    fn a_style_wears_well_on_any_camera() {
+        let mut g = Grade::default();
+        dress(&mut g, 14);
+        set_camera(&mut g, Some((0, 1))).unwrap();
+        assert_eq!((camera_of(&g), g.steps.len(), g.steps[1].name.as_str()), (Some((0, 1)), 2, LOOKS[14].name));
+        // Changer d'appareil ou de style ne touche pas à l'autre.
+        set_camera(&mut g, Some((2, 3))).unwrap();
+        assert_eq!(dress(&mut g, 20), Some(1));
+        assert_eq!((camera_of(&g), g.steps.len()), (Some((2, 3)), 2));
+        set_camera(&mut g, None).unwrap();
+        assert_eq!((camera_of(&g), g.steps.len()), (None, 1));
+        (0..40).for_each(|_| _ = add(&mut g, 0, Step::new("")));
+        assert!(set_camera(&mut g, Some((0, 0))).is_err() && g.steps.len() == grade::MOST);
+    }
+
+    #[test]
+    fn a_pack_of_styles_is_kept_once() {
+        let d = std::env::temp_dir().join(format!("styles-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("pack/plus")).unwrap();
+        let text = |k: f32| grade::Cube::of("x", 2, |c| c.map(|v| v * k)).text();
+        std::fs::write(d.join("pack/b.cube"), text(0.5)).unwrap();
+        std::fs::write(d.join("pack/plus/A.CUBE"), text(0.6)).unwrap();
+        std::fs::write(d.join("pack/plus/b.cube"), text(0.7)).unwrap();
+        std::fs::write(d.join("pack/._b.cube"), "rien").unwrap();
+        std::fs::write(d.join("pack/lisez.txt"), "rien").unwrap();
+        let home = d.join("styles");
+        for _ in 0..2 {
+            let all = cubes(&[d.join("pack")]);
+            assert_eq!(all.len(), 3);
+            all.iter().for_each(|p| _ = keep_style(&home, p).unwrap());
+        }
+        assert_eq!(cubes(&[home.clone()]).len(), 3);
+        std::fs::write(d.join("faux.cube"), "bonjour").unwrap();
+        assert!(keep_style(&home, &d.join("faux.cube")).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+        // Il se porte comme un des nôtres.
+        let mut g = Grade::default();
+        dress(&mut g, 6);
+        assert_eq!(dress_lut(&mut g, "Pack", 7), Some(0));
+        assert!(g.steps.len() == 1 && g.finish == Finish::default());
+        undress(&mut g);
+        assert!(g.is_empty());
     }
 
     #[test]

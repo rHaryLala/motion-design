@@ -54,7 +54,7 @@ pub enum Then {
 /// Réponse d'une boîte de dialogue du système ou d'un chargement en tâche de fond.
 /// Un clip dont on prend le son : ce qu'il était à ce moment, et ce qu'on en fait.
 #[derive(Clone)]
-struct Apart {
+pub(crate) struct Apart {
     id: u64,
     take: Take,
     len: f64,
@@ -62,11 +62,13 @@ struct Apart {
     at: Option<f64>,
 }
 
-enum FileMsg {
+pub(crate) enum FileMsg {
     /// La boîte de dialogue est refermée, avec ou sans choix.
     Closed,
     /// Un style de couleurs lu.
-    Cube(Result<motion_core::grade::Cube, String>),
+    Cube(PathBuf, Result<motion_core::grade::Cube, String>),
+    /// Des styles ajoutés à « Mes styles », et ceux qui ne se lisent pas.
+    Cubes(Vec<(PathBuf, motion_core::grade::Cube)>, Vec<String>),
     /// Ce qui s'est passé, à dire.
     Told(Result<String, String>),
     Open(PathBuf),
@@ -166,6 +168,10 @@ const THUMBS: usize = 256 << 20;
 
 impl Thumbs {
     /// Renvoie l'image si elle est prête, sinon la demande.
+    pub fn has(&self, key: &str) -> bool {
+        self.all.contains_key(key)
+    }
+
     pub fn get(
         &mut self,
         engine: &Engine,
@@ -337,6 +343,19 @@ pub fn forget_recovery() {
     if let Some(f) = recovery_file() {
         _ = std::fs::remove_file(f);
     }
+}
+
+/// Copie ces styles, et ceux de ces dossiers, dans « Mes styles ».
+fn keep_styles(from: &[PathBuf], tx: &Sender<FileMsg>) {
+    let home = crate::grade::styles_dir();
+    let (mut new, mut bad) = (Vec::new(), Vec::new());
+    for p in crate::grade::cubes(from).iter().take(1000) {
+        match crate::grade::keep_style(&home, p) {
+            Ok(x) => new.push(x),
+            Err(e) => bad.push(e),
+        }
+    }
+    _ = tx.send(FileMsg::Cubes(new, bad));
 }
 
 impl App {
@@ -686,7 +705,7 @@ impl App {
         }
     }
 
-    fn in_background(&self, f: impl FnOnce(&Sender<FileMsg>) + Send + 'static) {
+    pub(crate) fn in_background(&self, f: impl FnOnce(&Sender<FileMsg>) + Send + 'static) {
         let (tx, ctx) = (self.files.0.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             f(&tx);
@@ -1587,8 +1606,9 @@ impl App {
                     // Dialogue annulé : on oublie l'action qui attendait l'enregistrement.
                     self.after_save = None;
                 }
-                FileMsg::Cube(Ok(c)) => self.add_cube(c),
-                FileMsg::Cube(Err(e)) | FileMsg::Told(Err(e)) => self.fail(e),
+                FileMsg::Cube(p, c) => self.style_read(p, c),
+                FileMsg::Cubes(new, bad) => self.styles_kept(new, bad),
+                FileMsg::Told(Err(e)) => self.fail(e),
                 FileMsg::Told(Ok(s)) => self.say(s),
                 FileMsg::Open(p) => self.leave(Next::Open(p)),
                 FileMsg::Save(p) => self.save_to(p),
@@ -1686,10 +1706,11 @@ impl App {
         }
         if self.color.open {
             // Ni timeline ni bibliothèque ici : on ne lâche que des styles.
-            let cube = files.iter().map(|f| f.path().to_path_buf()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")));
-            match cube {
-                Some(p) => self.in_background(move |tx| _ = tx.send(FileMsg::Cube(crate::grade::read_cube(&p)))),
-                None => self.fail("Reviens à « Montage » pour ajouter ce fichier. Ici, on peut lâcher un style .cube."),
+            let list: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
+            if list.iter().any(|p| p.is_dir() || crate::grade::is_cube(p)) {
+                self.in_background(move |tx| keep_styles(&list, &tx));
+            } else {
+                self.fail("Reviens à « Montage » pour ajouter ce fichier. Ici, on peut lâcher des styles .cube, ou leur dossier.");
             }
             return;
         }
@@ -1808,12 +1829,12 @@ impl App {
         }
     }
 
-    /// Choisit un style de couleurs fait pour un autre logiciel.
+    /// Choisit des styles de couleurs faits pour un autre logiciel.
     pub fn ask_cube(&mut self) {
         self.ask(|d, tx| {
-            let d = d.set_title("Choisir un style").add_filter("Style de couleurs", &["cube", "CUBE"]);
-            if let Some(p) = d.pick_file() {
-                _ = tx.send(FileMsg::Cube(crate::grade::read_cube(&p)));
+            let d = d.set_title("Choisir un ou plusieurs styles").add_filter("Style de couleurs", &["cube", "CUBE"]);
+            if let Some(list) = d.pick_files() {
+                keep_styles(&list, &tx);
             }
         });
     }

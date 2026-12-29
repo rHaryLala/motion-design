@@ -5,7 +5,9 @@ Le texte sous un numéro devient celui de la version publiée. Hetsika en montre
 ## 1.7.0
 
 - Un vrai espace d'étalonnage, bouton en haut : roues, courbes, corrections empilées et instruments de mesure
-- Douze styles prêts, tes styles .cube, et « Assortir à… » pour rapprocher deux caméras
+- « Styles » : 32 looks prêts, dont 20 de cinéma, et tes packs de LUT (.cube) gardés dans « Mes styles »
+- « Filmé avec » : Canon EOS 6D, Sony Alpha 6000, Nikon série D, modèles récents en log, drone DJI, téléphone
+- « Assortir à… » rapproche deux caméras
 - Une correction peut n'agir que sur une couleur, un visage, le sujet, l'arrière-plan ou ce que tu peins, et suivre ce qui bouge
 - Le calque d'étalonnage change d'un coup tout ce qu'il recouvre
 
