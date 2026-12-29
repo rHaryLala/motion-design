@@ -2,6 +2,11 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.7.1
+
+- En changeant de piste, un ou plusieurs clips restent collés à leur image de départ, et un trait vert le montre
+- Pousse franchement sur le côté pour les décaler, ou tiens Maj pour les poser librement
+
 ## 1.7.0
 
 - Un vrai espace d'étalonnage, bouton en haut : roues, courbes, corrections empilées et instruments de mesure

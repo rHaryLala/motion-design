@@ -94,6 +94,11 @@ pub enum Spot {
 }
 
 impl Zones {
+    #[cfg(test)]
+    pub fn place(&self, t: f64, row: usize) -> Pos2 {
+        pos2(self.ax.x(t), self.foot - (row as f32 + 0.5) * self.grid.high)
+    }
+
     pub(super) fn time(&self, x: f32) -> f64 {
         self.ax.t(x)
     }
@@ -485,6 +490,19 @@ pub(super) fn nearest(marks: impl Iterator<Item = f64>, t: f64, tol: f64) -> Opt
 pub(super) fn stick(start: f64, len: f64, snap: impl Fn(f64) -> Option<f64>) -> Option<f64> {
     let ends = [snap(start), snap(start + len).map(|e| e - len)];
     nearest(ends.into_iter().flatten(), start, f64::MAX)
+}
+
+/// Un clip qu'on glisse revient à son instant de départ. En changeant de piste, la main dévie toujours un peu : il s'y
+/// tient alors plus fort, et ne part de côté que si on le pousse vraiment.
+pub(super) fn home(away: f64, px: f32, moved: bool) -> bool {
+    away.abs() * px as f64 <= if moved { 18.0 } else { 6.0 }
+}
+
+/// Le trait qui le montre, sur toute la hauteur des pistes.
+pub(super) fn home_line(app: &App, ui: &Ui, t: f64) {
+    let Some(z) = app.timeline.zones else { return };
+    let p = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("départ"))).with_clip_rect(z.tracks);
+    p.vline(z.ax.x(t), z.tracks.y_range(), Stroke::new(1.0, LIME));
 }
 
 /// Temps à dessiner : tous s'il y a la place, sinon un sur deux, sur quatre…
@@ -977,7 +995,11 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
             && let Some((held, row, pressed)) = ui.data(|d| d.get_temp::<(f64, usize, Option<usize>)>(body.id))
         {
             let v = ax.t(mouse.x) - held;
-            let to = stick(v, l.len(), near).unwrap_or(grid(v)).max(0.0);
+            let at = g.at(foot, mouse.y);
+            // Où il était quand on l'a pris.
+            let was = ax.t(press(ui).x) - held;
+            let stays = !free && home(v - was, ax.px, at != pressed);
+            let to = if stays { was } else { stick(v, l.len(), near).unwrap_or(grid(v)).max(0.0) };
             let low = app.timeline.zones.map(|z| z.sounds).filter(|r| film.is_some() && r.contains(mouse));
             ui.data_mut(|d| d.insert_temp(body.id, low.map(|_| to)));
             if let Some(low) = low {
@@ -991,9 +1013,11 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
                 p.rect(ghost, 6, SOUND.gamma_multiply(0.45), Stroke::new(1.5, if mute { REC } else { Color32::WHITE }), StrokeKind::Inside);
                 note = Some(if mute { "Cette vidéo n'a pas de son".into() } else { "Seulement le son de la vidéo".into() });
             } else {
-                let at = g.at(foot, mouse.y);
                 let row = if at == pressed { Some(row) } else { at };
                 app.doc.move_clip(id, to, row);
+                if stays && at != pressed {
+                    home_line(app, ui, to);
+                }
                 note = Some(if ax.t(zone.right()) > 60.0 { stage::clock(to) } else { format!("{to:.2} s") });
             }
         }
@@ -1013,8 +1037,13 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         let seam = l.seam() - l.start;
         let cut = || nearest(app.doc.inner_cuts().into_iter(), v + seam, len / 2.0).filter(|_| !free);
         let to = cut().or_else(|| near(v + seam)).map(|m| m - seam);
-        let s = to.unwrap_or(grid(v)).within(0.0, (dur - len).max(0.0));
         let at = g.at(foot, mouse.y);
+        let was = ax.t(press(ui).x) - held;
+        let stays = grip.is_some() && !free && home(v - was, ax.px, at != pressed);
+        let s = if stays { was } else { to.unwrap_or(grid(v)).within(0.0, (dur - len).max(0.0)) };
+        if stays && at != pressed {
+            home_line(app, ui, s);
+        }
         if grip.is_some() && (away || at != pressed) {
             // Elle passe au-dessus d'un plan, ou en dessous.
             app.doc.move_clip(id, s, if at == pressed { Some(row) } else { at });

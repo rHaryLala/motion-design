@@ -2,7 +2,7 @@
 //! choisis qu'on glisse tous ensemble, l'outil « tout ce qui suit », et le panneau de ce qui est choisi.
 
 use super::inspector::{section, wide_button};
-use super::timeline::{Axis, nearest, stick};
+use super::timeline::{Axis, home, home_line, nearest, stick};
 use super::stage;
 use crate::app::App;
 use crate::keys::say;
@@ -102,10 +102,15 @@ pub(super) fn carry(app: &mut App, ui: &Ui, ax: Axis) {
     let stuck = c.spans.iter().filter_map(|s| Some(stick(s.0 + by, s.1 - s.0, near)? - s.0));
     let step = if free { 100.0 } else { 20.0 };
     let grid = || c.spans.first().map_or(by, |s| ((s.0 + by) * step).round() / step - s.0);
-    let by = stuck.min_by(|a, b| (a - by).abs().total_cmp(&(b - by).abs())).unwrap_or_else(grid);
     let rows = c.row.map_or(0, |r| z.row(m.y) - r);
+    // Sur la même piste, une copie n'a rien à faire sur son modèle.
+    let stays = !free && !(copy && rows == 0) && home(by, ax.px, rows != 0);
+    let by = if stays { 0.0 } else { stuck.min_by(|a, b| (a - by).abs().total_cmp(&(b - by).abs())).unwrap_or_else(grid) };
     app.timeline.pulled = true;
     app.doc.carry(&c.ids, by, rows, copy);
+    if let Some(s) = c.spans.first().filter(|_| stays && rows != 0) {
+        home_line(app, ui, s.0);
+    }
     ui.ctx().set_cursor_icon(if copy { CursorIcon::Copy } else { CursorIcon::Grabbing });
     if let Some((a, _)) = app.doc.sel.and_then(|id| app.doc.span_of(id)) {
         let n = app.doc.chosen().len();

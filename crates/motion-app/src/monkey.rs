@@ -298,3 +298,39 @@ fn a_new_style_is_worn_at_once() {
     assert_eq!(m.app.doc.grade_of(id), g);
     assert!(!m.app.fallen());
 }
+
+/// En changeant de piste, des clips gardent leur début, même si la main dévie ; poussés pour de bon, ils partent.
+#[test]
+fn clips_keep_their_start_when_they_change_track() {
+    use motion_core::{Kind, Layer, ShapeKind, ShapeProps};
+    let mut m = Monkey::new(5);
+    let mut p = Project::fresh(Aspect::Wide);
+    let shape = |id, a, b| Layer::new(id, "forme", Kind::Shape(ShapeProps::new(ShapeKind::Rect, 60.0, 60.0)), a, b);
+    // Un début qui ne tombe ni sur la grille, ni sur un repère.
+    p.scenes[0].layers = vec![shape(901, 0.0, 9.0), shape(902, 3.013, 5.0), shape(903, 3.013, 5.0)];
+    p.next_id = 950;
+    m.app.start(p, None);
+    (0..4).for_each(|_| m.show(vec![], Modifiers::NONE));
+    for many in [false, true] {
+        for (dx, held, stays) in [(12.0, Modifiers::NONE, true), (-15.0, Modifiers::NONE, true), (60.0, Modifiers::NONE, false), (12.0, Modifiers::SHIFT, false)] {
+            m.app.doc.choose_many(if many { vec![902, 903] } else { vec![] });
+            m.show(vec![], Modifiers::NONE);
+            let row = |m: &Monkey| crate::track::places(&m.app.doc.project).iter().find(|p| p.id == 903).unwrap().row;
+            let (z, from) = (m.app.timeline.zones.unwrap(), row(&m));
+            let a = z.place(4.0, from);
+            let b = pos2(a.x + dx, z.place(4.0, from + 1).y);
+            let press = |pos, pressed, modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+            m.show(vec![Event::PointerMoved(a)], Modifiers::NONE);
+            m.show(vec![press(a, true, Modifiers::NONE)], Modifiers::NONE);
+            for i in 1..=4 {
+                m.show(vec![Event::PointerMoved(a + (b - a) * (i as f32 / 4.0))], held);
+            }
+            let start = m.app.doc.project.layer(903).unwrap().start;
+            assert_eq!(row(&m), from + 1, "{many} {dx}");
+            assert_eq!((start - 3.013).abs() < 1e-3, stays, "{many} {dx} {held:?} : {start}");
+            m.show(vec![press(b, false, held)], held);
+            m.app.doc.undo();
+            (0..2).for_each(|_| m.show(vec![], Modifiers::NONE));
+        }
+    }
+}
