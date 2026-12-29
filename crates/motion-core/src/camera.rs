@@ -1049,10 +1049,11 @@ mod tests {
         let s = p.clone_scene(0);
         assert_eq!(s.camera.as_ref().unwrap().focus[0].on, s.layers[1].id);
         assert_ne!(s.layers[1].id, 2);
-        let mut q = Project::blank(Aspect::Wide);
+        let mut q = Project::fresh(Aspect::Wide);
         q.next_id = 50;
-        q.insert_from(p, 1);
-        assert_eq!(q.scenes[1].camera.as_ref().unwrap().focus[0].on, q.scenes[1].layers[1].id);
+        let ids = q.lay(p, 1.0, false);
+        let c = q.layers().find_map(|l| l.filming()?.camera).unwrap();
+        assert!(ids.contains(&c.focus[0].on) && q.layer(c.focus[0].on).unwrap().is_whole() == false);
     }
 
     #[test]

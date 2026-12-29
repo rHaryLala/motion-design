@@ -323,6 +323,9 @@ pub fn remap(l: &mut Layer, pairs: &[(u64, u64)]) {
         if let Kind::Image(ImageProps { back_of: Some(b), .. }) = &mut l.kind {
             new(&mut b.layer);
         }
+        if let Kind::Camera(Rig { camera: Some(c), .. }) = &mut l.kind {
+            c.focus.iter_mut().for_each(|f| new(&mut f.on));
+        }
     });
 }
 

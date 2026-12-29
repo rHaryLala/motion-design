@@ -132,7 +132,7 @@ impl Project {
     /// La phrase de la vidéo : une ligne par scène qui en a une.
     pub fn script(&self) -> String {
         let of = |s: &Scene| s.phrase().and_then(Layer::text).map(|t| words(&t.text).join(" "));
-        self.scenes.iter().filter_map(of).collect::<Vec<_>>().join("\n")
+        self.by_shot().scenes.iter().filter_map(of).collect::<Vec<_>>().join("\n")
     }
 
     /// La voix sur laquelle la vidéo est calée.
@@ -142,15 +142,31 @@ impl Project {
 
     /// Nombre de scènes qui recevront la phrase : celles qui en ont une, sinon toutes.
     pub fn spoken_scenes(&self) -> usize {
-        match self.scenes.iter().filter(|s| s.phrase().is_some()).count() {
-            0 => self.scenes.len(),
+        let p = self.by_shot();
+        match p.scenes.iter().filter(|s| s.phrase().is_some()).count() {
+            0 => p.scenes.len(),
             n => n,
         }
+    }
+
+    /// Le film plan par plan : un film sans scènes est débité à ses coupes.
+    fn by_shot(&self) -> std::borrow::Cow<'_, Project> {
+        if self.is_single() { std::borrow::Cow::Owned(self.rolled(true).film) } else { std::borrow::Cow::Borrowed(self) }
     }
 
     /// Cale la vidéo sur une voix. `text` : une ligne par scène. `taps` : l'instant de chaque mot, compté
     /// depuis le début de l'enregistrement `sound`. Des scènes sont copiées ou retirées s'il le faut.
     pub fn speak(&mut self, text: &str, taps: &[f64], sound: Option<u64>) -> Result<(), String> {
+        if !self.is_single() {
+            return self.speak_shots(text, taps, sound);
+        }
+        let mut r = self.rolled(true);
+        r.film.speak_shots(text, taps, sound)?;
+        *self = r.flat();
+        Ok(())
+    }
+
+    fn speak_shots(&mut self, text: &str, taps: &[f64], sound: Option<u64>) -> Result<(), String> {
         let lines = lines(text);
         if lines.is_empty() {
             return Err("Écris d'abord ta phrase, une ligne par scène.".into());
@@ -364,7 +380,9 @@ fn blank(p: &Project, i: usize, id: u64) -> Layer {
     t.punch = Some(Punch { scale: 1.55, weight: 700 });
     let mut l = Layer::new(id, "Phrase", Kind::Text(t), 0.0, s.duration);
     l.pos = vec2(w / 2.0, h * 0.2).into();
-    let c = s.background.c1.v;
+    l.track = s.layers.iter().filter_map(|l| l.track).max().map(|t| t.saturating_add(1));
+    let ground = s.layers.iter().rev().find(|l| matches!(l.kind, Kind::Ground)).map_or(&s.background, |l| &l.fill);
+    let c = ground.c1.v;
     let light = 0.3 * c.r as f32 + 0.59 * c.g as f32 + 0.11 * c.b as f32;
     let photo = s.layers.iter().any(|l| l.visible && matches!(&l.kind, Kind::Image(i) if i.size.v.x * i.size.v.y > w * h * 0.6));
     if light > 140.0 && !photo {
@@ -606,12 +624,36 @@ mod tests {
     }
 
     #[test]
+    fn a_film_without_scenes_is_spoken_the_same_way() {
+        for text in ["un deux\ntrois quatre cinq\nsix", "a\nb\nc\nd\ne\nf\ng\nh"] {
+            let mut p = posters();
+            let mut q = p.clone().unrolled();
+            assert_eq!(p.script(), q.script());
+            p.speak(text, &[], None).unwrap();
+            q.speak(text, &[], None).unwrap();
+            assert_eq!((q.script().as_str(), q.is_unrolled()), (text, true));
+            let r = p.unrolled();
+            assert!((r.duration() - q.duration()).abs() < 1e-3, "{} {}", r.duration(), q.duration());
+            let list = |p: &Project, f: &dyn Fn(&Layer) -> bool| {
+                let mut out: Vec<(i64, i64)> = p.layers().filter(|l| f(l)).map(|l| ((l.start * 1e3).round() as i64, (l.end * 1e3).round() as i64)).collect();
+                out.sort();
+                out
+            };
+            for f in [&(|l: &Layer| l.speech().is_some()) as &dyn Fn(&Layer) -> bool, &|l| matches!(l.kind, Kind::Ground), &|l| matches!(l.kind, Kind::Pass(_))] {
+                assert_eq!(list(&r, f), list(&q, f));
+            }
+        }
+    }
+
+    #[test]
     fn a_project_without_a_phrase_receives_one() {
         let mut p = Project::blank(Aspect::Wide);
         assert_eq!((p.script(), p.spoken_scenes()), (String::new(), 1));
         p.speak("bonjour à tous\net bienvenue", &[], None).unwrap();
-        assert_eq!((p.scenes.len(), p.script().as_str()), (2, "bonjour à tous\net bienvenue"));
-        let l = p.scenes[0].phrase().unwrap();
+        assert_eq!((p.scenes.len(), p.script().as_str()), (1, "bonjour à tous\net bienvenue"));
+        let said: Vec<&Layer> = p.layers().filter(|l| l.speech().is_some()).collect();
+        assert!(said.len() == 2 && (said[1].start - said[0].end).abs() < 1e-6);
+        let l = said[0];
         assert_eq!(l.text().unwrap().text, "bonjour à\ntous");
     }
 

@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 22;
+pub const FORMAT_VERSION: u32 = 23;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -1266,6 +1266,10 @@ impl Layer {
         if let Kind::Text(t) = &mut self.kind {
             t.spoken.iter_mut().for_each(|t| *t += dt as f32);
         }
+        if let Kind::Camera(Rig { camera: Some(c), .. }) = &mut self.kind {
+            c.path.shift_keys(dt);
+            c.focus.iter_mut().for_each(|f| f.t += dt);
+        }
     }
 
     /// Passage de vidéo montré par ce calque.
@@ -1300,11 +1304,36 @@ impl Layer {
         self.fit_block();
     }
 
+    /// Change sa fin. Le trajet d'une caméra qui allait jusqu'au bout y va toujours.
+    pub fn stretch_to(&mut self, end: f64) {
+        let old = self.len();
+        self.end = end.max(self.start + 0.1);
+        let new = self.len();
+        if let Kind::Camera(Rig { camera: Some(c), .. }) = &mut self.kind {
+            c.stretch(old, new);
+        }
+    }
+
     /// Coupe le calque en deux à l'instant `t` de la vidéo ; renvoie la seconde moitié.
     pub fn split(&mut self, t: f64, new_id: u64) -> Option<Layer> {
         // Une transition reste entière : la coupe est toujours en son milieu.
         if matches!(self.kind, Kind::Pass(_)) || t <= self.start + 0.05 || t >= self.end - 0.05 {
             return None;
+        }
+        if let Kind::Camera(r) = &mut self.kind {
+            // Une avancée ne se reprend pas en cours de route.
+            if r.drift != 0.0 || r.travel > 0.0 {
+                return None;
+            }
+            let (long, at) = (self.end - self.start, t - self.start);
+            let mut b = self.clone();
+            (b.id, b.start, b.enter) = (new_id, t, None);
+            if let (Kind::Camera(Rig { camera: Some(c), .. }), Kind::Camera(Rig { camera: Some(d), .. })) = (&mut self.kind, &mut b.kind) {
+                c.free(long);
+                (*c, *d) = (crate::over::part(c, 0.0, at, long), crate::over::part(c, at, long, long));
+            }
+            self.end = t;
+            return Some(b);
         }
         let mut b = self.clone();
         b.id = new_id;
@@ -2103,7 +2132,7 @@ impl Scene {
         self.duration = d.max(MIN_SCENE);
         for l in &mut self.layers {
             if (l.end - old).abs() < 1e-3 && !matches!(l.kind, Kind::Pass(_)) {
-                l.end = self.duration.max(l.start + 0.1);
+                l.stretch_to(self.duration);
             }
         }
         if let Some(c) = &mut self.camera {
@@ -2401,10 +2430,13 @@ impl Project {
     /// Parties visibles à l'instant `t` de la scène `i`, chacune avec son propre instant.
     pub(crate) fn shown_at(&self, i: usize, t: f64) -> impl Iterator<Item = (&Scene, f64)> {
         let s = &self.scenes[i];
+        // Pendant une transition posée en calque, on voit aussi ce qu'il y a de l'autre côté de sa coupe.
+        let pass = s.layers.iter().find(|l| matches!(l.kind, Kind::Pass(_)) && l.active_at(t));
+        let across = pass.map(|l| if t < l.seam() { l.seam() } else { (l.seam() - 0.5 / self.fps.max(1) as f64).max(0.0) });
         // Pendant la transition, on voit aussi la première image de la scène suivante.
         let next = self.scenes.get(i + 1).filter(|_| t >= s.duration - s.transition.dur as f64 - 1e-6);
         let over = self.whole.as_deref().map(|w| (w, self.scene_start(i) + t));
-        [(s, t)].into_iter().chain(next.map(|s| (s, 0.0))).chain(over)
+        [(s, t)].into_iter().chain(across.map(|t| (s, t))).chain(next.map(|s| (s, 0.0))).chain(over)
     }
 
     /// Passe en revue les vidéos visibles à ces instants : rang de l'instant, calque, vidéo, image montrée.
@@ -2564,79 +2596,6 @@ impl Project {
         s
     }
 
-    /// Ajoute les scènes d'un autre projet après la scène `after`, adaptées au format.
-    pub fn insert_from(&mut self, mut other: Project, at: usize) -> usize {
-        other.set_size(self.width, self.height);
-        let mut asset_ids = BTreeMap::new();
-        for (id, a) in std::mem::take(&mut other.assets) {
-            asset_ids.insert(id, self.keep_asset(a));
-        }
-        for (id, v) in std::mem::take(&mut other.videos) {
-            let new = self.keep_video(v);
-            asset_ids.insert(id, new);
-            if let Some(c) = other.care.get(&id) {
-                self.care.entry(new).or_insert(*c);
-            }
-        }
-        let n = other.scenes.len();
-        let start = self.scene_start(at.min(self.scenes.len()));
-        let captions = other.captions.take();
-        let mut pairs = Vec::new();
-        for (k, mut s) in other.scenes.into_iter().enumerate() {
-            let id = self.new_id();
-            pairs.push((std::mem::replace(&mut s.id, id), id));
-            for l in &mut s.layers {
-                pairs.extend(l.renumber(&mut || self.new_id()));
-                l.each_deep(&mut |l| match &mut l.kind {
-                    Kind::Image(i) => {
-                        let new = |id: u64| asset_ids.get(&id).copied().unwrap_or(0);
-                        i.asset = new(i.asset);
-                        i.back_of.iter_mut().for_each(|b| b.asset = new(b.asset));
-                    }
-                    Kind::Banner(b) => b.logo = b.logo.and_then(|id| asset_ids.get(&id).copied()),
-                    _ => {}
-                });
-            }
-            follow::renumber(&mut s, &pairs);
-            self.scenes.insert((at + k).min(self.scenes.len()), s);
-        }
-        // Les bruitages attachés suivent leurs calques ; une musique appartient à l'autre projet.
-        for mut s in other.sounds {
-            let Some(c) = &mut s.cue else { continue };
-            let Some(on) = c.on.and_then(|h| h.moved(&pairs)) else { continue };
-            c.on = Some(on);
-            s.id = self.new_id();
-            let care = other.care.get(&s.audio).copied();
-            s.audio = self.keep_audio(other.audios[&s.audio].clone());
-            care.into_iter().for_each(|c| _ = self.care.entry(s.audio).or_insert(c));
-            self.sounds.push(s);
-        }
-        if let Some(t) = captions {
-            // Une voix hors des scènes reste dans l'autre projet, avec ses sous-titres.
-            let mut items = t.items;
-            items.retain_mut(|c| match &mut c.of {
-                None => {
-                    c.said.iter_mut().flatten().chain([&mut c.from, &mut c.to]).for_each(|v| *v += start);
-                    true
-                }
-                Some(Source::Video(id)) => asset_ids.get(id).map(|new| *id = *new).is_some(),
-                Some(Source::Sound(_)) => false,
-            });
-            for c in &mut items {
-                c.id = self.new_id();
-            }
-            let (w, h) = (self.width, self.height);
-            let known = self.captions.is_some();
-            let own = self.captions.get_or_insert_with(|| Track::new(w, h));
-            if !known {
-                (own.look, own.arranged) = (t.look, t.arranged);
-            }
-            own.items.extend(items);
-        }
-        self.place_cues();
-        n
-    }
-
     /// Range une image dans le projet. La même n'y est qu'une fois.
     pub fn keep_asset(&mut self, a: Arc<Asset>) -> u64 {
         if let Some((id, _)) = self.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
@@ -2769,11 +2728,16 @@ impl Project {
             version: u32,
         }
         let bad = |e: serde_json::Error| format!("Fichier projet illisible : {e}");
-        if serde_json::from_str::<Head>(s).map_err(bad)?.version > FORMAT_VERSION {
+        let version = serde_json::from_str::<Head>(s).map_err(bad)?.version;
+        if version > FORMAT_VERSION {
             return Err("Ce projet vient d'une version plus récente du logiciel.".into());
         }
         let mut p: Project = serde_json::from_str(s).map_err(bad)?;
         p.sanitize();
+        // Avant, un film était écrit scène par scène.
+        if version < 23 {
+            p.unroll();
+        }
         Ok(p)
     }
 
@@ -2963,23 +2927,6 @@ mod tests {
         let s = p.clone_scene(0);
         assert_ne!(s.id, p.scenes[0].id);
         assert_ne!(s.layers[0].id, 1);
-    }
-
-    #[test]
-    fn inserted_scenes_bring_their_images_without_id_clash() {
-        let img = |asset| {
-            let size = vec2(10.0, 10.0);
-            Kind::Image(ImageProps::new(asset, size))
-        };
-        let png = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
-        let mut p = project(vec![Layer::new(1, "a", img(2), 0.0, 5.0)]);
-        p.assets.insert(2, Arc::new(Asset::decode("a", png.clone()).unwrap()));
-        let mut o = project(vec![Layer::new(1, "b", img(2), 0.0, 5.0)]);
-        o.assets.insert(2, Arc::new(Asset::decode("b", png).unwrap()));
-        p.insert_from(o, 1);
-        let Kind::Image(i) = &p.scenes[1].layers[0].kind else { panic!() };
-        assert_eq!(p.assets[&i.asset].name, "b");
-        assert_eq!(p.assets[&2].name, "a");
     }
 
     #[test]

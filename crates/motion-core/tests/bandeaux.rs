@@ -116,8 +116,7 @@ fn it_is_kept_in_the_file_with_its_logo() {
     let mut other = Project::empty("autre", 960, 540);
     other.scenes.push(Scene::new(1, "s", 2.0, Fill::solid(Color::BLACK)));
     other.keep_asset(templates::sample());
-    other.insert_from(q, 0);
-    let s = other.scenes.iter().find(|s| !s.layers.is_empty()).unwrap();
-    let Kind::Banner(b) = &s.layers[0].kind else { panic!() };
+    other.lay(q, 0.0, false);
+    let b = other.layers().find_map(|l| if let Kind::Banner(b) = &l.kind { Some(b) } else { None }).unwrap();
     assert_eq!(other.assets[&b.logo.unwrap()].image.width(), templates::logo().image.width());
 }

@@ -59,6 +59,19 @@ impl Project {
     /// Place les changements de scène, l'arrivée des calques et les pulsations sur les temps du son
     /// `id`. Renvoie faux si tout y était déjà.
     pub fn sync(&mut self, id: u64) -> Result<bool, String> {
+        if !self.is_single() {
+            return self.sync_shots(id);
+        }
+        // Un film sans scènes se cale plan par plan.
+        let mut r = self.rolled(false);
+        let moved = r.film.sync_shots(id)?;
+        if moved {
+            *self = r.flat();
+        }
+        Ok(moved)
+    }
+
+    fn sync_shots(&mut self, id: u64) -> Result<bool, String> {
         let s = self.sounds.iter().find(|s| s.id == id).ok_or("Ce son n'existe plus.")?;
         let beat = self.beat_of(s).ok_or("Aucun rythme net dans ce son. Tu peux taper le tempo toi-même.")?;
         // Une scène allongée repousse les suivantes : on prévoit large.
@@ -140,7 +153,7 @@ impl Grid {
         let mark = |l: &Layer| arrival(l) + late(l);
         let old: Vec<f64> = s.layers.iter().map(settled).collect();
         let tail = if followed && s.transition.kind != TransitionKind::Cut { s.transition.dur as f64 } else { 0.0 };
-        let mut order: Vec<usize> = (0..s.layers.len()).filter(|i| !s.layers[*i].locked && !matches!(s.layers[*i].kind, Kind::Pass(_))).collect();
+        let mut order: Vec<usize> = (0..s.layers.len()).filter(|i| !s.layers[*i].locked && !s.layers[*i].is_whole()).collect();
         order.sort_by(|a, b| mark(&s.layers[*a]).total_cmp(&mark(&s.layers[*b])));
         let halves: Vec<f64> = self.at.windows(2).map(|w| (w[0] + w[1]) / 2.0).chain(self.at.iter().copied()).collect();
         // `was`, `now` : dernière arrivée, avant et après calage.
@@ -444,6 +457,26 @@ mod tests {
         p.scenes = (reel.build)(Aspect::Tall).scenes;
         sync(&mut p);
         assert_eq!(durs(&p), [2.5, 2.5, 2.0, 2.5, 3.0]);
+    }
+
+    #[test]
+    fn a_film_without_scenes_is_set_to_music_the_same_way() {
+        for t in templates::ALL.iter() {
+            for (bpm, first) in [(97.3, 0.1), (128.0, 0.0)] {
+                let mut p = video(&[1.0], bpm, first);
+                let src = (t.build)(Aspect::Tall);
+                p.scenes = src.scenes;
+                p.next_id = 100_000;
+                let mut q = p.clone().unrolled();
+                (sync(&mut p), sync(&mut q));
+                let r = p.unrolled();
+                assert!(q.is_unrolled() && !sync(&mut q), "{} à {bpm} : le deuxième clic bouge encore", t.name);
+                for l in r.layers().filter(|l| l.id < 100_000) {
+                    let m = q.layer(l.id).unwrap();
+                    assert!((l.start - m.start).abs() < SAME && (l.end - m.end).abs() < SAME, "{} à {bpm} : {} {}..{} {}..{}", t.name, l.name, l.start, l.end, m.start, m.end);
+                }
+            }
+        }
     }
 
     #[test]

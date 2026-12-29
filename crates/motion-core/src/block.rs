@@ -70,7 +70,7 @@ impl Block {
 /// Étendue de calques au repos, dans l'image s'ils s'y voient. Rien si aucun n'a de place à lui.
 fn spread(p: &Project, layers: &[Layer]) -> Option<Box2> {
     let (w, h) = (p.width as f32, p.height as f32);
-    let solid = layers.iter().filter(|l| !matches!(l.kind, Kind::Pass(_)));
+    let solid = layers.iter().filter(|l| !l.is_whole());
     let all = solid.map(|l| scene::place(p, l, l.rest_time() - l.start, View::new(p, 1.0))).reduce(|a, b| a.union(&b))?;
     let seen = Box2::new(all.x0.max(0.0), all.y0.max(0.0), all.x1.min(w), all.y1.min(h));
     Some(if seen.w() > 1.0 && seen.h() > 1.0 { seen } else { all })
@@ -94,7 +94,7 @@ impl Layer {
     /// Un bloc auquel on n'a rien changé : ses calques se dessinent comme s'il n'était pas là.
     pub fn is_loose(&self) -> bool {
         let Kind::Block(b) = &self.kind else { return false };
-        let flat = |m: &Layer| matches!(m.kind, Kind::Pass(_)) || (m.away, m.depth, m.still) == (self.away, self.depth, self.still);
+        let flat = |m: &Layer| m.is_whole() || (m.away, m.depth, m.still) == (self.away, self.depth, self.still);
         self.pos == b.pivot.into()
             && self.scale == vec2(1.0, 1.0).into()
             && [&self.rot, &self.tilt_x, &self.tilt_y, &self.blur].into_iter().all(|a| *a == 0.0.into())
@@ -271,7 +271,7 @@ impl Project {
             let (x, y) = b.center();
             vec2(x, y)
         });
-        let mut plans = layers.iter().filter(|l| !matches!(l.kind, Kind::Pass(_))).map(|l| (l.away, l.depth, l.still));
+        let mut plans = layers.iter().filter(|l| !l.is_whole()).map(|l| (l.away, l.depth, l.still));
         let first = plans.next().unwrap_or((0.0, None, false));
         let (away, depth, still) = if plans.all(|p| p == first) { first } else { (0.0, None, true) };
         let low = layers.iter().filter_map(|l| l.track).min().unwrap_or(0);
@@ -347,8 +347,9 @@ impl Project {
         let b = l.block()?;
         let mut p = Project { scenes: Vec::new(), whole: None, sounds: Vec::new(), captions: None, tint: None, ..self.clone() };
         let mut s = Scene::new(0, &l.name, b.long().max(b.from + l.len()), self.part(part).background.clone());
-        if part == crate::WHOLE {
-            s.background = self.locate(l.start).map_or(s.background, |(i, _)| self.scenes[i].background.clone());
+        // Ouvert, on le voit sur le fond qu'il a dans le film.
+        if let Some(l) = self.ground_at(self.scene_start(part) + l.start) {
+            s.background = l.fill.clone();
         }
         s.layers = b.layers.clone();
         let own = ids(&s.layers);
@@ -774,12 +775,10 @@ mod tests {
         p.merge(&[red, title, blue]).unwrap();
         let s = p.clone_scene(0);
         p.scenes.push(s);
-        let other = p.clone();
-        p.insert_from(other, 2);
         let mut all: Vec<u64> = p.every().iter().map(|l| l.id).collect();
         let n = all.len();
         all.sort();
         all.dedup();
-        assert_eq!((n, all.len()), (20, 20));
+        assert_eq!((n, all.len()), (10, 10));
     }
 }

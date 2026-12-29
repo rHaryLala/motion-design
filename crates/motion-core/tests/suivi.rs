@@ -228,10 +228,10 @@ fn the_link_survives_copies_and_a_new_format() {
     assert_eq!(s.layers[1].follow.as_ref().unwrap().on, s.layers[0].id);
     assert_ne!(s.layers[0].id, 1);
     p.scenes.push(s);
-    let mut other = Project::blank(Aspect::Tall);
-    other.insert_from(p, 1);
-    let s = &other.scenes[2];
-    assert_eq!(s.layers[1].follow.as_ref().unwrap().on, s.layers[0].id);
+    let mut other = Project::fresh(Aspect::Tall);
+    let ids = other.lay(p.clone(), 5.0, false);
+    let led = other.layers().filter_map(|l| l.follow.as_ref()).map(|f| f.on).collect::<Vec<_>>();
+    assert!(led.len() == 2 && led[0] != led[1] && led.iter().all(|id| ids.contains(id)));
     seek(&other);
     // Le rond est toujours sur le carré, dans une vidéo rétrécie et centrée.
     let k = 1080.0 / 1920.0;

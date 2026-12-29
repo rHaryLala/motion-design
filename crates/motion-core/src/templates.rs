@@ -1480,7 +1480,7 @@ mod tests {
             s.layers.push(Layer { pos: vec2(w as f32 / 2.0, h as f32 / 2.0).into(), ..Layer::new(2, "film", kind, 0.0, all) });
             p.scenes.push(s);
             let bare = p.clone();
-            assert_eq!(p.lay(model, 0, 2.0), Some(1), "{}", t.name);
+            assert!(!p.lay(model, 2.0, true).is_empty(), "{}", t.name);
             assert!((p.duration() - all).abs() < 1e-6);
             let ended = t.name == "Carte de vœux";
             for at in [2.0, 2.0 + long - 0.001].into_iter().take(2 - ended as usize) {
@@ -1509,7 +1509,7 @@ mod tests {
         let (id, a) = with_music.audios.iter().next().map(|(id, a)| (*id, a.clone())).unwrap();
         with_music.sounds.push(Sound::new(9999, id, &a, 0.0));
         let start = p.duration();
-        p.insert_from(with_music, p.scenes.len());
+        p.lay(with_music, start, false);
         assert_eq!(p.sounds.len(), mine + theirs.len());
         for (s, t) in p.sounds[mine..].iter().zip(&theirs) {
             assert!((s.struck().unwrap() - start - t).abs() < 1e-6, "{} : {:?} au lieu de {}", s.name, s.struck(), start + t);
@@ -1523,7 +1523,7 @@ mod tests {
         assert_eq!(ids.len(), n);
         // Ajouté deux fois, le logo n'est qu'une fois dans le fichier.
         let mut q = build("Pensée de la semaine");
-        q.insert_from(build("Pensée de la semaine"), 1);
+        q.lay(build("Pensée de la semaine"), 1.0, false);
         assert_eq!(q.assets.len(), 1);
     }
 }

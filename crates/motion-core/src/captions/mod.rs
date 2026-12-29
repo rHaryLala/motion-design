@@ -1118,9 +1118,9 @@ mod tests {
     #[test]
     fn another_project_brings_its_captions() {
         let (other, _, _) = project();
-        let mut p = Project::blank(Aspect::Wide);
+        let mut p = Project::fresh(Aspect::Wide);
         p.add_caption(1.0);
-        p.insert_from(other, 1);
+        p.lay(other, 5.0, false);
         assert_eq!(p.subtitles().iter().filter(|s| !s.text.is_empty()).map(|s| s.start).collect::<Vec<_>>(), [6.0, 10.0]);
         let ids: Vec<u64> = p.subtitles().iter().map(|s| s.id).collect();
         assert!((1..ids.len()).all(|i| !ids[..i].contains(&ids[i])));
