@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
+use crate::grade::Table;
 use crate::model::Asset;
 
 /// Ce qui calcule les images.
@@ -50,8 +51,8 @@ const LANES: [usize; 2] = [3, 6];
 /// Photos gardées dans sa mémoire, et zones en réserve.
 const STORE: [u64; 2] = [384 << 20, 1 << 30];
 
-pub(crate) const STEPS: [&str; 14] =
-    ["fill", "grad", "over", "down", "kernel", "trail", "grow", "keep", "dye", "gleam", "gather", "share", "photo", ""];
+pub(crate) const STEPS: [&str; 18] =
+    ["fill", "grad", "over", "down", "kernel", "trail", "grow", "keep", "dye", "gleam", "gather", "share", "photo", "join", "cook", "sharpen", "speckle", "mark"];
 
 struct Desk {
     choice: Choice,
@@ -319,6 +320,8 @@ pub(crate) struct Gpu {
 struct Store {
     all: HashMap<(usize, u32), (Weak<Asset>, Arc<Block>, u64)>,
     tick: u64,
+    /// Tables d'étalonnage, les plus récentes à la fin.
+    tables: Vec<(Vec<Arc<Table>>, Arc<Block>)>,
 }
 
 /// Une zone de sa mémoire, rendue à la réserve quand plus personne ne s'en sert.
@@ -444,7 +447,7 @@ impl Gpu {
         STORE[self.card.own as usize]
     }
 
-    fn why(&self) -> String {
+    pub(crate) fn why(&self) -> String {
         lock(&self.fault).clone()
     }
 
@@ -490,6 +493,32 @@ impl Gpu {
             s.all.remove(&old);
         }
         Some(b)
+    }
+
+    /// Des tables d'étalonnage à la suite, et où commence chacune.
+    pub fn tables(self: &Arc<Self>, all: &[Arc<Table>]) -> Option<(Arc<Block>, Vec<u32>)> {
+        let mut once: Vec<Arc<Table>> = Vec::new();
+        let mut spots = Vec::new();
+        for t in all {
+            let i = once.iter().position(|o| Arc::ptr_eq(o, t)).unwrap_or_else(|| {
+                once.push(t.clone());
+                once.len() - 1
+            });
+            spots.push((i * t.data.len()) as u32);
+        }
+        let same = |a: &[Arc<Table>]| a.len() == once.len() && a.iter().zip(&once).all(|(a, b)| Arc::ptr_eq(a, b));
+        if let Some(e) = lock(&self.store).tables.iter().find(|e| same(&e.0)) {
+            return Some((e.1.clone(), spots));
+        }
+        let bytes: Vec<u8> = once.iter().flat_map(|t| &t.data).flatten().flat_map(|v| v.to_ne_bytes()).collect();
+        let b = Arc::new(self.block(bytes.len() as u64, false)?);
+        self.queue.write_buffer(b.get(), 0, &bytes);
+        let kept = &mut lock(&self.store).tables;
+        if kept.len() >= 6 {
+            kept.remove(0);
+        }
+        kept.push((once, b.clone()));
+        Some((b, spots))
     }
 
     /// Attend son tour. Une image commencée peut en demander d'autres sans attendre.

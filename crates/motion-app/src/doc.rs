@@ -115,6 +115,8 @@ impl Effect {
 pub enum Element {
     /// Une couleur unie, ou un dégradé, derrière tout le reste.
     Ground,
+    /// Il change les couleurs de tout ce qu'il recouvre.
+    Adjust,
     Title,
     Text,
     Ticker,
@@ -134,6 +136,7 @@ impl Element {
     pub fn label(self) -> &'static str {
         match self {
             Element::Ground => "Fond",
+            Element::Adjust => "Calque d'étalonnage",
             Element::Title => "Titre",
             Element::Text => "Texte",
             Element::Ticker => "Bandeau défilant",
@@ -688,6 +691,7 @@ impl Doc {
         let text = |s: &str, weight, size| Kind::Text(TextProps::new(s, "Inter Tight", weight, size));
         let mut full = false;
         let (kind, fill) = match e {
+            Element::Adjust => (Kind::Adjust(Default::default()), Fill::none()),
             Element::Ground => (Kind::Ground, Fill::solid(self.vivid().map_or(Color::hex(0xF1E3C6), |_| Color::hex(0x17130F)))),
             Element::Title => (text("Ton titre", 700, u * 0.13), Fill::solid(ink)),
             Element::Text => (text("Ton texte", 400, u * 0.06), Fill::solid(ink)),
@@ -836,7 +840,7 @@ impl Doc {
             let keep = |v: f32, lo: f32, hi: f32, max: f32| if hi - lo <= max { v.within(-lo, max - hi) } else { v };
             l.pos.v = vec2(keep(l.pos.v.x, a.x0, a.x1, w), keep(l.pos.v.y, a.y0, a.y1, h));
         }
-        l.still = e == Element::Ground;
+        l.still = matches!(e, Element::Ground | Element::Adjust);
         // Un décor se range derrière tout le reste, pour ne rien cacher.
         if full || e == Element::Ground {
             self.scene_mut().layers.insert(0, l);

@@ -12,9 +12,10 @@ pub enum Page {
     Start,
     Premiere,
     After,
+    Resolve,
 }
 
-const HINTS: [&str; 24] = [
+const HINTS: [&str; 25] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
@@ -28,6 +29,7 @@ const HINTS: [&str; 24] = [
     "Glisse une vidéo sur la ligne des sons, en bas : seul son son est gardé. « Séparer le son », d'un clic droit, garde les deux.",
     "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action.",
     "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
+    "« Étalonnage », en haut : toute la couleur, en grand. Choisis un style tout prêt, ou règle les roues et les courbes ; « Zones » n'agit que sur un visage, un ciel ou l'arrière-plan.",
     "« Stabiliser » : une vidéo filmée à la main ne tremble plus. « Plan fixe » la pose comme sur un trépied.",
     "« Garder au centre » : une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran. Une vidéo large posée en vertical suit alors son sujet.",
     "« Effacer au pinceau » : arrête la vidéo, peins une fois sur une ombre ou un objet, et il disparaît du début à la fin. Marche aussi sur une photo.",
@@ -96,6 +98,9 @@ const PREMIERE: &[Row] = &[
     ("Transcrire, créer des sous-titres", "Onglet « Sous-titres ». Leur piste est en haut de la timeline."),
     ("Objets graphiques essentiels", "Onglets « Éléments » pour les titres, « Modèles » pour les modèles prêts."),
     ("Proxies, rendu de la séquence", "Tout seul. Le trait vert de la règle montre ce qui est prêt."),
+    ("Couleur Lumetri", "« Étalonnage », en haut : bases, roues, courbes, couleur visée, styles et finition."),
+    ("Calque d'effets", "« Calque d'étalonnage », dans « Éléments » : il agit sur tout ce qu'il recouvre."),
+    ("Instruments Lumetri", "À droite de l'image, dans « Étalonnage »."),
     ("Accélération GPU (Mercury)", "« Calcul », en bas de cette fenêtre ou dans « Exporter » : carte graphique ou processeur."),
 ];
 
@@ -128,14 +133,37 @@ const AFTER: &[Row] = &[
     ("Flou de mouvement", "L'effet « Flou de vitesse »."),
     ("Modes de fusion", "« Fusion », dans « Position »."),
     ("Aperçu", "Espace. Le trait vert de la règle montre ce qui est prêt."),
+    ("Couleur Lumetri, courbes", "« Étalonnage », en haut."),
+    ("Calque d'effets", "« Calque d'étalonnage », dans « Éléments » : il agit sur tout ce qu'il recouvre."),
     ("Expressions", "Il n'y en a pas ici. « Boucle » remplace les plus courantes."),
+];
+
+const RESOLVE: &[Row] = &[
+    ("Où c'est ici", ""),
+    ("Page Étalonnage", "« Étalonnage », en haut. « Montage » ramène à la timeline."),
+    ("Nœuds en série", "La liste des corrections, à gauche : elles s'appliquent de haut en bas. L'œil coupe celle que tu veux."),
+    ("Lift, Gamma, Gain, Offset", "Les quatre roues : Ombres, Tons moyens, Hautes lumières, Ensemble."),
+    ("Courbes personnalisées", "« Courbes » : lumière, rouge, vert et bleu."),
+    ("Teinte vs teinte, saturation, luminance", "Les trois dernières courbes : elles ne changent qu'une couleur."),
+    ("Sélecteur (qualifier HSL)", "« Couleur visée » : la pipette, puis « Ajouter une nuance ». « Voir ce qui est choisi » montre la sélection."),
+    ("Power Windows", "« Zones » : rond, rectangle, dégradé ou tracé libre, posés sur l'image."),
+    ("Tracker", "« Suivre ce qu'il y a dessous », sur une forme."),
+    ("Magic Mask", "« Zones », puis « Sujet », « Arrière-plan » ou « Pinceau »."),
+    ("Scopes", "À droite : onde, parade, vecteurs, histogramme."),
+    ("LUT", "« Styles » : importer un fichier .cube, ou enregistrer le tien."),
+    ("Galerie, plans fixes", "« Copier » et « Coller », à gauche, ou Ctrl+C et Ctrl+V d'un clip à l'autre."),
+    ("Shot Match", "« Assortir à… », à gauche, puis le clip à imiter."),
+    ("Désactiver l'étalonnage", "« Voir l'image d'avant »."),
+    ("Timeline node, calque d'étalonnage", "« Calque d'étalonnage », dans « Éléments »."),
+    ("Ce qui n'y est pas", ""),
+    ("HDR, RAW, nœuds en parallèle", "L'export est en couleurs ordinaires, celles de YouTube et des téléphones."),
 ];
 
 pub fn show(app: &mut App, ctx: &Context) {
     let r = Modal::new(Id::unique("aide")).frame(modal()).show(ctx, |ui| {
         ui.set_width(620.0);
         ui.label(strong("Comment ça marche", 18.0));
-        let pages = [(Page::Start, "Prise en main"), (Page::Premiere, "Je viens de Premiere Pro"), (Page::After, "Je viens d'After Effects")];
+        let pages = [(Page::Start, "Prise en main"), (Page::Premiere, "Premiere Pro"), (Page::After, "After Effects"), (Page::Resolve, "DaVinci Resolve")];
         segmented(ui, &mut app.help, &pages);
         ui.add_space(4.0);
         // Un petit écran de portable ne montre pas tout : le reste défile, et le bouton reste visible.
@@ -153,6 +181,7 @@ pub fn show(app: &mut App, ctx: &Context) {
             }
             Page::Premiere => table(ui, PREMIERE),
             Page::After => table(ui, AFTER),
+            Page::Resolve => table(ui, RESOLVE),
         });
         ui.separator();
         update::row(app, ui);

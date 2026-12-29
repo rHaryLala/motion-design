@@ -772,7 +772,7 @@ impl Opened {
     fn trim(&self, a: Arc<Asset>, n: usize, scale: f32, cut: &Cut) -> Arc<Asset> {
         let mask = match cut.mode {
             CutMode::Keep => return a,
-            CutMode::Key => None,
+            CutMode::Key | CutMode::Paint => None,
             CutMode::Auto => match self.mask(n) {
                 None => return a,
                 m => m,

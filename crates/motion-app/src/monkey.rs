@@ -82,7 +82,11 @@ impl Monkey {
                     self.app.join(motion_core::TransitionKind::Roll, t);
                 }
             }
-            }
+        }
+        if self.dice.up_to(3) == 0 {
+            self.past.push("étalonnage".into());
+            self.app.grade_space(true);
+        }
         if self.dice.up_to(3) == 0 {
             let long = 1 + self.dice.up_to(12);
             let pcm: Vec<[i16; 2]> = (0..8000 * long).map(|i| [((i as f64 * 0.2).sin() * 9000.0) as i16; 2]).collect();
@@ -108,6 +112,8 @@ impl Monkey {
             0 | 1 => pos2(200.0 + x * 1240.0, 500.0 + y * 350.0),
             2 => pos2(1125.0 + x * 310.0, 50.0 + y * 440.0),
             3 => pos2(x * 1125.0, 50.0 + y * 440.0),
+            // Dans l'étalonnage : la zone, sur l'image, plus souvent que le reste.
+            4 if self.app.color.open => pos2(450.0 + x * 500.0, 60.0 + y * 380.0),
             4 => self.at + vec2(x * 240.0 - 20.0, y * 320.0 - 20.0),
             _ => pos2(x * SCREEN.x, y * SCREEN.y),
         }

@@ -20,6 +20,7 @@ use tiny_skia::{
     RadialGradient, Rect, Shader, SpreadMode, Transform,
 };
 
+mod grading;
 mod sheet;
 mod surface;
 use surface::Surface;
@@ -38,6 +39,8 @@ pub struct Options {
     pub fps: f64,
     pub transparent: bool,
     pub quality: Quality,
+    /// Montrer où agit cette correction de l'étalonnage de ce calque, au lieu de l'appliquer.
+    pub show: Option<(u64, usize)>,
 }
 
 impl Options {
@@ -50,6 +53,7 @@ impl Options {
             fps: p.fps as f64,
             transparent: false,
             quality: Quality::Full,
+            show: None,
         }
     }
 }
@@ -61,7 +65,7 @@ pub fn render(p: &Project, t: f64, o: &Options) -> Pixmap {
     let mut dst = Pixmap::new(o.width.max(1), o.height.max(1)).expect("taille non nulle");
     let Some((i, lt)) = p.locate(t) else { return dst };
     let pictures = if o.quality == Quality::Full { Pictures::Exact } else { Pictures::Light };
-    let view = View { pictures, ..View::new(p, o.width as f32 / p.width as f32) };
+    let view = View { pictures, show: o.show, ..View::new(p, o.width as f32 / p.width as f32) };
     let split = p.has_low() && turning(p, i, lt) > 0.0;
     let p = if split {
         for (k, (part, over)) in p.slices(i).into_iter().enumerate() {
@@ -722,7 +726,7 @@ fn stack(dst: &mut Pixmap, p: &Project, s: &Scene, by: Option<u64>, lt: f64, vie
 fn heavy(dst: &Pixmap, s: &Scene, by: Option<u64>, lt: f64) -> bool {
     let busy = |l: &Layer| {
         let deep = l.shadow.is_some() || l.glow.is_some() || l.motion_blur || l.blend != Blend::Normal || l.blur.at(lt - l.start) >= 0.3;
-        deep || matches!(l.kind, Kind::Image(_) | Kind::Block(_)) || matches!(l.kind, Kind::Ground) && l.fill.mode != FillMode::Solid
+        deep || matches!(l.kind, Kind::Image(_) | Kind::Block(_) | Kind::Adjust(_)) || matches!(l.kind, Kind::Ground) && l.fill.mode != FillMode::Solid
     };
     let filmed = || s.camera_at(lt).is_some() || s.camera.is_some();
     dst.width() as u64 * dst.height() as u64 >= 250_000 && s.layers.iter().any(|l| board_of(l) == by && l.active_at(lt) && (busy(l) || filmed()))
@@ -774,10 +778,29 @@ fn stack_on<S: Surface>(dst: &mut S, p: &Project, s: &Scene, by: Option<u64>, lt
             dst.cpu(&mut |pm| passage(pm, p, s, l, lt, view, base, backed, o));
             continue;
         }
+        if let Kind::Adjust(g) = &l.kind {
+            adjust(dst, p, l, g, lt - l.start, view);
+            continue;
+        }
         if let Some(lens) = sight(s, l, lt, view) {
             layer(dst, p, s, l, lt - l.start, view, lens, o);
         }
     }
+}
+
+/// Étalonne tout ce qui est déjà dessiné.
+fn adjust<S: Surface>(dst: &mut S, p: &Project, l: &Layer, g: &crate::Grade, t: f64, view: View) {
+    let opacity = l.opacity.at(t).clamp(0.0, 1.0);
+    let shown = view.show.filter(|s| s.0 == l.id).map(|s| s.1);
+    let Some(ready) = scene::overall(p, g, l.start + t, shown).filter(|_| opacity > 0.001) else { return };
+    let (proj, area) = scene::overall_place(view);
+    if opacity > 0.999 {
+        return grading::grade(dst, &ready, &proj, area);
+    }
+    let Some(mut pm) = dst.blank(dst.width(), dst.height()) else { return };
+    pm.over(0, 0, dst, 1.0, BlendMode::SourceOver);
+    grading::grade(&mut pm, &ready, &proj, area);
+    dst.over(0, 0, &mut pm, opacity, BlendMode::SourceOver);
 }
 
 /// Toute la scène étirée le long d'un déplacement (balayage entre deux scènes).
@@ -803,6 +826,9 @@ fn spill(p: &Project, s: &Scene, by: u64, lt: f64, o: &Options) -> Option<Box2> 
     let flat = View { pictures: Pictures::Skip, ..View::new(p, 1.0) };
     let mut out = Box2::EMPTY;
     for l in s.layers.iter().filter(|l| board_of(l) == Some(by) && l.active_at(lt)) {
+        if matches!(l.kind, Kind::Adjust(_)) {
+            continue;
+        }
         if matches!(l.kind, Kind::Pass(_)) {
             // Une transition agit sur toute l'image.
             out = out.union(&Box2::new(0.0, 0.0, flat.w, flat.h));
@@ -879,7 +905,7 @@ fn board(p: &Project, s: &Scene, l: &Layer, t: f64, view: View, dst: (u32, u32),
     let f = (most / (w * h)).sqrt().min(1.0);
     let (k, x, y, w, h) = if f < 1.0 { (k * f, x * f, y * f, (w * f).ceil(), (h * f).ceil()) } else { (k, x, y, w, h) };
     let mut pm = Pixmap::new(w.max(1.0) as u32, h.max(1.0) as u32)?;
-    let inner = View { pictures: view.pictures, dx: -x / k, dy: -y / k, ..View::new(p, k) };
+    let inner = View { pictures: view.pictures, show: view.show, dx: -x / k, dy: -y / k, ..View::new(p, k) };
     let size = Options { width: pm.width(), height: pm.height(), transparent: true, ..o.clone() };
     stack(&mut pm, p, s, Some(l.id), lt, inner, None, &size);
     let at = Box2::new(x / k, y / k, (x + pm.width() as f32) / k, (y + pm.height() as f32) / k);
@@ -1225,16 +1251,21 @@ fn raw<S: Surface>(dst: &mut S, proj: &Proj, it: &Item, alpha: f32) {
             let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
             dst.path(path, shader(&it.paint, proj, alpha), rule);
         }
-        Geom::Image { asset, radius, look, part, hold, edge: None, relief } => {
+        Geom::Image { asset, radius, look, part, hold, edge: None, relief, grade: None } => {
             dst.photo(proj, asset, *part, hold.as_ref(), it.area, *radius, look, relief.as_ref(), alpha)
         }
-        Geom::Image { asset, radius, look, part, hold, edge: Some(edge), relief } => {
+        Geom::Image { asset, radius, look, part, hold, edge, relief, grade } => {
             let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32);
             let Some((x, y, w, h)) = region(it.area.mapped(proj).grow(1.0), limit) else { return };
             let Some(mut pm) = dst.blank(w, h) else { return };
             let near = proj.shifted(-x as f32, -y as f32);
             pm.photo(&near, asset, *part, hold.as_ref(), it.area, *radius, look, relief.as_ref(), 1.0);
-            pm.keep(near.path(edge));
+            if let Some(g) = grade {
+                grading::grade(&mut pm, g, &near, it.area);
+            }
+            if let Some(edge) = edge {
+                pm.keep(near.path(edge));
+            }
             dst.over(x, y, &mut pm, alpha, BlendMode::SourceOver);
         }
     }

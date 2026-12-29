@@ -66,8 +66,8 @@ impl State {
 
 /// Passage entre les pixels du projet et ceux de l'écran.
 #[derive(Clone, Copy)]
-struct Cam {
-    canvas: Rect,
+pub(super) struct Cam {
+    pub(super) canvas: Rect,
     k: f32,
     /// Grossissement dû à l'avancée lente de la caméra.
     drift: f32,
@@ -80,14 +80,14 @@ struct Cam {
 }
 
 impl Cam {
-    fn to_screen(self, (x, y): P) -> Pos2 {
+    pub(super) fn to_screen(self, (x, y): P) -> Pos2 {
         let (x, y) = self.plane.map_or((x, y), |p| p.0.map(x, y));
         let f = |v: f32, s: f32| ((v - s / 2.0) * self.drift + s / 2.0) * self.k;
         self.canvas.min + vec2(f(x, self.w), f(y, self.h))
     }
 
     #[allow(clippy::wrong_self_convention)]
-    fn from_screen(self, p: Pos2) -> P {
+    pub(super) fn from_screen(self, p: Pos2) -> P {
         let d = (p - self.canvas.min) / self.k;
         let f = |v: f32, s: f32| (v - s / 2.0) / self.drift + s / 2.0;
         let (x, y) = (f(d.x, self.w), f(d.y, self.h));
@@ -117,7 +117,7 @@ impl Cam {
     }
 
     /// La même, pour un calque que filme une caméra. Rien s'il est derrière elle.
-    fn on(self, p: &Project, l: &Layer, t: f64) -> Option<Cam> {
+    pub(super) fn on(self, p: &Project, l: &Layer, t: f64) -> Option<Cam> {
         let z = p.lens(&p.scenes[0], l, t)?;
         if z.eye.is_none() {
             return Some(Cam { drift: self.drift * z.zoom, ..self });
@@ -281,6 +281,11 @@ fn aimed(p: &Project, time: f64, cam: Cam, at: Pos2, item: Drag) -> Option<u64> 
     suited.or_else(|| hit(p, time, cam, at, 6.0))
 }
 
+/// Vidéo ou photo à étalonner sous ce point.
+pub(super) fn gradable_at(app: &App, cam: Cam, at: Pos2) -> Option<u64> {
+    hit_among(&app.doc.project, app.time, cam, at, 0.0, |l| matches!(l.kind, Kind::Image(_)))
+}
+
 fn hit_among(p: &Project, time: f64, cam: Cam, at: Pos2, px: f32, ok: impl Fn(&Layer) -> bool) -> Option<u64> {
     let mut back = None;
     for Under { l, lt, cam, at, zoom } in beneath(p, time, cam, at).filter(|u| !u.l.locked && ok(u.l)) {
@@ -367,6 +372,9 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
             app.seek(app.time);
         }
         return;
+    }
+    if app.color.open {
+        return super::color::mask::show(app, ui, &resp, cam, &p);
     }
     if app.doc.camera().is_some() {
         return drive(app, ui, &resp, cam, &p);
@@ -762,7 +770,7 @@ fn bubble(p: &Painter, at: Pos2, s: &str, room: Rect) {
     p.galley(r.min + vec2(7.0, 3.0), g, DARK);
 }
 
-fn frame_hint(p: &Painter, r: Rect, s: &str) {
+pub(super) fn frame_hint(p: &Painter, r: Rect, s: &str) {
     p.rect_stroke(r, 0, Stroke::new(2.0, LIME), StrokeKind::Outside);
     tag(p, r.center_top() + vec2(0.0, 24.0), s);
 }
@@ -1337,6 +1345,9 @@ fn transport(app: &mut App, ui: &mut Ui) {
             let z = (app.stage.zoom * 100.0).round();
             if ui.button(format!("{z:.0} %")).on_hover_text("Ajuster à la fenêtre").clicked() {
                 (app.stage.zoom, app.stage.pan) = (1.0, Vec2::ZERO);
+            }
+            if app.color.open {
+                return;
             }
             if app.doc.camera().is_some() {
                 return tools(app, ui);

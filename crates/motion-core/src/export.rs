@@ -135,6 +135,7 @@ pub fn run(p: &Project, s: &Settings, path: &Path, prog: &Progress) -> Result<()
         fps: s.fps as f64,
         transparent: s.transparent && s.format == Format::Png,
         quality: Quality::Full,
+        show: None,
     };
     match s.format {
         Format::Mp4 => {
@@ -209,6 +210,7 @@ pub fn snapshot(p: &Project, t: f64, s: &Settings, path: &Path) -> Result<(), St
         fps: s.fps as f64,
         transparent: s.transparent,
         quality: Quality::Full,
+        show: None,
     };
     let _pass = Pass::new(p, 1, 0, 1);
     cut_all(p, std::iter::once(t), &Progress::default())?;

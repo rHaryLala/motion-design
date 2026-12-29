@@ -127,6 +127,7 @@ pub fn kind_color(k: &Kind) -> Color32 {
         Kind::Pass(_) => Color32::from_rgb(0xC0, 0x62, 0xD8),
         Kind::Block(_) => BLOCK,
         Kind::Camera(_) => CAMERA,
+        Kind::Adjust(_) => Color32::from_rgb(0xE8, 0x7F, 0xB0),
         Kind::Ground => Color32::from_rgb(0x8A, 0x8F, 0xA0),
     }
 }
@@ -144,6 +145,7 @@ pub fn kind_icon(k: &Kind) -> Icon {
         Kind::Pass(_) => Icon::Swap,
         Kind::Block(_) => Icon::Block,
         Kind::Camera(_) => Icon::Film,
+        Kind::Adjust(_) => Icon::Wheel,
         Kind::Ground => Icon::Shape,
     }
 }
@@ -205,6 +207,12 @@ pub enum Icon {
     Block,
     /// Tout ce qui suit.
     After,
+    /// Trois ronds de couleur : l'étalonnage.
+    Wheel,
+    /// Un rond visé : une zone.
+    Target,
+    Up,
+    Down,
 }
 
 /// Dessine une icône, décrite sur une grille de 24.
@@ -250,6 +258,17 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
             line(&[(8.0, 12.0), (20.5, 12.0)]);
             line(&[(15.0, 6.5), (20.5, 12.0), (15.0, 17.5)]);
         }
+        Icon::Wheel => {
+            arc(12.0, 8.6, 4.8, 0.0, 360.0);
+            arc(8.4, 14.8, 4.8, 0.0, 360.0);
+            arc(15.6, 14.8, 4.8, 0.0, 360.0);
+        }
+        Icon::Target => {
+            arc(12.0, 12.0, 7.5, 0.0, 360.0);
+            p.circle_filled(at(12.0, 12.0), 2.8 * k, c);
+        }
+        Icon::Up => line(&[(6.0, 14.5), (12.0, 8.5), (18.0, 14.5)]),
+        Icon::Down => line(&[(6.0, 9.5), (12.0, 15.5), (18.0, 9.5)]),
         Icon::Badge => {
             full(&[(3.0, 6.0), (5.6, 6.0), (5.6, 18.0), (3.0, 18.0)]);
             line(&[(9.0, 8.6), (21.0, 8.6)]);

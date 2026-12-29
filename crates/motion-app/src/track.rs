@@ -218,6 +218,14 @@ impl Doc {
         self.lift(id);
         let l = self.scene().layer(id).unwrap();
         match l.kind {
+            Kind::Adjust(_) => {
+                // Il agit sur ce qu'il recouvre : posé d'un clic, sur toute la vidéo.
+                let rest = self.scene().layers.iter().filter(|l| l.id != id && !l.is_tool()).map(|l| l.end).fold(0.0, f64::max);
+                let len = if rest > 0.0 { rest } else { STAY };
+                let l = self.scene_mut().layer_mut(id).unwrap();
+                l.stretch_to(l.start + len);
+                self.put_clip(id, 0.0, self.over(id, 0.0, len, false));
+            }
             _ if under => {
                 // Sur un fond, il l'habille d'un bout à l'autre ; sinon il va tout en bas, sous tout le film.
                 let on = places(&self.project).into_iter().filter(|o| o.id != id && o.start <= t && o.end > t);

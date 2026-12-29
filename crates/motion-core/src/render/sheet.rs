@@ -3,7 +3,7 @@
 //! Les photos, les vidéos, les flous, les ombres et les mélanges y sont calculés. Les formes et les lettres sont
 //! tracées par le processeur, seulement là où elles sont, puis envoyées.
 
-use super::surface::Surface;
+use super::surface::{How, Surface};
 use super::*;
 use crate::gpu::frame::{Frame, P};
 use crate::gpu::{Block, Gpu};
@@ -430,6 +430,61 @@ impl Surface for Sheet {
                 self.step("grad", &set, d, src, tiles(self.w, self.h));
             }
         }
+    }
+    fn grade(&mut self, stages: &[(Arc<crate::grade::Table>, Option<(usize, bool)>)], masks: Option<&mut Sheet>) {
+        self.flush();
+        if self.buf.is_none() || stages.is_empty() {
+            return;
+        }
+        let all: Vec<_> = stages.iter().map(|s| s.0.clone()).collect();
+        let Some((tables, spots)) = self.f.gpu.tables(&all) else { return self.lost() };
+        self.f.keep(tables.clone());
+        // Le pochoir se range à la suite de l'image, dans la même zone de mémoire.
+        if let Some(m) = masks {
+            m.flush();
+            let Some(both) = self.f.raw(self.bytes() * 2) else { return self.lost() };
+            let old = self.buf.take().unwrap();
+            let size = (self.w * self.h).div_ceil(256);
+            let rows = (size.min(1024), size.div_ceil(1024));
+            self.step("join", &[U(self.w * self.h), U(0), U(0)], &both, &old, rows);
+            let empty = m.buf.is_none();
+            self.step("join", &[U(self.w * self.h), U(self.w * self.h), U(empty as u32)], &both, m.buf.as_ref().unwrap_or(&old), rows);
+            self.f.give(old);
+            self.buf = Some(both);
+        }
+        let mut set = vec![U(self.w), U(self.h), U(stages.len() as u32)];
+        for ((_, zone), spot) in stages.iter().zip(spots) {
+            set.extend([U(spot), U(zone.map_or(4, |z| z.0 as u32)), U(zone.is_some_and(|z| z.1) as u32)]);
+        }
+        self.step("cook", &set, self.buf.as_ref().unwrap(), &tables, tiles(self.w, self.h));
+    }
+    fn sharpen(&mut self, soft: &mut Sheet, k: f32) {
+        self.flush();
+        soft.flush();
+        if let (Some(d), Some(s)) = (&self.buf, &soft.buf) {
+            self.step("sharpen", &[U(self.w), U(self.h), F(k)], d, s, tiles(self.w, self.h));
+        }
+    }
+    fn speckle(&mut self, amount: f32, cell: f32, seed: u32) {
+        self.flush();
+        if let Some(d) = &self.buf {
+            let set = [U(self.w), U(self.h), F(amount), F(cell), U(seed.wrapping_mul(7919) & 0xFFFFF), U(seed.wrapping_mul(104729) & 0xFFFFF)];
+            self.step("speckle", &set, d, d_none(&self.f).as_ref().unwrap_or(d), tiles(self.w, self.h));
+        }
+    }
+    fn stencil(&mut self, lane: usize, src: Option<&mut Sheet>, at: (i32, i32), how: How) {
+        self.own();
+        let mut set = vec![U(self.w), U(self.h), U(lane as u32 * 8), U(how as u32), I(at.0), I(at.1)];
+        let s = src.and_then(|s| {
+            s.flush();
+            Some((s.w, s.h, s.buf.as_ref()?))
+        });
+        let none = d_none(&self.f);
+        let (Some(d), Some(none)) = (&self.buf, &none) else { return self.lost() };
+        // Une image vide ne cache rien : taille nulle.
+        let (w, h, b) = s.unwrap_or((0, 0, none));
+        set.extend([U(w), U(h)]);
+        self.step("mark", &set, d, b, tiles(self.w, self.h));
     }
     fn cpu(&mut self, f: &mut dyn FnMut(&mut Pixmap)) {
         self.flush();

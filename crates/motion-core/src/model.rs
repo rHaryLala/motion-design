@@ -11,6 +11,7 @@ use crate::center::Center;
 use crate::steady::Steady;
 use crate::cut::{Brain, Cut, CutMode, Mask, Net, Touch};
 use crate::follow::{self, Follow};
+use crate::grade::{Cube, Grade};
 use crate::label::LabelProps;
 use crate::outline::{self, Outline};
 use crate::paper::{Mount, MountStyle};
@@ -31,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 23;
+pub const FORMAT_VERSION: u32 = 24;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -564,6 +565,9 @@ pub struct ImageProps {
     /// La caméra ne tremble plus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steady: Option<Steady>,
+    /// Son étalonnage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<Box<Grade>>,
     /// Partie montrée, une fois le sujet ramené au milieu. Calculée à chaque image.
     #[serde(skip)]
     pub view: Option<[f32; 4]>,
@@ -577,9 +581,14 @@ pub struct BackOf {
 }
 
 impl ImageProps {
+    /// Tout ce qui y est découpé : la photo elle-même, et les zones de son étalonnage.
+    pub fn cuts(&self) -> impl Iterator<Item = &Cut> {
+        std::iter::once(&self.cut).chain(self.grade.iter().flat_map(|g| g.cuts()))
+    }
+
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, steady: None, view: None }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, steady: None, grade: None, view: None }
     }
 }
 
@@ -852,6 +861,8 @@ pub enum Kind {
     Ground,
     /// Caméra : pendant qu'elle dure, elle filme tout ce qui est sous elle.
     Camera(Rig),
+    /// Calque d'étalonnage : il change les couleurs de tout ce qui est sous lui.
+    Adjust(Box<Grade>),
     /// Plusieurs calques fusionnés en un seul.
     Block(Block),
 }
@@ -1100,7 +1111,32 @@ impl Layer {
 
     /// Vrai pour ce qui agit sur ce qu'il y a dessous, sans rien montrer à lui.
     pub fn is_tool(&self) -> bool {
-        matches!(self.kind, Kind::Pass(_) | Kind::Camera(_))
+        matches!(self.kind, Kind::Pass(_) | Kind::Camera(_) | Kind::Adjust(_))
+    }
+
+    /// Son étalonnage, s'il en a un.
+    pub fn grade(&self) -> Option<&Grade> {
+        match &self.kind {
+            Kind::Image(i) => i.grade.as_deref(),
+            Kind::Adjust(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// Son étalonnage, et ceux de ce qu'il contient.
+    fn each_grade(&self, f: &mut dyn FnMut(&Grade)) {
+        let mut all = Vec::new();
+        self.deep(&mut all);
+        all.into_iter().filter_map(Layer::grade).for_each(f);
+    }
+
+    /// De quoi le régler. Une photo ou une vidéo qui n'en a pas en reçoit un vide.
+    pub fn grade_mut(&mut self) -> Option<&mut Grade> {
+        match &mut self.kind {
+            Kind::Image(i) => Some(i.grade.get_or_insert_default()),
+            Kind::Adjust(g) => Some(g),
+            _ => None,
+        }
     }
 
     /// Vrai pour ce qui prend toute l'image, sans place à lui : une transition, une caméra, un fond.
@@ -1607,6 +1643,11 @@ impl Asset {
         let small = self.level(200.0 / self.image.width().max(self.image.height()) as f32);
         let empty = small.pixels().iter().filter(|p| p.alpha() < 40).count();
         empty * 50 > small.pixels().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_mask(&self, m: Mask) -> bool {
+        self.mask.set(Ok(m)).is_ok()
     }
 
     /// Vrai s'il n'y a plus rien à attendre.
@@ -2235,6 +2276,9 @@ pub struct Project {
     /// Grain de papier sur toute l'image, 0..1.
     #[serde(default)]
     pub grain: f32,
+    /// Styles de couleurs importés.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub luts: BTreeMap<u64, Arc<Cube>>,
     #[serde(default, serialize_with = "save_assets", deserialize_with = "load_assets")]
     pub assets: BTreeMap<u64, Arc<Asset>>,
     /// Sons posés sur toute la vidéo, indépendants des scènes.
@@ -2310,6 +2354,7 @@ fn heal(l: &mut Layer) {
             i.center.iter_mut().for_each(Center::sanitize);
             i.steady.iter_mut().for_each(Steady::sanitize);
             i.wipe.iter_mut().for_each(Wipe::sanitize);
+            i.grade.iter_mut().for_each(|g| g.sanitize());
         }
         // Il ne bouge ni avec la caméra, ni avec un objet suivi.
         Kind::Pass(t) => {
@@ -2317,6 +2362,10 @@ fn heal(l: &mut Layer) {
             t.dur = sane(t.dur, PASSAGE);
         }
         Kind::Ground => (l.still, l.follow, l.depth) = (true, None, None),
+        Kind::Adjust(g) => {
+            (l.still, l.follow, l.depth) = (true, None, None);
+            g.sanitize();
+        }
         Kind::Camera(r) => {
             (l.still, l.follow, l.depth) = (true, None, None);
             r.camera.iter_mut().for_each(Camera::sanitize);
@@ -2386,6 +2435,7 @@ impl Project {
             scenes: Vec::new(),
             whole: None,
             grain: 0.0,
+            luts: BTreeMap::new(),
             assets: BTreeMap::new(),
             sounds: Vec::new(),
             audios: BTreeMap::new(),
@@ -2454,7 +2504,7 @@ impl Project {
         let mut out: BTreeMap<u64, BTreeSet<u32>> = self.videos.keys().map(|id| (*id, BTreeSet::new())).collect();
         let times: Vec<f64> = times.collect();
         self.each_shot(times.iter().copied(), |_, p, v, shot| {
-            if p.cut.mode == CutMode::Auto {
+            if p.cuts().any(|c| c.mode == CutMode::Auto) {
                 out.entry(p.asset).or_default().extend(v.ranks(shot));
             }
         });
@@ -2471,7 +2521,7 @@ impl Project {
         // Chaque calque a ses traits : ce qu'il montre, du premier au dernier instant.
         let mut shown: BTreeMap<*const ImageProps, (f64, f64, &ImageProps)> = BTreeMap::new();
         self.each_shot(times, |_, p, v, shot| {
-            if p.cut.mode != CutMode::Keep && !p.cut.touches.is_empty() {
+            if p.cuts().any(|c| c.mode != CutMode::Keep && !c.touches.is_empty()) {
                 // Un ralenti peut aussi montrer l'image d'après.
                 let end = shot.t + if shot.soft.is_some() { 1.1 / v.rate() } else { 0.0 };
                 let s = shown.entry(p).or_insert((shot.t, end, p));
@@ -2479,7 +2529,7 @@ impl Project {
             }
         });
         for (from, to, p) in shown.into_values() {
-            for w in p.cut.touches.iter().filter_map(|t| t.when) {
+            for w in p.cuts().filter(|c| c.mode != CutMode::Keep).flat_map(|c| &c.touches).filter_map(|t| t.when) {
                 let (from, to) = (from.max(w.from.unwrap_or(from)), to.min(w.to.unwrap_or(to)));
                 if from <= to {
                     out.entry(p.asset).or_default().push((from.min(w.at), to.max(w.at)));
@@ -2523,7 +2573,7 @@ impl Project {
         let layers = self.layers().filter(|l| l.visible);
         let ids: BTreeSet<u64> = layers
             .filter_map(|l| match &l.kind {
-                Kind::Image(i) if i.video.is_none() && (i.cut.mode == CutMode::Auto || i.center.as_ref().is_some_and(|c| c.marks.is_empty())) => Some(i.asset),
+                Kind::Image(i) if i.video.is_none() && (i.cuts().any(|c| c.mode == CutMode::Auto) || i.center.as_ref().is_some_and(|c| c.marks.is_empty())) => Some(i.asset),
                 _ => None,
             })
             .collect();
@@ -2587,6 +2637,14 @@ impl Project {
     }
 
     /// Range une image dans le projet. La même n'y est qu'une fois.
+    /// Garde un style de couleurs, et donne son numéro.
+    pub fn keep_lut(&mut self, c: Cube) -> u64 {
+        let id = c.id();
+        self.luts.entry(id).or_insert_with(|| Arc::new(c));
+        crate::grade::cube::meet(&self.luts);
+        id
+    }
+
     pub fn keep_asset(&mut self, a: Arc<Asset>) -> u64 {
         if let Some((id, _)) = self.assets.iter().find(|(_, x)| Arc::ptr_eq(x, &a)) {
             return *id;
@@ -2670,6 +2728,15 @@ impl Project {
         self.videos.retain(|id, _| used.contains(id));
         let sounds = &self.sounds;
         self.audios.retain(|id, _| sounds.iter().any(|s| s.audio == *id));
+        let mut styles = BTreeSet::new();
+        self.layers().for_each(|l| l.each_grade(&mut |g| styles.extend(g.luts())));
+        crate::grade::cube::meet(&self.luts);
+        self.luts.retain(|id, _| styles.contains(id));
+        for id in styles {
+            if let Some(c) = crate::grade::cube::met(id) {
+                self.luts.entry(id).or_insert(c);
+            }
+        }
         let known = |of: &Source| match of {
             Source::Video(id) => self.videos.contains_key(id),
             Source::Sound(id) => self.audios.contains_key(id),

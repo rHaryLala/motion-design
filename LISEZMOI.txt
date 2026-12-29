@@ -56,7 +56,7 @@ POUR COMMENCER
 TU CONNAIS PREMIERE PRO OU AFTER EFFECTS ?
 Les touches que tu connais marchent ici : C et V pour la lame et la sélection, Ctrl+K pour couper, Q et W pour rogner,
 J K L pour lire ; P, S, R, T pour montrer un réglage, F9 pour adoucir une image clé, [ et ] pour déplacer un calque.
-Le bouton « ? » a une page pour chacun des deux : ce que tu cherches, et où c'est ici.
+Le bouton « ? » a une page pour chacun, et une pour DaVinci Resolve : ce que tu cherches, et où c'est ici.
 La touche S ne coupe plus : elle montre « Échelle », comme dans After Effects.
 
 LA TIMELINE
@@ -300,6 +300,22 @@ S'il reste une trace, repeins-la : les traits s'ajoutent. Sous la vidéo, la bar
 Ta vidéo d'origine n'est jamais modifiée : « Tout remettre », à droite, la ramène. L'export attend que ce soit fini.
 Pour un bon résultat : une zone petite, et une caméra qui bouge un peu. Un grand objet devant un décor compliqué
 laisse des traces. Sur une photo, le logiciel invente ce qui manque d'après le décor autour : vérifie de près.
+
+L'ÉTALONNAGE (LES COULEURS)
+Clique sur « Étalonnage », tout en haut. L'image passe en grand ; « Montage » ramène à la timeline.
+- Le plus simple : onglet « Styles », clique sur une vignette, puis baisse « Force du style » si c'est trop.
+- « Bases » : exposition, contraste, température… « Pipette du blanc », puis un clic sur un mur ou une chemise blanche,
+  retire la dominante jaune ou bleue.
+- « Roues » et « Courbes » : pour aller plus loin, comme dans DaVinci Resolve.
+- « Couleur visée » : la pipette choisit une couleur, et la correction ne touche plus qu'elle. Peau, Ciel et Verdure sont prêts.
+- « Zones » : la correction n'agit que dans un rond, un rectangle, un dégradé, un tracé à la main, sur le sujet,
+  l'arrière-plan, ou ce que tu peins. « Suivre ce qu'il y a dessous » l'attache à un visage ou à un objet qui bouge.
+- « Finition » : netteté, halo, grain de pellicule, bords assombris.
+- À gauche, les corrections s'ajoutent l'une après l'autre ; l'œil en coupe une, le pourcentage dit sa force.
+- « Copier » et « Coller » portent l'étalonnage d'un clip à l'autre. « Assortir à… » imite les couleurs d'un autre clip.
+- À droite, les instruments. Une phrase te prévient quand des détails se perdent dans le noir ou dans le blanc.
+- « Calque d'étalonnage », dans « Éléments » : il change d'un coup tout ce qui est sur les pistes plus basses.
+- Double-clic sur le nom d'un réglage : il revient à zéro. Échap ferme ce que tu fais, puis l'espace.
 
 SUPPRIMER LE FOND
 Glisse l'effet « Supprimer le fond » sur une photo ou une vidéo, ou choisis « Supprimer » à droite, dans « Fond ».

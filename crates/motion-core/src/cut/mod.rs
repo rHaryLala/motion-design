@@ -24,6 +24,8 @@ pub enum CutMode {
     Auto,
     /// Une couleur unie est retirée.
     Key,
+    /// Rien n'est gardé, sauf ce qui est peint.
+    Paint,
 }
 
 /// Ce qu'on retire d'une photo ou d'une vidéo.
@@ -120,6 +122,7 @@ pub fn bare(img: &Pixmap, mask: Option<&Mask>, cut: &Cut) -> Pixmap {
     match (cut.mode, mask) {
         (CutMode::Auto, Some(m)) => auto(&mut out, m, cut.edge),
         (CutMode::Key, _) => key(&mut out, cut),
+        (CutMode::Paint, _) => out.fill(tiny_skia::Color::TRANSPARENT),
         _ => {}
     }
     out

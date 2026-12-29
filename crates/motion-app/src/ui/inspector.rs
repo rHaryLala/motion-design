@@ -32,6 +32,8 @@ pub(super) struct At {
 enum Act {
     /// Rejouer la transition.
     Joined,
+    /// Passer dans l'espace d'étalonnage.
+    Colors,
     Apply(Drag),
     Mount(Option<MountStyle>),
     Replace,
@@ -445,6 +447,16 @@ fn layer(app: &mut App, ui: &mut Ui) {
             }
             return;
         }
+        if let Kind::Adjust(g) = &mut l.kind {
+            section(ui, "Étalonnage", |ui| {
+                ui.label(weak("Il change les couleurs de tout ce qui est sur les pistes plus basses, le temps de sa barre.").size(12.0));
+                if grading(ui, Some(g)) {
+                    act = Some(Act::Colors);
+                }
+            });
+            section(ui, "Place", |ui| anum(ui, "Opacité", &mut l.opacity, at, 0.0..=100.0, 100.0, " %"));
+            return;
+        }
         key_section(ui, &mut l, at, app.frame_len());
         match film::panel(app, ui, &mut l, at) {
             None => {}
@@ -455,7 +467,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             Some(film::Ask::Apply(d)) => act = Some(Act::Apply(d)),
         }
         match &mut l.kind {
-            Kind::Pass(_) | Kind::Camera(_) | Kind::Ground => {}
+            Kind::Pass(_) | Kind::Camera(_) | Kind::Ground | Kind::Adjust(_) => {}
             Kind::Block(b) => {
                 section(ui, "Bloc", |ui| {
                     let n = b.layers.len();
@@ -586,6 +598,11 @@ fn layer(app: &mut App, ui: &mut Ui) {
                 if i.video.is_some() {
                     section(ui, "Stabiliser", |ui| steadied(app, ui, &before, i));
                 }
+                section(ui, "Étalonnage", |ui| {
+                    if grading(ui, i.grade.as_deref_mut()) {
+                        act = Some(Act::Colors);
+                    }
+                });
                 section(ui, "Garder au centre", |ui| centered(app, ui, &before, i, &mut act));
                 section(ui, "Effacer au pinceau", |ui| erased(app, ui, i, &mut act));
                 section(ui, "Fond", |ui| background(app, ui, i, &sw, &mut act));
@@ -689,6 +706,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
         Some(Act::Apply(d)) => app.drop_on(before.id, d),
         Some(Act::See(a, b)) => app.preview(a, b),
         Some(Act::Joined) => app.show_join(Hook::Enter(before.id)),
+        Some(Act::Colors) => app.grade_space(true),
         Some(Act::Voice) => app.open_voice(None),
         Some(Act::Open) => app.open_block(before.id),
         Some(Act::Unmerge) => app.unmerge(),
@@ -741,6 +759,19 @@ fn mount(ui: &mut Ui, i: &mut ImageProps, picture: Option<(f32, f32)>, at: At, s
     }
 }
 
+/// Résumé d'un étalonnage. Vrai si on veut le régler.
+fn grading(ui: &mut Ui, g: Option<&mut motion_core::Grade>) -> bool {
+    if let Some(g) = g.filter(|g| !g.is_empty()) {
+        let n = g.steps.len();
+        let s = if n > 1 { "s" } else { "" };
+        let mut on = g.on;
+        if switch(ui, &format!("{n} correction{s}"), &mut on) {
+            g.on = on;
+        }
+    }
+    wide_button(ui, "Régler les couleurs")
+}
+
 /// Ce qu'on retire d'une photo ou d'une vidéo.
 fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mut Option<Act>) {
     let mut mode = i.cut.mode;
@@ -762,7 +793,7 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
         });
     }
     match i.cut.mode {
-        CutMode::Keep => return,
+        CutMode::Keep | CutMode::Paint => return,
         CutMode::Auto => {
             let fault = photo.and_then(|a| a.mask_error()).or_else(|| film.and_then(|v| v.people_error()));
             if let Some(e) = fault {

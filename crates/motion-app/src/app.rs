@@ -11,7 +11,7 @@ use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, export, help, home, inspector, library, power, retouch, sounds, stage, timeline, update, voice};
+use crate::ui::{captions, color, export, help, home, inspector, library, power, retouch, sounds, stage, timeline, update, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -65,6 +65,10 @@ struct Apart {
 enum FileMsg {
     /// La boîte de dialogue est refermée, avec ou sans choix.
     Closed,
+    /// Un style de couleurs lu.
+    Cube(Result<motion_core::grade::Cube, String>),
+    /// Ce qui s'est passé, à dire.
+    Told(Result<String, String>),
     Open(PathBuf),
     Save(PathBuf),
     /// Image ou vidéo, calque à remplacer, et sinon endroit où la poser.
@@ -227,6 +231,10 @@ pub struct App {
     pub player: Player,
     pub thumbs: Thumbs,
     pub stage: stage::State,
+    pub color: color::State,
+    /// Zone d'étalonnage à peindre, ou forme qui doit suivre, demandées par les outils.
+    pub brush_zone: Option<(u64, usize)>,
+    pub follow_zone: Option<(u64, usize, usize)>,
     pub library: library::State,
     pub timeline: timeline::State,
     pub tap: sounds::Tap,
@@ -351,6 +359,9 @@ impl App {
             player: Player::new(),
             thumbs: Default::default(),
             stage: Default::default(),
+            color: Default::default(),
+            brush_zone: None,
+            follow_zone: None,
             library: Default::default(),
             timeline: Default::default(),
             tap: Default::default(),
@@ -409,6 +420,7 @@ impl App {
     // ------------------------------------------------------------ documents
 
     pub fn start(&mut self, p: Project, path: Option<PathBuf>) {
+        (self.color.open, self.brush_zone, self.follow_zone) = (false, None, None);
         self.settle_keep();
         self.keep = keep::State::of(&p, path.as_deref());
         self.engine.close();
@@ -456,13 +468,13 @@ impl App {
             smudged.iter().for_each(|(a, w)| a.seek_wipe(w));
         }
         // Une couleur unie ne demande rien d'avance, sauf si des coups de pinceau doivent suivre.
-        let slow = |c: &motion_core::Cut| c.mode == CutMode::Auto || c.mode == CutMode::Key && !c.touches.is_empty();
-        let slow = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && slow(&i.cut));
+        let slow = |c: &motion_core::Cut| c.mode == CutMode::Auto || matches!(c.mode, CutMode::Key | CutMode::Paint) && !c.touches.is_empty();
+        let slow = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.cuts().any(slow));
         let films = p.layers().any(slow);
         // La fenêtre de retouche demande elle-même tout le passage qu'elle montre.
         let free = !down && self.retouch.is_none();
         let film = |l: &Layer, f: fn(&ImageProps) -> bool| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && f(i));
-        let ties = p.layers().any(|l| l.follow.is_some() || film(l, |i| i.center.is_some()));
+        let ties = p.layers().any(|l| l.follow.is_some() || film(l, |i| i.center.is_some() || i.grade.as_ref().is_some_and(|g| g.marks().next().is_some())));
         let shaky = p.layers().any(|l| film(l, |i| i.steady.is_some()));
         let wipes = p.layers().any(|l| film(l, |i| i.wipe.as_ref().is_some_and(|w| !w.is_idle())));
         if free && (films || ties || wipes || shaky || self.cut_for.is_some()) && self.cut_for.as_ref() != Some(p) {
@@ -1575,6 +1587,9 @@ impl App {
                     // Dialogue annulé : on oublie l'action qui attendait l'enregistrement.
                     self.after_save = None;
                 }
+                FileMsg::Cube(Ok(c)) => self.add_cube(c),
+                FileMsg::Cube(Err(e)) | FileMsg::Told(Err(e)) => self.fail(e),
+                FileMsg::Told(Ok(s)) => self.say(s),
                 FileMsg::Open(p) => self.leave(Next::Open(p)),
                 FileMsg::Save(p) => self.save_to(p),
                 FileMsg::ExportTo(p) => self.export.path = Some(p),
@@ -1742,6 +1757,10 @@ impl App {
         Panel::top("barre").exact_size(48.0).frame(side.inner_margin(Margin::symmetric(12, 0))).show(ui, |ui| {
             self.topbar(ui);
         });
+        if self.color.open {
+            color::show(self, ui);
+            return self.zone_asks();
+        }
         Panel::bottom("timeline")
             .resizable(true)
             .default_size(350.0)
@@ -1761,6 +1780,51 @@ impl App {
             .frame(side)
             .show(ui, |ui| inspector::show(self, ui));
         CentralPanel::no_frame().frame(Frame::new().fill(BG)).show(ui, |ui| stage::show(self, ui));
+    }
+
+    /// Ce que les outils d'étalonnage demandent à ce qui les entoure.
+    fn zone_asks(&mut self) {
+        if let Some((id, step)) = self.brush_zone.take() {
+            self.play = None;
+            self.doc.commit();
+            match retouch::State::zone(self, id, step) {
+                Ok(s) => (self.retouch, self.cut_for, self.dialog) = (Some(s), None, Dialog::Retouch),
+                Err(why) => self.fail(why),
+            }
+        }
+        if let Some((id, step, shape)) = self.follow_zone.take()
+            && let Err(why) = self.doc.follow_shape(id, step, shape, self.time)
+        {
+            self.fail(why);
+        }
+    }
+
+    /// Choisit un style de couleurs fait pour un autre logiciel.
+    pub fn ask_cube(&mut self) {
+        self.ask(|d, tx| {
+            let d = d.set_title("Choisir un style").add_filter("Style de couleurs", &["cube", "CUBE"]);
+            if let Some(p) = d.pick_file() {
+                let name = p.file_stem().map_or_else(|| "Style".into(), |s| s.to_string_lossy().into_owned());
+                let read = std::fs::metadata(&p).map_err(|e| e.to_string()).and_then(|m| {
+                    if m.len() > 40 << 20 { Err("ce fichier est trop gros pour un style".into()) } else { std::fs::read(&p).map_err(|e| e.to_string()) }
+                });
+                let c = read.map_err(|e| format!("Impossible d'ouvrir ce style : {e}")).and_then(|b| motion_core::grade::Cube::read(&name, &String::from_utf8_lossy(&b)));
+                _ = tx.send(FileMsg::Cube(c));
+            }
+        });
+    }
+
+    pub fn save_cube(&mut self, g: &motion_core::Grade) {
+        let (g, p) = (g.clone(), self.doc.project.clone());
+        let name = format!("{}.cube", file_name(&format!("{} - couleurs", p.name)));
+        self.ask(move |d, tx| {
+            if let Some(to) = d.set_title("Enregistrer ce style").add_filter("Style de couleurs", &["cube"]).set_file_name(name).save_file() {
+                let to = to.with_extension("cube");
+                let title = to.file_stem().map_or_else(|| "Style".into(), |s| s.to_string_lossy().into_owned());
+                let r = std::fs::write(&to, crate::grade::as_cube(&title, &g, &p).text());
+                _ = tx.send(FileMsg::Told(r.map(|_| "Style enregistré.".into()).map_err(|e| format!("Enregistrement impossible : {e}"))));
+            }
+        });
     }
 
     fn topbar(&mut self, ui: &mut Ui) {
@@ -1787,6 +1851,14 @@ impl App {
                 self.doc.redo();
                 self.seek(self.time);
             }
+            ui.add_space(8.0);
+            ui.scope(|ui| {
+                ui.set_max_width(190.0);
+                let mut on = self.color.open;
+                if segmented(ui, &mut on, &[(false, "Montage"), (true, "Étalonnage")]) {
+                    self.grade_space(on);
+                }
+            });
             ui.add_space(8.0);
             let now = self.doc.aspect();
             let label = Aspect::ALL.iter().find(|a| a.0 == now).map_or("Format", |a| a.1);
@@ -2269,8 +2341,9 @@ impl App {
             let whole = whole.or(self.stage.aside().map(|id| self.doc.without(id)));
             // Pour montrer un sujet, il faut voir toute son image, et elle seule.
             let whole = whole.or(self.stage.star.and_then(|s| self.doc.laid_out(s.0)));
+            let whole = whole.or_else(|| self.grading_view());
             let shown = whole.as_ref().unwrap_or(&self.doc.project);
-            self.engine.update(shown, self.time, playing, calm, self.stage.pixels.max(16), range);
+            self.engine.update(shown, self.time, playing, calm, self.stage.pixels.max(16), range, self.color.show());
             if playing {
                 ctx.request_repaint();
             }

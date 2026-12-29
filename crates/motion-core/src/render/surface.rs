@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// Comment une image change un pochoir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum How {
+    /// Tout prendre.
+    Fill,
+    /// L'inverse.
+    Flip,
+    Add,
+    Cut,
+    Keep,
+}
+
 pub(super) trait Surface: Sized {
     fn width(&self) -> u32;
     fn height(&self) -> u32;
@@ -29,6 +41,13 @@ pub(super) trait Surface: Sized {
     fn enlarge(&mut self, small: &mut Self, from: (i32, i32), f: usize, place: (i32, i32, u32, u32), opacity: f32);
     /// Un fond, qui remplace tout.
     fn back(&mut self, f: &Fill, t: f64);
+    /// Passe les couleurs par des tables, chacune partout ou dans une des quatre zones d'un pochoir (vrai : hors d'elle).
+    fn grade(&mut self, stages: &[(Arc<crate::grade::Table>, Option<(usize, bool)>)], masks: Option<&mut Self>);
+    /// Éloigne la lumière de celle d'une copie floue, ou l'en rapproche.
+    fn sharpen(&mut self, soft: &mut Self, k: f32);
+    fn speckle(&mut self, amount: f32, cell: f32, seed: u32);
+    /// Change une des quatre zones de ce pochoir selon l'opacité d'une image posée en `at`.
+    fn stencil(&mut self, lane: usize, src: Option<&mut Self>, at: (i32, i32), how: How);
     /// Un geste que seul le processeur sait faire.
     fn cpu(&mut self, f: &mut dyn FnMut(&mut Pixmap));
 }
@@ -100,6 +119,18 @@ impl Surface for Pixmap {
     }
     fn back(&mut self, f: &Fill, t: f64) {
         background(self, f, t)
+    }
+    fn grade(&mut self, stages: &[(Arc<crate::grade::Table>, Option<(usize, bool)>)], masks: Option<&mut Pixmap>) {
+        grading::dye(self, stages, masks.as_deref())
+    }
+    fn sharpen(&mut self, soft: &mut Pixmap, k: f32) {
+        grading::sharpen(self, soft, k)
+    }
+    fn speckle(&mut self, amount: f32, cell: f32, seed: u32) {
+        grading::speckle(self, amount, cell, seed)
+    }
+    fn stencil(&mut self, lane: usize, src: Option<&mut Pixmap>, at: (i32, i32), how: How) {
+        grading::mark(self, lane, src.as_deref(), at, how)
     }
     fn cpu(&mut self, f: &mut dyn FnMut(&mut Pixmap)) {
         f(self)

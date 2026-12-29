@@ -1,6 +1,7 @@
 pub mod camera;
 pub mod captions;
 mod care;
+pub mod color;
 pub mod export;
 pub mod field;
 pub mod film;

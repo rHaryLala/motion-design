@@ -15,6 +15,8 @@ pub const SIDE: u32 = 1800;
 
 pub struct State {
     layer: u64,
+    /// Correction de l'étalonnage dont on peint la zone, plutôt que la découpe du calque.
+    step: Option<usize>,
     /// Photo à la taille de travail, et sa découpe avant le pinceau.
     pub photo: Pixmap,
     pub bare: Pixmap,
@@ -44,17 +46,38 @@ pub struct State {
 impl State {
     /// Rien si le calque n'est pas une image découpée, prête à être retouchée.
     pub fn new(app: &App, layer: u64) -> Option<State> {
-        if let Some((v, c, passage)) = app.doc.footage(layer) {
+        let c = app.doc.picture(layer).map(|x| x.1).or(app.doc.footage(layer).map(|x| x.1))?.clone();
+        State::cutting(app, layer, &c)
+    }
+
+    /// Pour peindre où agit une correction de l'étalonnage.
+    pub fn zone(app: &App, layer: u64, step: usize) -> Result<State, &'static str> {
+        const LATE: &str = "Le sujet n'est pas encore trouvé : attends un instant";
+        let g = app.doc.grade_of(layer);
+        let c = g.steps.get(step).and_then(|s| s.zone.who.as_ref()).ok_or("Cette correction agit partout")?;
+        if app.doc.footage(layer).is_some_and(|f| f.0.is_lost()) {
+            return Err("Retrouve d'abord le fichier de cette vidéo, dans le montage");
+        }
+        let mut s = State::cutting(app, layer, c).ok_or(LATE)?;
+        s.step = Some(step);
+        Ok(s)
+    }
+
+    fn cutting(app: &App, layer: u64, c: &motion_core::Cut) -> Option<State> {
+        if let Some((v, _, passage)) = app.doc.footage(layer) {
             let t = app.doc.footage_at(layer, app.time)?;
-            let (reel, r) = Reel::new(v, Some(c), passage, t, &light_dir(), &app.ctx).filter(|_| !c.is_none())?;
+            if c.mode == motion_core::CutMode::Keep {
+                return None;
+            }
+            let (reel, r) = Reel::new(v, Some(c), passage, t, &light_dir(), &app.ctx)?;
             let mut s = State::of(layer, r.photo, r.bare);
             (s.paint, s.touches, s.reel) = (r.paint, c.touches.clone(), Some(reel));
             return Some(s);
         }
-        let (a, c) = app.doc.picture(layer)?;
+        let (a, _) = app.doc.picture(layer)?;
         let mask = match c.mode {
             motion_core::CutMode::Keep => return None,
-            motion_core::CutMode::Key => None,
+            motion_core::CutMode::Key | motion_core::CutMode::Paint => None,
             motion_core::CutMode::Auto => Some(a.mask_ready()?),
         };
         let photo = small(a);
@@ -92,6 +115,7 @@ impl State {
     pub fn of(layer: u64, photo: Pixmap, bare: Pixmap) -> State {
         State {
             layer,
+            step: None,
             paint: Paint::new(photo.width() as usize, photo.height() as usize),
             photo,
             bare,
@@ -289,6 +313,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     });
     if rev != s.rev {
         match s.wipe() {
+            _ if s.step.is_some() => app.doc.set_zone_touches(s.layer, s.step.unwrap(), s.touches.clone()),
             Some(w) => app.doc.set_wipe(s.layer, w),
             None => app.doc.set_touches(s.layer, s.touches.clone()),
         }
@@ -310,7 +335,7 @@ fn tools(ui: &mut Ui, s: &mut State) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let rub = s.rub.is_some();
-        ui.label(strong(if rub { "Effacer au pinceau" } else { "Retoucher la découpe" }, 17.0));
+        ui.label(strong(if rub { "Effacer au pinceau" } else if s.step.is_some() { "Peindre la zone" } else { "Retoucher la découpe" }, 17.0));
         ui.add_space(8.0);
         ui.scope(|ui| {
             ui.set_max_width(190.0);

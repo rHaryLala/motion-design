@@ -191,7 +191,7 @@ impl App {
             if free {
                 self.new_step(Some(d));
             }
-            self.perform(d);
+            if self.color.open { self.perform_grading(d) } else { self.perform(d) }
         }
         if busy {
             return;
@@ -207,6 +207,14 @@ impl App {
         });
         if free && (cut || paste || copy) {
             self.new_step(None);
+        }
+        if self.color.open {
+            if copy {
+                self.copy_grade();
+            } else if paste {
+                self.paste_grade();
+            }
+            return;
         }
         if copy || cut {
             self.copy(ctx);
@@ -306,6 +314,17 @@ impl App {
             Do::Lower(far) => self.doc.stack(false, far),
             Do::Rename => self.timeline.rename(&self.doc),
             Do::Zoom(k) => self.timeline.zoom_by = Some(k),
+        }
+    }
+
+    /// Dans l'étalonnage, la timeline ne se voit pas : aucune touche ne doit y couper ou déplacer quelque chose.
+    fn perform_grading(&mut self, d: Do) {
+        match d {
+            Do::Save | Do::SaveAs | Do::Open | Do::Export | Do::Undo | Do::Redo | Do::Toggle | Do::Back | Do::Stop | Do::Forward | Do::Start | Do::End | Do::Frames(_) => self.perform(d),
+            Do::Arrow(x, _) if x != 0.0 => self.perform(Do::Frames(x as f64)),
+            Do::Leave => self.leave_grading(),
+            Do::Delete => self.erase_shape(),
+            _ => {}
         }
     }
 

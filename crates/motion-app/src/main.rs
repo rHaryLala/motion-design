@@ -6,6 +6,7 @@ mod app;
 mod camera;
 mod doc;
 mod engine;
+mod grade;
 mod hear;
 mod journey;
 mod join;

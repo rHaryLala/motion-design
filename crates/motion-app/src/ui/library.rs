@@ -151,6 +151,7 @@ fn elements(app: &mut App, ui: &mut Ui) {
     imports(app, ui);
     group(app, ui, templates::GROUPS[0], &[Drag::Element(Element::Logo)]);
     group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Label, Element::Ticker].map(Drag::Element));
+    group(app, ui, "Couleurs", &[Drag::Element(Element::Adjust)]);
     let names: Vec<Drag> = BannerStyle::ALL.iter().map(|b| Drag::Element(Element::Banner(b.0))).collect();
     group(app, ui, "Bandeaux de nom", &names);
     for (name, detail) in [("Formes", false), ("Détails d'affiche", true)] {
@@ -735,6 +736,22 @@ fn filmed(p: Project, m: Option<Move>) -> Project {
     d.project
 }
 
+/// Un paysage, à moitié étalonné.
+fn coloured(mut p: Project) -> Project {
+    let [land, _] = templates::pair().map(|a| p.keep_asset(a));
+    let (w, h) = (p.width as f32, p.height as f32);
+    let size = p.assets[&land].image.width() as f32 / p.assets[&land].image.height() as f32;
+    let hh = h.max(w / size);
+    let mut l = motion_core::Layer::new(2, "photo", Kind::Image(motion_core::ImageProps::new(land, motion_core::vec2(hh * size, hh))), 0.0, 9.0);
+    l.pos = motion_core::vec2(w / 2.0, h / 2.0).into();
+    let mut g = motion_core::grade::looks::LOOKS[10].grade();
+    g.steps[0].zone.shapes = vec![motion_core::grade::Shape { at: motion_core::vec2(0.75, 0.5), size: motion_core::vec2(0.25, 0.6), soft: 0.0, ..motion_core::grade::Shape::new(motion_core::grade::ShapeKind::Box) }];
+    let a = motion_core::Layer::new(3, "couleurs", Kind::Adjust(Box::new(g)), 0.0, 9.0);
+    p.scenes[0].layers.extend([l, a]);
+    p.next_id = 4;
+    p
+}
+
 /// Dans la vignette d'une transition : ce qu'on voit avant, et après.
 const LEAD: f64 = 0.45;
 
@@ -794,6 +811,9 @@ fn demo(item: Drag) -> Project {
     if let Drag::Pass(k) = item {
         return joined(p, k);
     }
+    if item == Drag::Element(Element::Adjust) {
+        return coloured(p);
+    }
     let mut d = Doc::new(p, None);
     let photo = matches!(item, Drag::Effect(Effect::Print | Effect::Mono | Effect::Cutout));
     let el = match item {
@@ -808,7 +828,7 @@ fn demo(item: Drag) -> Project {
     let fixed = matches!(item, Drag::Element(_));
     let l = d.layer_mut().unwrap();
     match &mut l.kind {
-        Kind::Ground | Kind::Camera(_) => {}
+        Kind::Ground | Kind::Camera(_) | Kind::Adjust(_) => {}
         Kind::Text(t) if !fixed => {
             t.text = "Abc".into();
             t.size = 130.0;

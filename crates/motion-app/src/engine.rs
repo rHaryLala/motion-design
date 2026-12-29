@@ -66,6 +66,8 @@ struct State {
     later: Vec<(ThumbJob, Vec<Want>)>,
     done: Vec<(String, ColorImage)>,
     paused: bool,
+    /// Zone d'étalonnage à montrer.
+    show: Option<(u64, usize)>,
     /// Bras qui peuvent préparer d'avance à l'arrêt : le reste de l'ordinateur en a besoin aussi.
     spare: usize,
     quit: bool,
@@ -280,9 +282,14 @@ impl Engine {
 
     /// À appeler à chaque image de l'interface.
     #[allow(clippy::too_many_arguments)]
-    pub fn update(&self, p: &Project, t: f64, playing: bool, calm: bool, width: u32, fill: Range<f64>) {
+    pub fn update(&self, p: &Project, t: f64, playing: bool, calm: bool, width: u32, fill: Range<f64>, show: Option<(u64, usize)>) {
         let mut s = lock(&self.shared);
         s.set_project(p);
+        if s.show != show {
+            s.show = show;
+            s.cache.clear();
+            s.rev += 1;
+        }
         s.refine();
         let fps = preview_fps(p) as f64;
         let long = p.width.max(p.height) as f32 / p.width as f32;
@@ -346,8 +353,8 @@ impl Drop for Engine {
     }
 }
 
-fn draw(p: &Project, t: f64, width: u32, quality: Quality) -> (ColorImage, Vec<Want>) {
-    let o = Options { quality, ..Options::fit(p, width) };
+pub fn draw(p: &Project, t: f64, width: u32, quality: Quality, show: Option<(u64, usize)>) -> (ColorImage, Vec<Want>) {
+    let o = Options { quality, show, ..Options::fit(p, width) };
     _ = wanted();
     // Une erreur de dessin ne doit pas faire tomber l'application et le travail en cours.
     let pm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(p, t, &o)));
@@ -372,11 +379,11 @@ fn work(shared: &Shared, ctx: &egui::Context) {
             Some(Task::Frame { rev, frame, full }) => {
                 s.busy.insert((rev, frame, full));
                 let p = s.project.clone().unwrap();
-                let width = if full { s.fine } else { s.fast };
+                let (width, show) = (if full { s.fine } else { s.fast }, s.show);
                 drop(s);
                 let t = frame as f64 / preview_fps(&p) as f64;
                 let q = if full { Quality::Full } else { Quality::Draft };
-                let (img, want) = draw(&p, t, width, q);
+                let (img, want) = draw(&p, t, width, q, show);
                 s = lock(shared);
                 s.finish(rev, frame, full, Arc::new(img), want);
                 ctx.request_repaint();
@@ -384,7 +391,7 @@ fn work(shared: &Shared, ctx: &egui::Context) {
             Some(Task::Thumb(i)) => {
                 let j = s.thumbs.remove(i).unwrap();
                 drop(s);
-                let (img, want) = draw(&j.project, j.t, j.width, Quality::Draft);
+                let (img, want) = draw(&j.project, j.t, j.width, Quality::Draft, None);
                 s = lock(shared);
                 s.done.push((j.key.clone(), img));
                 if !want.is_empty() {
@@ -553,7 +560,7 @@ mod tests {
                     v.progress(), s.rough.len(), s.busy.len(), s.cache.keys()
                 );
             }
-            e.update(&p, t, false, true, width, 0.0..2.0);
+            e.update(&p, t, false, true, width, 0.0..2.0, None);
             std::thread::sleep(std::time::Duration::from_millis(10));
             let s = lock(&e.shared);
             if v.progress().is_none() && s.rough.is_empty() && s.busy.is_empty()
@@ -562,7 +569,7 @@ mod tests {
                 break i.clone();
             }
         };
-        let want = draw(&p, t, last.width() as u32, Quality::Draft).0;
+        let want = draw(&p, t, last.width() as u32, Quality::Draft, None).0;
         assert_eq!(*last, want);
         _ = std::fs::remove_dir_all(dir);
     }

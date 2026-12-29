@@ -267,6 +267,18 @@ impl Project {
         for (id, q) in self.chased(times.iter().copied()) {
             out.entry(id).or_default().push(q);
         }
+        // Les formes d'un étalonnage qui suivent un objet : chacune sur les passages où on la voit.
+        let mut shapes: BTreeMap<*const Vec<Mark>, (u64, f64, f64, &Vec<Mark>)> = BTreeMap::new();
+        self.each_shot(times.iter().copied(), |_, i, v, shot| {
+            for m in i.grade.iter().flat_map(|g| g.marks()) {
+                let end = shot.t + 1.1 / v.rate();
+                let u = shapes.entry(m).or_insert((i.asset, shot.t, end, m));
+                (u.1, u.2) = (u.1.min(shot.t), u.2.max(end));
+            }
+        });
+        for (id, from, to, marks) in shapes.into_values() {
+            out.entry(id).or_default().push(Quest { marks: marks.clone(), from, to });
+        }
         if self.layers().all(|l| l.follow.is_none()) {
             return out;
         }

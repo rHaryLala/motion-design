@@ -304,3 +304,104 @@ fn photo(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     dst[k] = sane(c * m + open(dst[k]) * (1.0 - c.w * m / 255.0));
 }
+
+// Copie. 0 : pixels, 1 : où, 2 : 1 pour vider. Seulement des rangées de 1024 groupes.
+@compute @workgroup_size(256)
+fn join(@builtin(global_invocation_id) g: vec3<u32>) {
+    let i = g.y * 262144u + g.x;
+    if i >= p[0] { return; }
+    dst[p[1] + i] = select(src[i], 0u, p[2] == 1u);
+}
+
+// Trois valeurs de seize bits d'une table : ce que devient une couleur.
+fn entry(i: u32) -> vec3<f32> {
+    let a = src[i * 2u];
+    return vec3<f32>(f32(a & 65535u), f32(a >> 16u), f32(src[i * 2u + 1u] & 65535u));
+}
+fn look(c: vec3<f32>, start: u32) -> vec3<f32> {
+    let u = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * 64.0;
+    let i = min(vec3<u32>(u), vec3<u32>(63u));
+    let t = u - vec3<f32>(i);
+    let base = start + i.x + i.y * 65u + i.z * 4225u;
+    let step = vec3<u32>(1u, 65u, 4225u);
+    var o = vec3<u32>(2u, 1u, 0u);
+    if t.x >= t.y {
+        if t.y >= t.z { o = vec3<u32>(0u, 1u, 2u); }
+        else if t.x >= t.z { o = vec3<u32>(0u, 2u, 1u); }
+        else { o = vec3<u32>(2u, 0u, 1u); }
+    } else if t.y >= t.z {
+        if t.x >= t.z { o = vec3<u32>(1u, 0u, 2u); }
+        else { o = vec3<u32>(1u, 2u, 0u); }
+    }
+    let a = t[o.x];
+    let b = t[o.y];
+    let z = t[o.z];
+    return (entry(base) * (1.0 - a) + entry(base + step[o.x]) * (a - b) + entry(base + step[o.x] + step[o.y]) * (b - z) + entry(base + 4291u) * z) / 65535.0;
+}
+
+// Étalonnage. 0,1 : taille, 2 : nombre d'étapes, puis pour chacune : début de sa table, zone (4 : aucune), hors d'elle.
+// Le pochoir est à la suite de l'image.
+@compute @workgroup_size(8, 8)
+fn cook(@builtin(global_invocation_id) g: vec3<u32>) {
+    if g.x >= p[0] || g.y >= p[1] { return; }
+    let i = g.y * p[0] + g.x;
+    let v = open(dst[i]);
+    if v.w == 0.0 { return; }
+    var c = v.xyz / v.w;
+    for (var s = 0u; s < p[2]; s++) {
+        var k = 1.0;
+        let lane = p[4u + s * 3u];
+        if lane < 4u {
+            k = f32((dst[p[0] * p[1] + i] >> (lane * 8u)) & 255u) / 255.0;
+            if p[5u + s * 3u] == 1u { k = 1.0 - k; }
+        }
+        if k > 0.0 { c += (look(c, p[3u + s * 3u]) - c) * k; }
+    }
+    dst[i] = shut(vec4<f32>(c * v.w, v.w));
+}
+
+fn light(c: vec4<f32>) -> f32 { return dot(c.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)) / c.w; }
+
+// Netteté. 0,1 : taille, 2 : force ; `src` : la copie floue.
+@compute @workgroup_size(8, 8)
+fn sharpen(@builtin(global_invocation_id) g: vec3<u32>) {
+    if g.x >= p[0] || g.y >= p[1] { return; }
+    let i = g.y * p[0] + g.x;
+    let d = open(dst[i]);
+    let s = open(src[i]);
+    if d.w == 0.0 || s.w == 0.0 { return; }
+    let by = f(2u) * (light(d) - light(s)) * d.w;
+    dst[i] = shut(vec4<f32>(clamp(d.xyz + by, vec3<f32>(0.0), vec3<f32>(d.w)), d.w));
+}
+
+// Grain. 0,1 : taille, 2 : force, 3 : côté d'un grain, 4,5 : hasard de cette image.
+@compute @workgroup_size(8, 8)
+fn speckle(@builtin(global_invocation_id) g: vec3<u32>) {
+    if g.x >= p[0] || g.y >= p[1] { return; }
+    let i = g.y * p[0] + g.x;
+    let d = open(dst[i]);
+    if d.w == 0.0 { return; }
+    let u = u32(f32(g.x) / f(3u)) + p[4];
+    let v = u32(f32(g.y) / f(3u)) + p[5];
+    let l = light(d);
+    let n = (noise(u, v) + noise(u + 31u, v + 17u)) * f(2u) * (0.35 + 2.6 * l * (1.0 - l)) * d.w / 255.0;
+    dst[i] = shut(vec4<f32>(clamp(d.xyz + n, vec3<f32>(0.0), vec3<f32>(d.w)), d.w));
+}
+
+// Pochoir. 0,1 : taille, 2 : décalage de la zone, 3 : geste, 4,5 : place de l'image, 6,7 : sa taille.
+@compute @workgroup_size(8, 8)
+fn mark(@builtin(global_invocation_id) g: vec3<u32>) {
+    if g.x >= p[0] || g.y >= p[1] { return; }
+    let i = g.y * p[0] + g.x;
+    let d = (dst[i] >> p[2]) & 255u;
+    let x = i32(g.x) - n(4u);
+    let y = i32(g.y) - n(5u);
+    var s = 0u;
+    if x >= 0 && y >= 0 && x < n(6u) && y < n(7u) { s = src[u32(y) * p[6] + u32(x)] >> 24u; }
+    var o = 255u;
+    if p[3] == 1u { o = 255u - d; }
+    if p[3] == 2u { o = 255u - ((255u - d) * (255u - s) + 127u) / 255u; }
+    if p[3] == 3u { o = (d * (255u - s) + 127u) / 255u; }
+    if p[3] == 4u { o = (d * s + 127u) / 255u; }
+    dst[i] = (dst[i] & ~(255u << p[2])) | (o << p[2]);
+}

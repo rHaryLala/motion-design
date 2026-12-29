@@ -7,6 +7,9 @@ use crate::detail;
 use crate::follow;
 use crate::geom::{Box2, M3, Proj, polygon, trim};
 use crate::globe;
+use crate::grade::{Grade, Shape};
+use crate::grade::ready::{Place, Prep, Ready};
+use crate::cut::Cut;
 use crate::label::{self, LabelProps};
 use crate::model::*;
 use crate::paper::{self, MountStyle, TAPE};
@@ -15,7 +18,7 @@ use crate::relief::Lit;
 use crate::steady::{self, Calm};
 use crate::text::{LAYOUTS, Layout};
 use crate::texture;
-use crate::video::{Homo, Laid, Shot, Video};
+use crate::video::{Held, Homo, Laid, Shot, Video};
 use std::sync::{Arc, LazyLock};
 use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Transform};
 
@@ -35,7 +38,7 @@ pub enum Paint {
 pub enum Geom {
     Path(Arc<Path>, bool),
     /// `part` : portion montrée (gauche, haut, droite, bas). `edge` : contour qui la découpe. `relief` : sa lumière.
-    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook, part: [f32; 4], hold: Option<Homo>, edge: Option<Arc<Path>>, relief: Option<Lit> },
+    Image { asset: Arc<Asset>, radius: f32, look: PhotoLook, part: [f32; 4], hold: Option<Homo>, edge: Option<Arc<Path>>, relief: Option<Lit>, grade: Option<Arc<Ready>> },
 }
 
 #[derive(Clone)]
@@ -75,6 +78,8 @@ pub struct View {
     /// Ce que la caméra de la scène voit du calque dessiné. Rien : il est à plat, face à elle.
     pub eye: Option<Eye>,
     pub pictures: Pictures,
+    /// Zone d'étalonnage à montrer : son calque, et le rang de la correction.
+    pub show: Option<(u64, usize)>,
 }
 
 /// D'où viennent les images des vidéos.
@@ -91,7 +96,7 @@ pub enum Pictures {
 impl View {
     pub fn new(p: &Project, k: f32) -> View {
         let (w, h) = (p.width as f32, p.height as f32);
-        View { k, w, h, dx: 0.0, dy: 0.0, zoom: 1.0, eye: None, pictures: Pictures::Exact }
+        View { k, w, h, dx: 0.0, dy: 0.0, zoom: 1.0, eye: None, pictures: Pictures::Exact, show: None }
     }
 
     /// Le même cadrage, à travers la caméra de la scène.
@@ -142,7 +147,7 @@ pub fn content_area(l: &Layer, t: f64) -> Box2 {
         Kind::Label(p) => p.plan().area,
         Kind::Banner(p) => p.plan().area,
         // Un calque de transition n'a pas de place à lui : il agit sur toute l'image.
-        Kind::Pass(_) | Kind::Ground | Kind::Camera(_) => Box2::centered(1.0, 1.0),
+        Kind::Pass(_) | Kind::Ground | Kind::Camera(_) | Kind::Adjust(_) => Box2::centered(1.0, 1.0),
         Kind::Block(b) => Box2::new(b.area[0], b.area[1], b.area[2].max(b.area[0] + 1.0), b.area[3].max(b.area[1] + 1.0)),
     }
 }
@@ -340,7 +345,9 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
                 }
                 if there > 0.0 {
                     let relief = i.relief.as_ref().map(|r| r.at(t, &c.base));
-                    let g = Geom::Image { asset, radius, look: i.look.clone(), part, hold, edge, relief };
+                    let place = Place { full: Box2::new(at.tx, at.ty, sx + at.tx, sy + at.ty) };
+                    let grade = i.grade.as_ref().filter(|_| view.pictures != Pictures::Skip).and_then(|g| graded(p, l, i, g, t, view, place, part, scale)).map(Arc::new);
+                    let g = Geom::Image { asset, radius, look: i.look.clone(), part, hold, edge, relief, grade };
                     put(g, Color::WHITE.alpha((255.0 * there).round() as u8), window, &mut out);
                 }
                 if let Some(a) = sketch {
@@ -365,18 +372,97 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
         Kind::Globe(g) => globe_items(&c, g, &mut out),
         Kind::Decor(d) => decor_items(&c, d, &mut out),
         Kind::Label(p) => label_items(&c, p, &mut out),
-        Kind::Pass(_) | Kind::Ground | Kind::Camera(_) => {}
+        Kind::Pass(_) | Kind::Ground | Kind::Camera(_) | Kind::Adjust(_) => {}
         Kind::Block(_) => {
             if let Some((asset, ink)) = board {
                 let fx = fx_at(&c, &[0; 4], area, area);
                 let whole = [0.0, 0.0, 1.0, 1.0];
-                let g = Geom::Image { asset: asset.clone(), radius: 0.0, look: PhotoLook::default(), part: whole, hold: None, edge: None, relief: None };
+                let g = Geom::Image { asset: asset.clone(), radius: 0.0, look: PhotoLook::default(), part: whole, hold: None, edge: None, relief: None, grade: None };
                 push(&c, g, Paint::Solid(Color::WHITE), *ink, area, area, &fx, 0.0, &mut out);
             }
         }
         Kind::Banner(b) => banner_items(&c, b, b.logo.and_then(|id| p.assets.get(&id)), &mut out),
     }
     out
+}
+
+/// L'objet que suit une forme, à cet instant.
+fn tied(p: &Project, l: &Layer, t: f64, s: &Shape) -> Option<Held> {
+    let still = |m: &crate::video::Mark| Held { x: m.x, y: m.y, scale: 1.0, seen: 1.0, sure: true };
+    let film = match &l.kind {
+        Kind::Image(i) => i.video.as_ref().and_then(|k| Some((k, p.videos.get(&i.asset)?))),
+        _ => None,
+    };
+    let Some((k, v)) = film else { return s.marks.first().map(still) };
+    let shot = k.shot(t, v.duration);
+    let near = s.marks.iter().min_by(|a, b| (a.at - shot.t).abs().total_cmp(&(b.at - shot.t).abs()))?;
+    Some(v.held(&s.marks, shot, steady::plan(p, l).as_deref()).unwrap_or(still(near)))
+}
+
+/// Où l'image entière d'un calque se pose dans son plan. Pour un étalonnage de tout : l'image de la vidéo.
+pub fn picture_box(p: &Project, l: &Layer, t: f64) -> Option<Box2> {
+    match &l.kind {
+        Kind::Adjust(_) => Some(Box2::new(0.0, 0.0, p.width as f32, p.height as f32)),
+        Kind::Image(i) => {
+            let (w, h) = match &i.video {
+                Some(_) => p.videos.get(&i.asset).map(|v| (v.width, v.height))?,
+                None => p.assets.get(&i.asset).map(|a| (a.image.width(), a.image.height()))?,
+            };
+            let (b, part) = framed(i, content_area(l, t), w as f32, h as f32);
+            let (sx, sy) = (b.w() / (part[2] - part[0]), b.h() / (part[3] - part[1]));
+            let (x, y) = (b.x0 - part[0] * sx, b.y0 - part[1] * sy);
+            Some(Box2::new(x, y, x + sx, y + sy))
+        }
+        _ => None,
+    }
+}
+
+/// Milieu d'une forme dans l'image, de 0 à 1, et son grossissement : elle a pu suivre un objet.
+pub fn shape_center(p: &Project, l: &Layer, t: f64, s: &Shape) -> (Pt, f32) {
+    let held = (!s.marks.is_empty()).then(|| tied(p, l, t, s)).flatten();
+    held.map_or(((s.at.x, s.at.y), 1.0), |h| ((h.x + s.at.x, h.y + s.at.y), h.scale))
+}
+
+/// Rang de l'image, pour que le grain change à chaque fois.
+fn beat(p: &Project, t: f64) -> u32 {
+    (t * p.fps as f64 + 0.01).max(0.0) as u32
+}
+
+/// L'étalonnage d'une photo ou d'une vidéo à cet instant, ses zones posées là où elles sont.
+#[allow(clippy::too_many_arguments)]
+fn graded(p: &Project, l: &Layer, i: &ImageProps, g: &Grade, t: f64, view: View, place: Place, part: [f32; 4], scale: impl Fn(u32, u32) -> f32) -> Option<Ready> {
+    let film = i.video.as_ref().and_then(|k| Some((k, p.videos.get(&i.asset)?)));
+    let calm = steady::plan(p, l);
+    let held = |s: &Shape| tied(p, l, t, s);
+    let who = |cut: &Cut| match film {
+        Some((k, v)) => {
+            let zoom = calm.as_ref().map_or(1.0, |c| c.zoom as f32);
+            // Une zone n'a pas besoin de tous les détails de l'image.
+            let scale = scale(v.width, v.height) * zoom * 0.5;
+            let shot = k.shot(t, v.duration);
+            let found = match view.pictures {
+                Pictures::Exact => v.held_picture(shot, scale, cut, None, calm.as_deref()),
+                _ => v.held_sketch(shot, scale, cut, None, calm.as_deref()),
+            };
+            found.map(|(a, h)| (a, part, h))
+        }
+        None => p.assets.get(&i.asset).map(|a| (a.shown(cut, None, scale(a.image.width(), a.image.height())), part, None)),
+    };
+    let show = view.show.filter(|s| s.0 == l.id).map(|s| s.1);
+    g.ready(&Prep { cubes: &p.luts, place, seed: beat(p, l.start + t), held: &held, who: &who, show })
+}
+
+/// L'étalonnage de toute l'image, à l'instant `t` du projet.
+pub(crate) fn overall(p: &Project, g: &Grade, t: f64, show: Option<usize>) -> Option<Ready> {
+    let place = Place { full: Box2::new(0.0, 0.0, p.width as f32, p.height as f32) };
+    let still = |s: &Shape| s.marks.first().map(|m| Held { x: m.x, y: m.y, scale: 1.0, seen: 1.0, sure: true });
+    g.ready(&Prep { cubes: &p.luts, place, seed: beat(p, t), held: &still, who: &|_| None, show })
+}
+
+/// Le plan de toute l'image, et ce qu'on en voit.
+pub(crate) fn overall_place(view: View) -> (Proj, Box2) {
+    let k = view.k;
+    (Proj([k, 0.0, view.dx * k, 0.0, k, view.dy * k, 0.0, 0.0, 1.0]), Box2::new(0.0, 0.0, view.w, view.h))
 }
 
 /// Étendue d'un calque à l'écran, en pixels de sortie.
@@ -869,7 +955,7 @@ fn banner_items(c: &Ctx, b: &BannerProps, logo: Option<&Arc<Asset>>, out: &mut V
                     let (u, v) = ((1.0 - (h / w).min(1.0)) / 2.0, (1.0 - (w / h).min(1.0)) / 2.0);
                     (p.area, p.area.w() / 2.0, [u, v, 1.0 - u, 1.0 - v])
                 };
-                put(Geom::Image { asset: a.clone(), radius, look, part, hold: None, edge: None, relief: None }, Paint::Solid(Color::WHITE), area);
+                put(Geom::Image { asset: a.clone(), radius, look, part, hold: None, edge: None, relief: None, grade: None }, Paint::Solid(Color::WHITE), area);
             }
             tone => {
                 let paint = match tone {
@@ -1127,7 +1213,7 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
         let deep = if d.style == DecorStyle::Wall { 0.12 } else { 0.62 };
         let look = PhotoLook { tone: PhotoTone::Duo, light: c1, dark: if two { c2 } else { c1.shade(deep) }, ..Default::default() };
         let part = texture::piece(w, h, 1.0 / (u * d.scale.max(0.05)), seed);
-        let g = Geom::Image { asset, radius: 0.0, look, part, hold: None, edge: None, relief: None };
+        let g = Geom::Image { asset, radius: 0.0, look, part, hold: None, edge: None, relief: None, grade: None };
         push(c, g, Paint::Solid(c1), c.area, c.area, c.area, &Fx { alpha: fx.alpha * c1.a as f32 / 255.0, ..fx }, 0.0, out);
         return;
     }
