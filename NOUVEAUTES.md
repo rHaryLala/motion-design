@@ -2,6 +2,14 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.5.0
+
+- Plus de scènes : une seule timeline, avec seulement des calques sur des pistes
+- Un modèle se pose directement en calques, à la seconde voulue, au-dessus de ta vidéo
+- La caméra est un bloc : pose-la n'importe où, étire-la, mets-en plusieurs
+- Le fond est un calque comme un autre, et toutes les transitions se posent sur une coupe
+- Tes anciens projets s'ouvrent avec la même image qu'avant
+
 ## 1.4.1
 
 - Une longue vidéo passe sous les modèles et leurs titres, d'une scène à l'autre, sans être coupée
