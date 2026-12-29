@@ -185,7 +185,8 @@ fn wait(v: &Video) {
 #[test]
 fn the_light_copy_shows_the_same_pictures_and_serves_again() {
     let dir = temp("copie");
-    for name in ["iphone.mov", "telephone.mp4"] {
+    let kept = || std::fs::read_dir(&dir).map_or(0, |d| d.filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "apercu")).count());
+    for (i, name) in ["iphone.mov", "telephone.mp4"].into_iter().enumerate() {
         let v = Arc::new(open(name));
         v.prepare(&dir);
         // Rien à refaire une fois la copie prête.
@@ -201,7 +202,11 @@ fn the_light_copy_shows_the_same_pictures_and_serves_again() {
         assert!(motion_core::want::wanted().is_empty());
         let again = Arc::new(open(name));
         // La préparation range le fichier juste après avoir annoncé la dernière image.
-        std::thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        while kept() <= i {
+            assert!(start.elapsed() < Duration::from_secs(20), "copie jamais rangée");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         again.prepare(&dir);
         assert_eq!(again.progress(), None);
         assert_eq!(number(&again.sketch(1.0, 1.0).unwrap()), number(&v.picture(1.0, 1.0).unwrap()));

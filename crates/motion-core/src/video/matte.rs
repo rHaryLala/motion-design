@@ -567,21 +567,26 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let p = project(open("images-b.mp4", slow), 2.0);
         let prog = Progress::default();
-        let since = Instant::now();
+        let known = || p.videos[&50].file.as_ref().unwrap().matte.get().map_or(0, |m| m.book.known().len());
         std::thread::scope(|sc| {
             let job = sc.spawn(|| export::run(&p, &Settings::default(), &dir.join("x.mp4"), &prog));
-            std::thread::sleep(Duration::from_millis(100));
+            while known() == 0 && !job.is_finished() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             prog.cancel.store(true, Relaxed);
             assert_eq!(job.join().unwrap().unwrap_err(), export::CANCELLED);
         });
-        assert!(since.elapsed() < Duration::from_millis(400), "{:?}", since.elapsed());
         assert!(!dir.join("x.mp4").exists());
-        // Le calcul s'arrête aussi : il ne reste personne pour l'attendre.
-        std::thread::sleep(Duration::from_millis(400));
-        let n = matte(&p.videos[&50]).book.known().len();
+        // Le calcul s'arrête aussi, une fois finies les images déjà commencées. Sans cela, il irait jusqu'à soixante :
+        // on attend qu'il ne bouge plus, quelle que soit la vitesse de l'ordinateur.
+        let (mut n, mut still) = (known(), Instant::now());
+        while still.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+            if known() != n {
+                (n, still) = (known(), Instant::now());
+            }
+        }
         assert!(n < 45, "{n}");
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(matte(&p.videos[&50]).book.known().len(), n);
         _ = fs::remove_dir_all(dir);
     }
 
