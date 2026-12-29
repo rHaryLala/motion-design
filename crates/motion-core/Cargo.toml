@@ -23,3 +23,12 @@ wgpu = { version = "30.0.2", default-features = false, features = ["std", "parki
 rten = { version = "0.28", default-features = false, features = ["onnx_format", "contrib"] }
 rten-tensor = "0.28"
 motion-voice = { path = "../motion-voice" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_LibraryLoader"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-core-video = "0.3.2"
+objc2-video-toolbox = "0.3.2"

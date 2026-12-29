@@ -11,7 +11,7 @@ use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, export, help, home, inspector, library, retouch, sounds, stage, timeline, update, voice};
+use crate::ui::{captions, export, help, home, inspector, library, power, retouch, sounds, stage, timeline, update, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -124,6 +124,8 @@ pub enum Dialog {
     Voice,
     /// Des vidéos du projet ne sont plus là où elles étaient.
     Lost,
+    /// Carte graphique ou processeur. Se referme sur la fenêtre d'où l'on vient.
+    Power(Box<Dialog>),
 }
 
 struct Toast {
@@ -229,6 +231,7 @@ pub struct App {
     pub timeline: timeline::State,
     pub tap: sounds::Tap,
     pub help: help::Page,
+    pub power: power::State,
     /// Réglage à montrer à droite, demandé au clavier.
     pub show: Option<&'static [&'static str]>,
     pub captions: captions::State,
@@ -360,6 +363,7 @@ impl App {
             export: Default::default(),
             home: home::State::new(),
             update: update::State::new(&cc.egui_ctx),
+            power: power::State::start(),
             dialog: Dialog::None,
             retouch: None,
             voice: None,
@@ -1821,6 +1825,7 @@ impl App {
             Dialog::Retouch => retouch::show(self, ctx),
             Dialog::Voice => voice::show(self, ctx),
             Dialog::Shortcuts => help::show(self, ctx),
+            Dialog::Power(_) => power::show(self, ctx),
         }
     }
 

@@ -10,6 +10,7 @@ pub mod home;
 pub mod inspector;
 pub mod library;
 pub mod passage;
+pub mod power;
 pub mod reel;
 pub mod retouch;
 pub mod rub;

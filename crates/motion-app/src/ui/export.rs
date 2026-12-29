@@ -167,6 +167,7 @@ fn settings(app: &mut App, ui: &mut Ui) {
         format!("{w} × {h} pixels, {:.1} s, {n} images, {sound}", app.doc.project.duration())
     };
     ui.label(weak(info));
+    crate::ui::power::row(app, ui);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if primary(ui, "Lancer l'export", 34.0).clicked() {

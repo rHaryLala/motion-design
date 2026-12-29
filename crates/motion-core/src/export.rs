@@ -2,9 +2,12 @@
 //! Tout est compilé dans le logiciel, rien à installer.
 
 pub(crate) mod aac;
+mod hard;
 mod mp4;
 
 use crate::Within;
+use crate::gpu;
+use hard::Hard;
 use crate::audio::{Mix, RATE, to_i16, wav};
 use crate::model::{Asset, Project};
 use crate::render::{Options, Quality, render};
@@ -21,6 +24,7 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::sync_channel;
 use tiny_skia::Pixmap;
@@ -164,6 +168,29 @@ pub fn run(p: &Project, s: &Settings, path: &Path, prog: &Progress) -> Result<()
             )
         }
     }
+}
+
+/// Le même petit export en 4K avec cette carte, puis avec le seul processeur : durée d'une image de chaque façon.
+pub fn race(card: &str) -> Result<(Duration, Duration), String> {
+    let g = gpu::named(card)?;
+    let (p, o) = crate::render::sample(3840);
+    let s = Settings::default();
+    // Le milieu du modèle : ni son arrivée, ni sa sortie.
+    let mut p = p.flat().into_owned();
+    p.sounds.clear();
+    let path = std::env::temp_dir().join(format!("hetsika-essai-{}.mp4", std::process::id()));
+    let _tidy = hard::Tidy(path.clone());
+    let go = |g: Option<Arc<gpu::Gpu>>, n: u32| {
+        gpu::with(g, || {
+            let t = Instant::now();
+            video(&p, &s, &o, n, &path, &Progress::default()).map(|()| t.elapsed() / n)
+        })
+    };
+    // Le premier passage prépare tout : il ne compte pas.
+    go(Some(g.clone()), 4)?;
+    let own = go(Some(g.clone()), 48)?;
+    gpu::verdict(&g)?;
+    Ok((own, go(None, 48)?))
 }
 
 /// Durée exacte de `n` images, en échantillons de son.
@@ -327,14 +354,15 @@ fn frames<T: Send>(
     let workers = cores.within(1, cap).min(n);
     let _pass = Pass::new(p, fps, n, workers);
     let stop = AtomicBool::new(false);
+    let forced = gpu::forced();
     std::thread::scope(|sc| {
         let mut lanes = Vec::new();
         for k in 0..workers {
             // Un canal par ouvrier : l'ordre est garanti et la mémoire bornée.
             let (tx, rx) = sync_channel::<T>(1);
             lanes.push(rx);
-            let (stop, prepare) = (&stop, &prepare);
-            sc.spawn(move || {
+            let (stop, prepare, forced) = (&stop, &prepare, forced.clone());
+            let work = move || {
                 for i in (k..n).step_by(workers as usize) {
                     if stop.load(Ordering::Relaxed) || prog.cancel.load(Ordering::Relaxed) {
                         return;
@@ -344,7 +372,8 @@ fn frames<T: Send>(
                         return;
                     }
                 }
-            });
+            };
+            sc.spawn(|| gpu::passing(forced, work));
         }
         let mut go = || {
             for i in 0..n {
@@ -418,6 +447,17 @@ fn video(
     path: &Path,
     prog: &Progress,
 ) -> Result<(), String> {
+    if gpu::allowed()
+        && let Some(hard) = Hard::tried(hard::Shape::new(o.width, o.height, s.fps, s.level), path)
+    {
+        // Une panne de la carte en cours de route : on reprend tout avec le processeur, sans rien demander.
+        let mut broken = false;
+        let r = chip_video(p, s, o, n, path, prog, hard, &mut broken);
+        if !broken || prog.cancel.load(Ordering::Relaxed) {
+            return r;
+        }
+        prog.done.store(0, Ordering::Relaxed);
+    }
     let (w, h) = (o.width as usize, o.height as usize);
     let bad = |e: openh264::Error| format!("Encodage vidéo impossible : {e}");
     let (lo, hi) = s.level.qp();
@@ -435,11 +475,7 @@ fn video(
         .num_threads(std::thread::available_parallelism().map_or(4, |c| c.get()).min(8) as u16)
         .vui(VuiConfig::bt709());
     let mut enc = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(bad)?;
-    let file = File::create(path).map_err(|e| format!("Écriture impossible : {e}"))?;
-    let mix = Mix::new(p);
-    let sound = (!mix.is_silent()).then(|| aac::encode(&mix, samples(n, s.fps), s.level.sound())).transpose()?;
-    let file = BufWriter::with_capacity(1 << 20, file);
-    let mut out = mp4::Writer::new(file, o.width, o.height, s.fps, sound)?;
+    let mut out = start(p, s, o, n, path)?;
     let mut bits = Vec::new();
     frames(p, s.fps, o, n, prog, |_, pm| to_yuv(&pm), |f| {
         let src = YUVSlices::new((&f.y, &f.u, &f.v), (w, h), (w, w / 2, w / 2));
@@ -447,6 +483,33 @@ fn video(
         enc.encode(&src).map_err(bad)?.write_vec(&mut bits);
         out.frame(&bits)
     })?;
+    out.finish()
+}
+
+/// Le fichier, avec son son, prêt à recevoir les images.
+fn start(p: &Project, s: &Settings, o: &Options, n: u32, path: &Path) -> Result<mp4::Writer<BufWriter<File>>, String> {
+    let file = File::create(path).map_err(|e| format!("Écriture impossible : {e}"))?;
+    let mix = Mix::new(p);
+    let sound = (!mix.is_silent()).then(|| aac::encode(&mix, samples(n, s.fps), s.level.sound())).transpose()?;
+    mp4::Writer::new(BufWriter::with_capacity(1 << 20, file), o.width, o.height, s.fps, sound)
+}
+
+/// La même vidéo, encodée par la carte graphique. `broken` : c'est elle qui a échoué.
+#[allow(clippy::too_many_arguments)]
+fn chip_video(p: &Project, s: &Settings, o: &Options, n: u32, path: &Path, prog: &Progress, mut hard: Hard, broken: &mut bool) -> Result<(), String> {
+    let mut out = start(p, s, o, n, path)?;
+    let mut full = None;
+    let mut write = |b: &[u8]| out.frame(b).inspect_err(|e| full = Some(e.clone()));
+    let r = frames(p, s.fps, o, n, prog, |_, pm| to_yuv(&pm), |f| {
+        hard.push(&f, &mut write).inspect_err(|_| *broken = true)
+    });
+    let r = r.and_then(|()| hard.finish(&mut write).inspect_err(|_| *broken = true));
+    // Un disque plein n'est pas une panne de la carte.
+    if let Some(e) = full {
+        *broken = false;
+        return Err(e);
+    }
+    r?;
     out.finish()
 }
 

@@ -4,13 +4,13 @@
 mod align;
 mod book;
 mod color;
-mod decode;
+pub(crate) mod decode;
 mod flow;
-mod index;
+pub(crate) mod index;
 mod light;
 mod matte;
 mod mkv;
-mod mp4;
+pub(crate) mod mp4;
 mod path;
 mod spot;
 mod sway;

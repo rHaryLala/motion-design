@@ -3,7 +3,7 @@
 use crate::app::{App, Dialog};
 use crate::keys::say;
 use crate::theme::*;
-use crate::ui::update;
+use crate::ui::{power, update};
 use eframe::egui::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -96,6 +96,7 @@ const PREMIERE: &[Row] = &[
     ("Transcrire, créer des sous-titres", "Onglet « Sous-titres ». Leur piste est en haut de la timeline."),
     ("Objets graphiques essentiels", "Onglets « Éléments » pour les titres, « Modèles » pour les modèles prêts."),
     ("Proxies, rendu de la séquence", "Tout seul. Le trait vert de la règle montre ce qui est prêt."),
+    ("Accélération GPU (Mercury)", "« Calcul », en bas de cette fenêtre ou dans « Exporter » : carte graphique ou processeur."),
 ];
 
 const AFTER: &[Row] = &[
@@ -155,6 +156,7 @@ pub fn show(app: &mut App, ctx: &Context) {
         });
         ui.separator();
         update::row(app, ui);
+        power::row(app, ui);
         ui.add_space(6.0);
         ui.button("Fermer").clicked()
     });

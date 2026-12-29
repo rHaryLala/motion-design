@@ -709,7 +709,8 @@ fn content(dst: &mut Pixmap, p: &Project, s: &Scene, lt: f64, view: View, o: &Op
 /// Les calques d'une scène, l'un sur l'autre. `by` : seulement ceux de ce bloc.
 #[allow(clippy::too_many_arguments)]
 fn stack(dst: &mut Pixmap, p: &Project, s: &Scene, by: Option<u64>, lt: f64, view: View, base: Option<&Pixmap>, o: &Options) {
-    if let Some(g) = gpu::current().filter(|_| heavy(dst, s, by, lt))
+    if heavy(dst, s, by, lt)
+        && let Some(g) = gpu::current()
         && sheet::paint(&g, dst, |sheet| stack_on(sheet, p, s, by, lt, view, base, o))
     {
         return;
@@ -728,7 +729,7 @@ fn heavy(dst: &Pixmap, s: &Scene, by: Option<u64>, lt: f64) -> bool {
 }
 
 /// Une image d'essai qui passe par tout ce que la carte sait faire.
-fn sample(side: u32) -> (Project, Options) {
+pub(crate) fn sample(side: u32) -> (Project, Options) {
     let mut p = (crate::templates::ALL.iter().find(|t| t.name == "Journal du campus").unwrap_or(&crate::templates::ALL[0]).build)(Aspect::Wide);
     p.unroll();
     let o = Options::fit(&p, side);
@@ -758,39 +759,6 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
     let t = Instant::now();
     let v = f();
     (v, t.elapsed())
-}
-
-/// Un petit export en 4K sur tous les cœurs, sans l'écrire : durée d'une image avec la carte, puis sans.
-pub(crate) fn race(g: &Arc<Gpu>) -> Result<(Duration, Duration), String> {
-    let (p, o) = sample(3840);
-    let cores = std::thread::available_parallelism().map_or(4, |c| c.get()).within(1, 12);
-    let n = cores * 2;
-    let run = |g: Option<Arc<Gpu>>| {
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        timed(|| {
-            std::thread::scope(|sc| {
-                for _ in 0..cores {
-                    sc.spawn(|| {
-                        gpu::with(g.clone(), || {
-                            loop {
-                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                if i >= n {
-                                    return;
-                                }
-                                render(&p, p.duration() * (i as f64 + 0.5) / n as f64, &o);
-                            }
-                        })
-                    });
-                }
-            })
-        })
-        .1
-            / n as u32
-    };
-    gpu::with(Some(g.clone()), || render(&p, 1.0, &o));
-    let own = run(Some(g.clone()));
-    gpu::verdict(g)?;
-    Ok((own, run(None)))
 }
 
 #[allow(clippy::too_many_arguments)]

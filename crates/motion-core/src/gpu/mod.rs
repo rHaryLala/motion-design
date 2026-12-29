@@ -103,6 +103,28 @@ fn drop_card(d: &mut Desk) {
     d.state = State::Refused(why);
 }
 
+static WATCH: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Appelle `f` avant puis après chaque moment où un pilote pourrait emporter tout le logiciel.
+pub fn on_wake(f: fn(bool)) {
+    _ = WATCH.set(f);
+}
+
+pub(crate) fn watched<T>(f: impl FnOnce() -> T) -> T {
+    static INSIDE: Mutex<u32> = Mutex::new(0);
+    let step = |up: bool| {
+        let mut n = lock(&INSIDE);
+        *n = if up { *n + 1 } else { *n - 1 };
+        if *n == up as u32 {
+            WATCH.get().iter().for_each(|w| w(up));
+        }
+    };
+    step(true);
+    let v = f();
+    step(false);
+    v
+}
+
 /// Réveille la carte choisie et vérifie qu'elle dessine juste. Peut prendre une seconde.
 pub fn wake() {
     let choice = {
@@ -113,7 +135,7 @@ pub fn wake() {
         d.state = State::Waking;
         d.choice.clone()
     };
-    let got = guarded(|| open(&choice));
+    let got = watched(|| guarded(|| open(&choice)));
     let mut d = lock(&DESK);
     // Un autre choix a pu être fait entre-temps.
     if d.state != State::Waking || d.choice != choice {
@@ -157,6 +179,23 @@ pub(crate) fn current() -> Option<Arc<Gpu>> {
         drop_card(&mut d);
     }
     d.gpu.clone()
+}
+
+/// Vrai si la carte a le droit de servir à ce fil d'exécution.
+pub(crate) fn allowed() -> bool {
+    FORCED.with_borrow(|f| f.as_ref().map(|g| g.is_some())).unwrap_or_else(|| READY.load(Ordering::Acquire) != 0)
+}
+
+/// Ce que ce fil d'exécution impose, à transmettre à ceux qu'il lance.
+pub(crate) fn forced() -> Option<Option<Arc<Gpu>>> {
+    FORCED.with_borrow(|f| f.clone())
+}
+
+pub(crate) fn passing<T>(f: Option<Option<Arc<Gpu>>>, work: impl FnOnce() -> T) -> T {
+    match f {
+        Some(g) => with(g, work),
+        None => work(),
+    }
 }
 
 /// Fait un travail avec cette carte, ou avec le seul processeur.
@@ -244,12 +283,17 @@ fn open(c: &Choice) -> Result<Arc<Gpu>, String> {
     Ok(g)
 }
 
-/// Même petit essai des deux façons : la durée d'une image avec la carte, puis avec le processeur.
-pub fn compare(name: &str) -> Result<(Duration, Duration), String> {
-    guarded(|| {
-        let all = adapters();
-        let (card, adapter) = all.iter().find(|a| a.0.name == name).ok_or("Cette carte graphique n'est plus là.")?;
-        crate::render::race(&Gpu::new(card.clone(), adapter)?)
+/// La carte qui porte ce nom, prête, sans rien changer au choix en cours.
+pub(crate) fn named(name: &str) -> Result<Arc<Gpu>, String> {
+    if let Some(g) = lock(&DESK).gpu.clone().filter(|g| g.card.name == name && !g.is_dead()) {
+        return Ok(g);
+    }
+    watched(|| {
+        guarded(|| {
+            let all = adapters();
+            let (card, adapter) = all.iter().find(|a| a.0.name == name).ok_or("Cette carte graphique n'est plus là.")?;
+            Gpu::new(card.clone(), adapter)
+        })
     })
 }
 
@@ -475,7 +519,7 @@ impl Drop for Lane {
     }
 }
 
-/// Vérifie la dernière carte ouverte, pour les essais.
+/// Ce qui n'a pas marché, s'il y a eu quelque chose.
 pub(crate) fn verdict(g: &Gpu) -> Result<(), String> {
     if g.is_dead() { Err(g.why()) } else { Ok(()) }
 }
