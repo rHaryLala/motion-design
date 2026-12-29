@@ -18,6 +18,7 @@ pub mod export;
 pub mod follow;
 pub mod geom;
 pub mod globe;
+pub mod gpu;
 pub mod label;
 pub mod links;
 pub mod listen;

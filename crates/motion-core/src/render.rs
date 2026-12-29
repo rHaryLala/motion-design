@@ -6,6 +6,7 @@ use crate::camera;
 use crate::cloud::Lens;
 use crate::follow;
 use crate::geom::{Box2, Proj, polygon};
+use crate::gpu::{self, Gpu};
 use crate::model::*;
 use crate::pass::{self, Pass};
 use crate::relief::Lit;
@@ -13,10 +14,15 @@ use crate::scene::{self, Geom, Item, Paint, Pictures, View};
 use crate::video::Homo;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tiny_skia::{
     BlendMode, FillRule, GradientStop, LinearGradient, Mask, PathBuilder, Pixmap, PixmapPaint, Point,
     RadialGradient, Rect, Shader, SpreadMode, Transform,
 };
+
+mod sheet;
+mod surface;
+use surface::Surface;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -703,12 +709,101 @@ fn content(dst: &mut Pixmap, p: &Project, s: &Scene, lt: f64, view: View, o: &Op
 /// Les calques d'une scène, l'un sur l'autre. `by` : seulement ceux de ce bloc.
 #[allow(clippy::too_many_arguments)]
 fn stack(dst: &mut Pixmap, p: &Project, s: &Scene, by: Option<u64>, lt: f64, view: View, base: Option<&Pixmap>, o: &Options) {
+    if let Some(g) = gpu::current().filter(|_| heavy(dst, s, by, lt))
+        && sheet::paint(&g, dst, |sheet| stack_on(sheet, p, s, by, lt, view, base, o))
+    {
+        return;
+    }
+    stack_on(dst, p, s, by, lt, view, base, o)
+}
+
+/// Vrai si ces calques valent un aller-retour vers la carte graphique : assez de pixels, et de quoi l'occuper.
+fn heavy(dst: &Pixmap, s: &Scene, by: Option<u64>, lt: f64) -> bool {
+    let busy = |l: &Layer| {
+        let deep = l.shadow.is_some() || l.glow.is_some() || l.motion_blur || l.blend != Blend::Normal || l.blur.at(lt - l.start) >= 0.3;
+        deep || matches!(l.kind, Kind::Image(_) | Kind::Block(_)) || matches!(l.kind, Kind::Ground) && l.fill.mode != FillMode::Solid
+    };
+    let filmed = || s.camera_at(lt).is_some() || s.camera.is_some();
+    dst.width() as u64 * dst.height() as u64 >= 250_000 && s.layers.iter().any(|l| board_of(l) == by && l.active_at(lt) && (busy(l) || filmed()))
+}
+
+/// Une image d'essai qui passe par tout ce que la carte sait faire.
+fn sample(side: u32) -> (Project, Options) {
+    let mut p = (crate::templates::ALL.iter().find(|t| t.name == "Journal du campus").unwrap_or(&crate::templates::ALL[0]).build)(Aspect::Wide);
+    p.unroll();
+    let o = Options::fit(&p, side);
+    (p, o)
+}
+
+/// Vérifie que la carte donne la même image que le processeur, et rend la durée d'une image de chaque façon.
+pub(crate) fn trial(g: &Arc<Gpu>) -> Result<(Duration, Duration), String> {
+    let (p, o) = sample(1280);
+    let times = [0.18, 0.4, 0.62].map(|u| p.duration() * u);
+    let pass = |g: Option<Arc<Gpu>>| gpu::with(g, || times.map(|t| timed(|| render(&p, t, &o))));
+    // La première image prépare tout : elle ne compte pas.
+    pass(Some(g.clone()));
+    let (own, cpu) = (pass(Some(g.clone())), pass(None));
+    gpu::verdict(g)?;
+    for (a, b) in own.iter().zip(&cpu) {
+        let far = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+        if far(a.0.data(), b.0.data()) * 1000 > a.0.data().len() {
+            return Err("Elle ne donne pas les mêmes couleurs que le processeur.".into());
+        }
+    }
+    let sum = |v: &[(Pixmap, Duration)]| v.iter().map(|v| v.1).sum::<Duration>() / v.len() as u32;
+    Ok((sum(&own), sum(&cpu)))
+}
+
+fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
+    let t = Instant::now();
+    let v = f();
+    (v, t.elapsed())
+}
+
+/// Un petit export en 4K sur tous les cœurs, sans l'écrire : durée d'une image avec la carte, puis sans.
+pub(crate) fn race(g: &Arc<Gpu>) -> Result<(Duration, Duration), String> {
+    let (p, o) = sample(3840);
+    let cores = std::thread::available_parallelism().map_or(4, |c| c.get()).within(1, 12);
+    let n = cores * 2;
+    let run = |g: Option<Arc<Gpu>>| {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        timed(|| {
+            std::thread::scope(|sc| {
+                for _ in 0..cores {
+                    sc.spawn(|| {
+                        gpu::with(g.clone(), || {
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if i >= n {
+                                    return;
+                                }
+                                render(&p, p.duration() * (i as f64 + 0.5) / n as f64, &o);
+                            }
+                        })
+                    });
+                }
+            })
+        })
+        .1
+            / n as u32
+    };
+    gpu::with(Some(g.clone()), || render(&p, 1.0, &o));
+    let own = run(Some(g.clone()));
+    gpu::verdict(g)?;
+    Ok((own, run(None)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stack_on<S: Surface>(dst: &mut S, p: &Project, s: &Scene, by: Option<u64>, lt: f64, view: View, base: Option<&Pixmap>, o: &Options) {
     let own = |l: &&Layer| board_of(l) == by && l.active_at(lt);
     let passes = s.layers.iter().any(|l| matches!(l.kind, Kind::Pass(_)) && own(&l));
-    let backed = passes && dst.pixels()[0].alpha() > 0;
+    let mut backed = false;
+    if passes {
+        dst.cpu(&mut |pm| backed = pm.pixels()[0].alpha() > 0);
+    }
     for l in s.order(lt).into_iter().map(|i| &s.layers[i]).filter(own) {
         if matches!(l.kind, Kind::Pass(_)) {
-            passage(dst, p, s, l, lt, view, base, backed, o);
+            dst.cpu(&mut |pm| passage(pm, p, s, l, lt, view, base, backed, o));
             continue;
         }
         if let Some(lens) = sight(s, l, lt, view) {
@@ -859,7 +954,7 @@ fn region(b: Box2, limit: Box2) -> Option<(i32, i32, u32, u32)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View, lens: Lens, o: &Options) {
+fn layer<S: Surface>(dst: &mut S, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View, lens: Lens, o: &Options) {
     if matches!(l.kind, Kind::Ground) {
         return ground(dst, l, t, o);
     }
@@ -967,57 +1062,46 @@ fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View
         }
     }
     let Some((x, y, w, h)) = region(area.grow(pad), limit) else { return };
-    let Some(mut pm) = Pixmap::new(w, h) else { return };
+    let Some(mut pm) = dst.blank(w, h) else { return };
     let off = (x as f32, y as f32);
     if samples.is_empty() {
         for it in &items {
             item(&mut pm, off, it, 1.0);
         }
     } else {
-        let mut acc = Accum::new(w, h);
-        for set in std::iter::once(&items).chain(&samples) {
-            let mut b = Pixmap::new(w, h).unwrap();
-            for it in set {
-                item(&mut b, off, it, 1.0);
-            }
-            acc.add(&b);
-        }
-        pm = acc.finish();
+        let sets: Vec<&Vec<Item>> = std::iter::once(&items).chain(&samples).collect();
+        pm.mean(sets.len(), &mut |i, b| sets[i].iter().for_each(|it| item(b, off, it, 1.0)));
     }
     if let Some(s) = &l.shine {
-        shine(&mut pm, s, t as f32, sheen.x0 - off.0, sheen.x1 - off.0, sheen.h());
+        pm.shine(s, t as f32, sheen.x0 - off.0, sheen.x1 - off.0, sheen.h());
     }
     if let Some(c) = &l.cutout {
-        cutout(&mut pm, c.width * k, c.color);
+        pm.cutout(c.width * k, c.color);
     }
     if let Some(v) = sweep {
         // Le flou est centré : on avance d'une demi-longueur pour rester sur la trajectoire.
-        streak(&mut pm, v);
+        pm.streak(v);
     }
     if blur >= 0.3 {
-        blur_pixmap(&mut pm, blur);
+        pm.blur(blur);
     }
 
-    let id = Transform::identity();
     let mut halo = |radius: f32, color: Color, dx: f32, dy: f32, alpha: f32| {
         let m = (radius * 1.6).ceil() as i32 + 1;
         let at = (x - m + dx.round() as i32, y - m + dy.round() as i32);
-        if wide_halo(dst, &pm, m as usize, at, radius, color, (alpha * opacity).clamp(0.0, 1.0)) {
+        if dst.halo(&mut pm, m as usize, at, radius, color, (alpha * opacity).clamp(0.0, 1.0)) {
             if alpha > 1.0 {
-                wide_halo(dst, &pm, m as usize, at, radius, color, ((alpha - 1.0) * opacity).min(1.0));
+                dst.halo(&mut pm, m as usize, at, radius, color, ((alpha - 1.0) * opacity).min(1.0));
             }
             return;
         }
-        let Some(mut s) = Pixmap::new(w + 2 * m as u32, h + 2 * m as u32) else { return };
-        let one = PixmapPaint::default();
-        s.draw_pixmap(m, m, pm.as_ref(), &one, id, None);
-        tint(&mut s, color);
-        blur_pixmap(&mut s, radius);
-        let paint = PixmapPaint { opacity: (alpha * opacity).clamp(0.0, 1.0), ..Default::default() };
-        dst.draw_pixmap(x - m + dx.round() as i32, y - m + dy.round() as i32, s.as_ref(), &paint, id, None);
+        let Some(mut s) = dst.blank(w + 2 * m as u32, h + 2 * m as u32) else { return };
+        s.over(m, m, &mut pm, 1.0, BlendMode::SourceOver);
+        s.tint(color);
+        s.blur(radius);
+        dst.over(at.0, at.1, &mut s, (alpha * opacity).clamp(0.0, 1.0), BlendMode::SourceOver);
         if alpha > 1.0 {
-            let more = PixmapPaint { opacity: ((alpha - 1.0) * opacity).min(1.0), ..paint };
-            dst.draw_pixmap(x - m + dx.round() as i32, y - m + dy.round() as i32, s.as_ref(), &more, id, None);
+            dst.over(at.0, at.1, &mut s, ((alpha - 1.0) * opacity).min(1.0), BlendMode::SourceOver);
         }
     };
     if let Some(s) = &l.shadow {
@@ -1026,8 +1110,7 @@ fn layer(dst: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, t: f64, bare: View
     if let Some(g) = &l.glow {
         halo(g.radius * k, g.color, 0.0, 0.0, g.strength);
     }
-    let paint = PixmapPaint { opacity, blend_mode: blend_mode(l.blend), ..Default::default() };
-    dst.draw_pixmap(x, y, pm.as_ref(), &paint, id, None);
+    dst.over(x, y, &mut pm, opacity, blend_mode(l.blend));
 }
 
 /// Ombre ou lueur d'un grand rayon : l'opacité du calque est réduite, floutée, puis posée d'un seul passage.
@@ -1116,7 +1199,7 @@ fn travel(a: &[Item], b: &[Item]) -> (f32, Option<(f32, f32)>) {
 
 // ---------------------------------------------------------------- élément
 
-fn item(dst: &mut Pixmap, off: (f32, f32), it: &Item, alpha: f32) {
+fn item<S: Surface>(dst: &mut S, off: (f32, f32), it: &Item, alpha: f32) {
     let alpha = alpha * it.alpha;
     if it.clip.is_none() && it.blur < 0.4 && it.flash < 0.002 {
         raw(dst, &it.proj.shifted(-off.0, -off.1), it, alpha);
@@ -1126,26 +1209,19 @@ fn item(dst: &mut Pixmap, off: (f32, f32), it: &Item, alpha: f32) {
     let b = Box2::new(b.x0 - off.0, b.y0 - off.1, b.x1 - off.0, b.y1 - off.1);
     let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32).grow(it.blur * 2.0);
     let Some((x, y, w, h)) = region(b, limit) else { return };
-    let Some(mut pm) = Pixmap::new(w, h) else { return };
+    let Some(mut pm) = dst.blank(w, h) else { return };
     let o = (off.0 + x as f32, off.1 + y as f32);
     raw(&mut pm, &it.proj.shifted(-o.0, -o.1), it, 1.0);
     if it.flash >= 0.002 {
-        for c in pm.data_mut().chunks_exact_mut(4) {
-            let a = c[3] as f32;
-            c[..3].iter_mut().for_each(|v| *v = (*v as f32 + (a - *v as f32) * it.flash).round() as u8);
-        }
+        pm.flash(it.flash);
     }
     if it.blur >= 0.4 {
-        blur_pixmap(&mut pm, it.blur);
+        pm.blur(it.blur);
     }
-    if let (Some(c), Some(mut m)) = (&it.clip, Mask::new(w, h)) {
-        if let Some(path) = polygon(&c.iter().map(|p| (p.0 - o.0, p.1 - o.1)).collect::<Vec<_>>()) {
-            m.fill_path(&path, FillRule::Winding, true, Transform::identity());
-        }
-        pm.apply_mask(&m);
+    if let Some(c) = &it.clip {
+        pm.keep(polygon(&c.iter().map(|p| (p.0 - o.0, p.1 - o.1)).collect::<Vec<_>>()));
     }
-    let paint = PixmapPaint { opacity: alpha, ..Default::default() };
-    dst.draw_pixmap(x, y, pm.as_ref(), &paint, Transform::identity(), None);
+    dst.over(x, y, &mut pm, alpha, BlendMode::SourceOver);
 }
 
 fn sk(c: Color, alpha: f32) -> tiny_skia::Color {
@@ -1174,33 +1250,24 @@ fn shader(p: &Paint, proj: &Proj, alpha: f32) -> Shader<'static> {
     }
 }
 
-fn raw(dst: &mut Pixmap, proj: &Proj, it: &Item, alpha: f32) {
+fn raw<S: Surface>(dst: &mut S, proj: &Proj, it: &Item, alpha: f32) {
     match &it.geom {
         Geom::Path(path, even_odd) => {
             let Some(path) = proj.path(path) else { return };
-            let paint = tiny_skia::Paint {
-                shader: shader(&it.paint, proj, alpha),
-                anti_alias: true,
-                ..Default::default()
-            };
             let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
-            dst.fill_path(&path, &paint, rule, Transform::identity(), None);
+            dst.path(path, shader(&it.paint, proj, alpha), rule);
         }
         Geom::Image { asset, radius, look, part, hold, edge: None, relief } => {
-            photo(dst, proj, asset, *part, hold.as_ref(), it.area, *radius, look, relief.as_ref(), alpha)
+            dst.photo(proj, asset, *part, hold.as_ref(), it.area, *radius, look, relief.as_ref(), alpha)
         }
         Geom::Image { asset, radius, look, part, hold, edge: Some(edge), relief } => {
             let limit = Box2::new(0.0, 0.0, dst.width() as f32, dst.height() as f32);
             let Some((x, y, w, h)) = region(it.area.mapped(proj).grow(1.0), limit) else { return };
-            let (Some(mut pm), Some(mut m)) = (Pixmap::new(w, h), Mask::new(w, h)) else { return };
+            let Some(mut pm) = dst.blank(w, h) else { return };
             let near = proj.shifted(-x as f32, -y as f32);
-            photo(&mut pm, &near, asset, *part, hold.as_ref(), it.area, *radius, look, relief.as_ref(), 1.0);
-            if let Some(path) = near.path(edge) {
-                m.fill_path(&path, FillRule::Winding, true, Transform::identity());
-            }
-            pm.apply_mask(&m);
-            let paint = PixmapPaint { opacity: alpha, ..Default::default() };
-            dst.draw_pixmap(x, y, pm.as_ref(), &paint, Transform::identity(), None);
+            pm.photo(&near, asset, *part, hold.as_ref(), it.area, *radius, look, relief.as_ref(), 1.0);
+            pm.keep(near.path(edge));
+            dst.over(x, y, &mut pm, alpha, BlendMode::SourceOver);
         }
     }
 }
@@ -1362,28 +1429,31 @@ fn tint(pm: &mut Pixmap, c: Color) {
     }
 }
 
-fn shine(pm: &mut Pixmap, s: &Shine, t: f32, x0: f32, x1: f32, h: f32) {
+/// Où passe le reflet à l'instant `t`, sur une image de cette hauteur. Rien : il est entre deux passages.
+fn sheen(s: &Shine, t: f32, x0: f32, x1: f32, h: f32, tall: f32) -> Option<((f32, f32), (f32, f32))> {
     let t = t - s.delay;
-    if t < 0.0 {
-        return;
-    }
     let sweep = s.sweep.max(0.05);
     let c = t % s.every.max(sweep);
-    if c >= sweep {
-        return;
+    if t < 0.0 || c >= sweep {
+        return None;
     }
     let w = (x1 - x0).max(1.0);
     let half = (w * s.width).max(2.0);
     let e = crate::Ease::Smooth.apply(c / sweep);
     let x = x0 - half - h * 0.4 + (w + 2.0 * half + h * 0.8) * e;
-    let y = pm.height() as f32 / 2.0;
+    let y = tall / 2.0;
     let (dx, dy) = (half * 0.94, half * 0.34);
+    Some(((x - dx, y - dy), (x + dx, y + dy)))
+}
+
+fn shine(pm: &mut Pixmap, s: &Shine, t: f32, x0: f32, x1: f32, h: f32) {
+    let Some((a, b)) = sheen(s, t, x0, x1, h, pm.height() as f32) else { return };
     let stops = vec![
         GradientStop::new(0.0, sk(s.color.alpha(0), 1.0)),
         GradientStop::new(0.5, sk(s.color, 1.0)),
         GradientStop::new(1.0, sk(s.color.alpha(0), 1.0)),
     ];
-    let (a, b) = (Point::from_xy(x - dx, y - dy), Point::from_xy(x + dx, y + dy));
+    let (a, b) = (Point::from_xy(a.0, a.1), Point::from_xy(b.0, b.1));
     let Some(sh) = LinearGradient::new(a, b, stops, SpreadMode::Pad, Transform::identity()) else {
         return;
     };
@@ -1589,27 +1659,27 @@ fn coarse(radius: f32, q: Quality) -> usize {
 }
 
 /// Dessine un calque trouble en petit, le floute, puis le pose agrandi. `place` : ce qu'il couvre à l'image.
-fn hazy(dst: &mut Pixmap, items: &[Item], samples: &[Vec<Item>], place: Option<(i32, i32, u32, u32)>, blur: f32, f: usize, opacity: f32) {
+fn hazy<S: Surface>(dst: &mut S, items: &[Item], samples: &[Vec<Item>], place: Option<(i32, i32, u32, u32)>, blur: f32, f: usize, opacity: f32) {
     let Some((x, y, w, h)) = place else { return };
     let n = f as i32;
     let (x0, y0) = (x.div_euclid(n), y.div_euclid(n));
     let size = |a: i32, long: u32, a0: i32| ((a + long as i32 - a0 * n) as u32).div_ceil(f as u32);
     let (sw, sh) = (size(x, w, x0), size(y, h, y0));
-    let draw = |set: &[Item]| {
-        let mut pm = Pixmap::new(sw, sh)?;
-        set.iter().for_each(|it| item(&mut pm, (x0 as f32, y0 as f32), &it.scaled(1.0 / f as f32), 1.0));
-        Some(pm)
-    };
-    let Some(mut small) = draw(items) else { return };
-    if !samples.is_empty() {
-        let mut acc = Accum::new(sw, sh);
-        acc.add(&small);
-        samples.iter().filter_map(|s| draw(s)).for_each(|pm| acc.add(&pm));
-        small = acc.finish();
+    let sets: Vec<&[Item]> = std::iter::once(items).chain(samples.iter().map(|s| &s[..])).collect();
+    let draw = |set: &[Item], pm: &mut S| set.iter().for_each(|it| item(pm, (x0 as f32, y0 as f32), &it.scaled(1.0 / f as f32), 1.0));
+    let Some(mut small) = dst.blank(sw, sh) else { return };
+    if samples.is_empty() {
+        draw(items, &mut small);
+    } else {
+        small.mean(sets.len(), &mut |i, pm| draw(sets[i], pm));
     }
-    blur_pixmap(&mut small, even(blur, f as f32));
+    small.blur(even(blur, f as f32));
+    dst.enlarge(&mut small, (x0, y0), f, (x, y, w, h), opacity);
+}
 
-    // Agrandissement et pose, d'un seul passage.
+/// Agrandit `f` fois une petite image et la pose, d'un seul passage. `from` : son coin, en pixels à elle.
+fn enlarge(dst: &mut Pixmap, small: &Pixmap, (x0, y0): (i32, i32), f: usize, (x, y, w, h): (i32, i32, u32, u32), opacity: f32) {
+    let (sw, sh) = (small.width(), small.height());
     let (dw, dh) = (dst.width() as i32, dst.height() as i32);
     let (left, right) = (x.max(0), (x + w as i32).min(dw));
     let (top, bottom) = (y.max(0), (y + h as i32).min(dh));
@@ -1737,19 +1807,18 @@ type BackKey = (FillMode, Color, Color, u32, u32, u32);
 static BACKS: Mutex<Vec<(BackKey, Arc<Pixmap>)>> = Mutex::new(Vec::new());
 
 /// Un calque de fond. Une vidéo transparente n'en montre aucun.
-fn ground(dst: &mut Pixmap, l: &Layer, t: f64, o: &Options) {
+fn ground<S: Surface>(dst: &mut S, l: &Layer, t: f64, o: &Options) {
     let alpha = l.opacity.at(t).clamp(0.0, 1.0) * scene::fading(l, t);
     if o.transparent && board_of(l).is_none() || alpha <= 0.001 || l.fill.mode == FillMode::None {
         return;
     }
     let clear = |c: Color| l.fill.mode != FillMode::Solid && c.a < 255;
     if alpha >= 0.999 && l.blend == Blend::Normal && !clear(l.fill.c1.at(t)) && !clear(l.fill.c2.at(t)) {
-        return background(dst, &l.fill, t);
+        return dst.back(&l.fill, t);
     }
-    let mut b = Pixmap::new(dst.width(), dst.height()).unwrap();
-    background(&mut b, &l.fill, t);
-    let paint = PixmapPaint { opacity: alpha, blend_mode: blend_mode(l.blend), ..Default::default() };
-    dst.draw_pixmap(0, 0, b.as_ref(), &paint, Transform::identity(), None);
+    let Some(mut b) = dst.blank(dst.width(), dst.height()) else { return };
+    b.back(&l.fill, t);
+    dst.over(0, 0, &mut b, alpha, blend_mode(l.blend));
 }
 
 fn background(dst: &mut Pixmap, f: &Fill, t: f64) {

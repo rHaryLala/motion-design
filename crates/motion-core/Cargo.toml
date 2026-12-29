@@ -19,6 +19,7 @@ rust_h265 = "0.5.0"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 fdk-aac = "0.8.0"
 flate2 = "1"
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "dx12", "wgsl"] }
 rten = { version = "0.28", default-features = false, features = ["onnx_format", "contrib"] }
 rten-tensor = "0.28"
 motion-voice = { path = "../motion-voice" }
