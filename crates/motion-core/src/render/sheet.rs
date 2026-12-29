@@ -566,7 +566,7 @@ mod tests {
     fn both(name: &str, most: u8, work: impl Fn(&mut dyn FnMut(&mut Pixmap)) + Copy, card: impl Fn(&mut Sheet)) {
         let Some(g) = any() else { return };
         let mut a = Pixmap::new(W, H).unwrap();
-        assert!(paint(&g, &mut a, card), "{name}");
+        assert!(paint(&g, &mut a, card), "{name} : {}", g.why());
         let mut b = Pixmap::new(W, H).unwrap();
         work(&mut |f| std::mem::swap(f, &mut b));
         let d = a.data().iter().zip(b.data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
@@ -706,12 +706,13 @@ mod tests {
     fn a_very_long_image_is_done_in_several_goes() {
         let Some(g) = any() else { return };
         let mut a = Pixmap::new(64, 64).unwrap();
-        // Plus de gestes que la feuille de réglages n'en contient.
-        assert!(paint(&g, &mut a, |s| {
+        // De quoi remplir plusieurs paquets.
+        let done = paint(&g, &mut a, |s| {
             s.back(&Fill::solid(Color::hex(0x101010)), 0.0);
-            (0..20_000).for_each(|_| s.flash(0.0));
+            (0..3_000).for_each(|_| s.flash(0.0));
             motif(s, 0.0);
-        }));
+        });
+        assert!(done, "{}", g.why());
         let mut b = Pixmap::new(64, 64).unwrap();
         b.back(&Fill::solid(Color::hex(0x101010)), 0.0);
         motif(&mut b, 0.0);

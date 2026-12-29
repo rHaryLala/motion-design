@@ -7,6 +7,8 @@ use tiny_skia::Pixmap;
 
 /// Place des réglages de tous les gestes d'une image.
 const NOTES: u64 = 1 << 20;
+/// Gestes confiés d'un coup. Un pilote abandonne une carte qui garde trop longtemps le même paquet, ou un paquet trop gros.
+const PACK: u32 = 256;
 
 pub(crate) struct Frame {
     pub gpu: Arc<Gpu>,
@@ -19,6 +21,9 @@ struct Now {
     enc: Option<wgpu::CommandEncoder>,
     notes: Block,
     text: Vec<u8>,
+    steps: u32,
+    /// Le paquet d'avant : on ne prend jamais plus de deux paquets d'avance.
+    last: Option<wgpu::SubmissionIndex>,
     /// Zones que la carte est seule à écrire : elles resservent dans la même image.
     spare: Vec<Block>,
     hold: Vec<Arc<Block>>,
@@ -34,7 +39,7 @@ impl Frame {
     pub fn new(gpu: &Arc<Gpu>) -> Option<Frame> {
         let notes = gpu.block(NOTES, false)?;
         let enc = Some(gpu.device.create_command_encoder(&Default::default()));
-        Some(Frame { gpu: gpu.clone(), now: RefCell::new(Now { enc, notes, text: Vec::new(), spare: Vec::new(), hold: Vec::new() }), lost: Cell::new(false) })
+        Some(Frame { gpu: gpu.clone(), now: RefCell::new(Now { enc, notes, text: Vec::new(), steps: 0, last: None, spare: Vec::new(), hold: Vec::new() }), lost: Cell::new(false) })
     }
 
     /// Une zone vide.
@@ -77,11 +82,17 @@ impl Frame {
         let mut n = self.now.borrow_mut();
         let n = &mut *n;
         let from = n.text.len().next_multiple_of(self.gpu.align as usize);
-        if (from + set.len() * 4) as u64 > NOTES {
-            // La feuille de réglages est pleine : on fait déjà ce qui est noté.
-            self.submit(n, None);
-            return self.note(n, name, set, dst, src, size);
+        if n.steps >= PACK || (from + set.len() * 4) as u64 > NOTES {
+            // Le paquet est plein : on fait déjà ce qui est noté.
+            let at = self.submit(n, None);
+            if let Some(old) = std::mem::replace(&mut n.last, at) {
+                let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(old), timeout: Some(PATIENCE) });
+                if done.is_err() {
+                    self.gpu.fail("Elle ne répond plus.".into());
+                }
+            }
         }
+        n.steps += 1;
         self.note(n, name, set, dst, src, size)
     }
 
@@ -130,6 +141,7 @@ impl Frame {
             self.gpu.queue.write_buffer(n.notes.get(), 0, &n.text);
             n.text.clear();
         }
+        n.steps = 0;
         let mut enc = n.enc.replace(self.gpu.device.create_command_encoder(&Default::default()))?;
         if let Some((from, to, bytes)) = copy {
             enc.copy_buffer_to_buffer(from.get(), 0, to.get(), 0, bytes);

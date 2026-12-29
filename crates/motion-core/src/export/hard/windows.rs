@@ -119,19 +119,20 @@ fn pair(a: u32, b: u32) -> u64 {
 impl Chip {
     pub fn new(s: Shape, near: &Path) -> Result<Chip, String> {
         let power = Power::new()?;
-        // Certains pilotes refusent les réglages fins : on recommence sans eux, et dans un autre fichier, car le premier
-        // peut rester occupé un moment.
+        // Certains pilotes refusent les réglages fins : on recommence sans eux. Chaque essai a son fichier, dans le dossier
+        // temporaire : sans puce, Windows peut le tenir un moment, et il ne doit pas rester à côté de la vidéo.
         static TURN: AtomicU32 = AtomicU32::new(0);
-        let name = || Tidy(near.with_extension(format!("puce{}.part", TURN.fetch_add(1, Ordering::Relaxed))));
-        let first = name();
-        let (file, (writer, stream)) = match open(&power.0, s, &first.0, true) {
-            Ok(w) => (first, w),
-            Err(e) => {
-                let second = name();
-                let w = open(&power.0, s, &second.0, false).map_err(|f| format!("{e} ; {f}"))?;
-                (second, w)
-            }
+        let turn = || format!("puce{}.part", TURN.fetch_add(1, Ordering::Relaxed));
+        let test = |fine: bool| {
+            let file = Tidy(std::env::temp_dir().join(format!("hetsika-{}-{}", std::process::id(), turn())));
+            open(&power.0, s, &file.0, fine).map(|_| ())
         };
+        let fine = match test(true) {
+            Ok(()) => true,
+            Err(e) => test(false).map(|_| false).map_err(|f| format!("{e} ; {f}"))?,
+        };
+        let file = Tidy(near.with_extension(turn()));
+        let (writer, stream) = open(&power.0, s, &file.0, fine)?;
         Ok(Chip { writer: Some(writer), stream, power, file, shape: s, n: 0 })
     }
 

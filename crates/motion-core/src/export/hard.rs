@@ -168,7 +168,19 @@ pub(super) struct Tidy(pub PathBuf);
 
 impl Drop for Tidy {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        // Windows tient parfois un fichier un instant après sa fermeture : on insiste, sans faire attendre.
+        let busy = |p: &Path| fs::remove_file(p).is_err() && p.exists();
+        if busy(&self.0) {
+            let p = std::mem::take(&mut self.0);
+            std::thread::spawn(move || {
+                for _ in 0..60 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if !busy(&p) {
+                        break;
+                    }
+                }
+            });
+        }
     }
 }
 
