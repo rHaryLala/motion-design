@@ -98,7 +98,7 @@ pub fn product(b: &mut Build, _: u32) {
     l.name = "Ton sujet".into();
     l.shadow = Some(Shadow { color: Color::BLACK.alpha(150), offset: vec2(-14.0, 10.0), blur: 60.0 });
     l.glow = Some(Glow { color: EDGE, radius: 46.0, strength: 0.55 });
-    l.enter = Some(Motion::new(Preset::Whip, 0.7).dir(Dir::Up).amount(0.6).delay(0.1));
+    l.enter = Some(Motion::new(Preset::Whip, 1.1).dir(Dir::Up).amount(0.85));
     l.scale.keys = vec![key(0.0, vec2(1.0, 1.0), Ease::Linear), key(end, vec2(1.05, 1.05), Ease::Linear)];
     b.plane(0.12);
     let (bx, by, bs) = b.by((70.0, 190.0, 140.0), (100.0, 110.0, 116.0), (64.0, 100.0, 104.0));
