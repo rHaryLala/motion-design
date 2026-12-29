@@ -2,8 +2,14 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
-## 1.7.1
+## 1.8.0
 
+- Des mouvements vraiment fluides : départ doux, long freinage, dans tous les modèles et les animations que tu poses
+- « Mouvement fluide » s'active sur tes anciens calques, et « Fluide » s'ajoute aux courbes des images clés
+- Nouveau bandeau de nom « Décalé » : prénom et nom en deux lignes, couleurs qui se rejoignent en douceur
+- « Compter jusqu'au nombre » : 95 % ou 2 500 monte depuis zéro, dans n'importe quel texte
+- Nouveaux modèles « Publicité » et, à poser sur une vidéo, « Chiffres clés »
+- Nouvelle forme : la flèche d'angle
 - En changeant de piste, un ou plusieurs clips restent collés à leur image de départ, et un trait vert le montre
 - Pousse franchement sur le côté pour les décaler, ou tiens Maj pour les poser librement
 

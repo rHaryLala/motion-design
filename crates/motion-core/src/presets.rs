@@ -115,12 +115,20 @@ pub struct Motion {
     pub dir: Dir,
     /// Amplitude, 1 = normale.
     pub amount: f32,
+    /// Départ doux et long freinage. Faux dans les projets d'avant, qui partent d'un coup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glide: bool,
 }
 
 impl Motion {
     pub fn new(preset: Preset, dur: f32) -> Motion {
         let unit = if preset == Preset::Typewriter { Unit::Letter } else { Unit::Whole };
-        Motion { preset, dur, delay: 0.0, unit, stagger: 0.6, dir: Dir::Up, amount: 1.0 }
+        Motion { preset, dur, delay: 0.0, unit, stagger: 0.6, dir: Dir::Up, amount: 1.0, glide: false }
+    }
+    /// Fluide : départ doux, long freinage.
+    pub fn smooth(mut self) -> Motion {
+        self.glide = true;
+        self
     }
     pub fn by(mut self, unit: Unit, stagger: f32) -> Motion {
         (self.unit, self.stagger) = (unit, stagger);
@@ -148,6 +156,21 @@ impl Motion {
         ((t - start) / own).clamp(0.0, 1.0)
     }
 
+    /// Quand un mouvement fluide en est au même point qu'un mouvement d'avant à `part` de sa durée.
+    fn later(&self, part: f32) -> f32 {
+        let moves = !matches!(self.preset, Preset::Typewriter | Preset::Flash | Preset::Fade | Preset::Tracking | Preset::Bounce | Preset::Wipe | Preset::Draw);
+        if !moves {
+            return part;
+        }
+        let goal = match self.preset {
+            Preset::Pop => 0.8,
+            // De face, une bascule se lit avant d'être finie.
+            Preset::Flip => 0.7,
+            _ => Ease::OutExpo.apply(part),
+        };
+        (0..=100).map(|i| i as f32 / 100.0).find(|p| Ease::Glide.apply(*p) >= goal).unwrap_or(1.0)
+    }
+
     /// Instant de l'entrée, en secondes après son départ, où le premier de ses `n` éléments est là pour l'œil :
     /// c'est là qu'un bruitage doit tomber. Une sortie compte à rebours depuis la fin.
     pub fn lands(&self, n: usize) -> f32 {
@@ -165,6 +188,7 @@ impl Motion {
             Preset::Spin | Preset::Wipe | Preset::Whip => 0.52,
             Preset::Draw => 0.66,
         };
+        let part = if self.glide { self.later(part) } else { part };
         let s = if n > 1 { self.stagger.clamp(0.0, 0.98) } else { 0.0 };
         self.dur * (1.0 - s) * part
     }
@@ -324,16 +348,21 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
     }
     // `p` redescend de 1 à 0 en sortie : la même courbe accélère alors vers la fin.
     let ease = |e: Ease| e.apply(p);
-    let e = ease(Ease::OutExpo);
+    let e = ease(if m.glide { Ease::Glide } else { Ease::OutExpo });
+    // Un mouvement fluide apparaît aussi en douceur.
+    let seen = |k: f32| {
+        let p = (p * if m.glide { (k * 0.7).max(1.0) } else { k }).min(1.0);
+        if m.glide { p * p * (3.0 - 2.0 * p) } else { p }
+    };
     let inv = 1.0 - e;
     // À l'entrée, « vers le haut » veut dire que l'élément vient du bas.
     let d = m.dir.vec();
     let sign = if exit { 1.0 } else { -1.0 };
     let a = m.amount;
     match m.preset {
-        Preset::Fade => fx.alpha = p,
+        Preset::Fade => fx.alpha = seen(1.0),
         Preset::Blur => {
-            fx.alpha = (p * 1.6).min(1.0);
+            fx.alpha = seen(1.6);
             fx.blur = inv * ext.step * 0.32 * a;
             fx.dx = sign * d.x * inv * ext.step * 0.35 * a;
             fx.dy = sign * d.y * inv * ext.step * 0.35 * a;
@@ -342,7 +371,9 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
             fx.dx = sign * d.x * inv * ext.step * a;
             fx.dy = sign * d.y * inv * ext.step * a;
             // Un grand trajet part de loin : inutile de le faire apparaître en transparence.
-            fx.alpha = (p * 2.5 * a.max(1.0).powi(2)).min(1.0);
+            let far = a.max(1.0).powi(2);
+            // Même ordre de calcul qu'avant, pour les mêmes images au pixel près.
+            fx.alpha = if m.glide { seen(2.5 * far) } else { (p * 2.5 * far).min(1.0) };
         }
         Preset::Reveal => {
             fx.dx = sign * d.x * inv * ext.frame_w;
@@ -356,30 +387,31 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
         Preset::ZoomIn => {
             let s = 1.0 - inv * (0.7 * a).min(1.0);
             (fx.sx, fx.sy) = (s, s);
-            fx.alpha = (p * 2.0).min(1.0);
+            fx.alpha = seen(2.0);
         }
         Preset::ZoomOut => {
             let s = 1.0 + inv * 1.6 * a;
             (fx.sx, fx.sy) = (s, s);
-            fx.alpha = (p * 2.5).min(1.0);
+            fx.alpha = seen(2.5);
         }
         Preset::Pop => {
-            let s = ease(Ease::Back).max(0.0);
+            // Fluide, il dépasse à peine sa taille.
+            let s = if m.glide { e + 0.06 * e * (e * std::f32::consts::PI).sin() } else { ease(Ease::Back).max(0.0) };
             (fx.sx, fx.sy) = (s, s);
-            fx.alpha = (p * 4.0).min(1.0);
+            fx.alpha = seen(4.0);
         }
         Preset::Bounce => {
             let k = 1.0 - ease(Ease::Bounce);
             fx.dx = sign * d.x * k * ext.step * 2.5 * a;
             fx.dy = sign * -d.y * k * ext.step * 2.5 * a;
-            fx.alpha = (p * 4.0).min(1.0);
+            fx.alpha = seen(4.0);
         }
         Preset::Spin => {
             let turn = if d.x + d.y > 0.0 { 1.0 } else { -1.0 };
             fx.rz = turn * inv * 120.0 * a;
             let s = 1.0 - inv * 0.6;
             (fx.sx, fx.sy) = (s, s);
-            fx.alpha = (p * 2.0).min(1.0);
+            fx.alpha = seen(2.0);
         }
         Preset::Flip => {
             // Vers le haut ou le bas : bascule autour de l'axe horizontal.
@@ -388,7 +420,7 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
             } else {
                 fx.ry = -d.x * inv * 95.0 * a;
             }
-            fx.alpha = (p * 3.0).min(1.0);
+            fx.alpha = seen(3.0);
         }
         Preset::Turn => {
             if d.y != 0.0 {
@@ -398,7 +430,7 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
             }
             fx.dx = sign * d.x * inv * ext.step * 2.0;
             fx.dy = sign * d.y * inv * ext.step * 2.0;
-            fx.alpha = (p * 2.0).min(1.0);
+            fx.alpha = seen(2.0);
         }
         Preset::Wipe => {
             let from = match m.dir {
@@ -414,7 +446,7 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
         Preset::Typewriter => fx.alpha = if p > 0.0 { 1.0 } else { 0.0 },
         Preset::Tracking => {
             fx.spread = inv * 0.45 * a;
-            fx.alpha = p;
+            fx.alpha = seen(1.0);
         }
         Preset::Draw => fx.draw = ease(Ease::Smooth),
         Preset::Flash => {
@@ -503,5 +535,24 @@ mod tests {
         assert_eq!(m.progress(0.2, 4, 5), 0.0);
         assert!((m.progress(2.0, 4, 5) - 1.0).abs() < 1e-5);
         assert!(m.progress(1.0, 1, 5) > m.progress(1.0, 3, 5));
+    }
+
+    /// Aucune image ne saute : le plus grand pas d'un mouvement fluide est bien plus court que celui d'avant.
+    #[test]
+    fn a_smooth_motion_starts_and_stops_gently() {
+        let ext = Extent { w: 400.0, h: 100.0, step: 90.0, frame_h: 100.0, frame_w: 400.0, screen: 1900.0 };
+        for preset in [Preset::Slide, Preset::Reveal, Preset::Whip, Preset::Turn, Preset::Blur] {
+            let steps = |m: Motion| {
+                let y = |i: i32| preset_fx(&m, i as f32 / 48.0, ext, false).dy;
+                (0..48).map(|i| (y(i + 1) - y(i)).abs() / y(0).abs()).collect::<Vec<f32>>()
+            };
+            let (old, new) = (steps(Motion::new(preset, 0.8)), steps(Motion::new(preset, 0.8).smooth()));
+            assert!(old[0] > 0.12 && new[0] < 0.02, "{preset:?} part d'un coup : {} {}", old[0], new[0]);
+            assert!(new[47] < 0.002 && new.iter().fold(0.0f32, |a, b| a.max(*b)) < 0.075, "{preset:?} {new:?}");
+            // La vitesse change peu d'une image à l'autre.
+            assert!(new.windows(2).all(|w| (w[1] - w[0]).abs() < 0.02), "{preset:?} {new:?}");
+        }
+        let json = serde_json::to_string(&Motion::new(Preset::Slide, 0.8)).unwrap();
+        assert!(!json.contains("glide"), "un ancien projet s'enregistre comme avant");
     }
 }

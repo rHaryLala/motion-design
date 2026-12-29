@@ -30,8 +30,12 @@ fn away(p: &Project, t: f64) -> f64 {
 fn the_strong_moment_falls_when_half_of_the_title_is_in_place() {
     for preset in Preset::ALL {
         let unit = if preset == Preset::Typewriter { Unit::Letter } else { Unit::Whole };
-        for out in [false, true] {
-            let p = title(preset, unit, out);
+        for (out, glide) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut p = title(preset, unit, out);
+            let l = &mut p.scenes[0].layers[0];
+            for m in [&mut l.enter, &mut l.exit].into_iter().flatten() {
+                m.glide = glide;
+            }
             let l = &p.scenes[0].layers[0];
             let t = if out { leaves(l, 4.0) } else { arrives(l) };
             if preset == Preset::Typewriter {
@@ -51,7 +55,7 @@ fn the_strong_moment_falls_when_half_of_the_title_is_in_place() {
             // Un dixième de l'animation avant, il voyage encore ; un dixième après, il est en place.
             let (far, near) = if out { (t + 0.1, t - 0.1) } else { (t - 0.1, t + 0.1) };
             let (a, b) = (away(&p, far), away(&p, near));
-            assert!(a > 0.45 && b < 0.6, "{} (sortie : {out}) : {a:.2} puis {b:.2}", preset.label());
+            assert!(a > 0.45 && b < 0.6, "{} (sortie : {out}, fluide : {glide}) : {a:.2} puis {b:.2}", preset.label());
         }
     }
 }

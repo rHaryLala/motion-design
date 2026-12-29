@@ -265,6 +265,19 @@ pub fn points(b: &mut Build, _: u32) {
     travel(b, b.by(-18.0, -28.0, -14.0));
 }
 
+/// Deux chiffres, l'un sous l'autre, du côté libre de l'image.
+pub(super) fn numbers(b: &mut Build, put: impl Fn(&mut Build, usize, f32, f32, f32, Align)) {
+    film(b, "Chiffres clés", 6.4, Picture::Church);
+    shade(b, b.by(Side::Below(620.0), Side::Right, Side::Below(300.0)));
+    let (x, y, step, size) = b.by((110.0, 1000.0, 270.0, 170.0), (1750.0, 330.0, 280.0, 160.0), (95.0, 580.0, 210.0, 130.0));
+    let align = b.by(Align::Left, Align::Right, Align::Left);
+    for i in 0..2 {
+        put(b, i, x, y + step * i as f32, size, align);
+        b.plane([0.12, -0.06][i]);
+    }
+    travel(b, b.by(18.0, -28.0, 14.0));
+}
+
 /// Le thème de l'année, tenu par un filet bleu.
 pub fn theme(b: &mut Build, _: u32) {
     film(b, "Thème de l'année", 6.6, Picture::Graduate);

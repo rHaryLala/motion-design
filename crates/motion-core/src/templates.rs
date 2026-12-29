@@ -11,6 +11,7 @@ use crate::camera::{Make, Move};
 use crate::{Anim, CutMode, Ease, Key};
 use std::sync::{Arc, OnceLock};
 
+mod advert;
 mod filmed;
 mod hooks;
 mod intros;
@@ -54,6 +55,12 @@ pub const ALL: &[Template] = &[
         about: "Une seule photo, ouverte en deux : le titre passe derrière les joueurs",
         group: "Université Zurcher",
         build: |a| project("Tournoi", a, &[filmed::tournament, school::match_day]),
+    },
+    Template {
+        name: "Publicité",
+        about: "Panneaux inclinés, ton sujet au centre, des chiffres qui montent, puis le logo sur son socle",
+        group: "Université Zurcher",
+        build: |a| project("Publicité", a, &[advert::product, advert::podium]),
     },
     Template {
         name: "Campus en vol",
@@ -135,6 +142,12 @@ pub const ALL: &[Template] = &[
         about: "Une courte liste numérotée, à côté de la personne",
         group: ON_FILM,
         build: |a| one("Points clés", a, onfilm::points),
+    },
+    Template {
+        name: "Chiffres clés",
+        about: "Deux nombres montent jusqu'à leur valeur, à côté de la personne",
+        group: ON_FILM,
+        build: |a| one("Chiffres clés", a, advert::figures),
     },
     Template {
         name: "Thème de l'année",
@@ -564,6 +577,9 @@ fn scene(p: &mut Project, a: Aspect, i: u32, f: impl Fn(&mut Build, u32)) {
     let s = Scene::new(id, "Scène", 2.4, Fill::solid(CREAM));
     let mut b = Build { p, s, a, w, h, flat: 0 };
     f(&mut b, i);
+    // Le temps de lecture ne change pas : un calque ne prend plus de temps que si un autre arrive encore après lui.
+    let last = b.s.layers.iter().map(|l| l.start + l.enter.map_or(0.0, |m| (m.delay + m.dur) as f64)).fold(0.0, f64::max);
+    b.s.layers.iter_mut().for_each(|l| flow(l, last));
     // Sauf indication contraire, un calque reste jusqu'à la fin de sa scène.
     let end = b.s.duration;
     for l in &mut b.s.layers {
@@ -573,6 +589,21 @@ fn scene(p: &mut Project, a: Aspect, i: u32, f: impl Fn(&mut Build, u32)) {
     }
     let s = b.s;
     p.scenes.push(s);
+}
+
+/// Les modèles bougent tous en douceur : départ doux, long freinage, et un peu plus de temps pour arriver quand
+/// la scène n'est pas encore en place à l'instant `last`.
+fn flow(l: &mut Layer, last: f64) {
+    if let Some(m) = &mut l.enter {
+        m.glide = true;
+        if m.preset != Preset::Flash && m.preset != Preset::Typewriter {
+            let room = (last - l.start) as f32 - m.delay;
+            m.dur = (m.dur * 1.35).min(room.max(m.dur));
+        }
+    }
+    if let Some(m) = &mut l.exit {
+        m.glide = true;
+    }
 }
 
 impl Build<'_> {
@@ -1465,7 +1496,7 @@ mod tests {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/videos/fragments.mp4");
         let clip = Arc::new(Video::open(&file).unwrap());
         let list: Vec<_> = ALL.iter().filter(|t| t.group == ON_FILM).collect();
-        assert_eq!(list.len(), 7);
+        assert_eq!(list.len(), 8);
         for (t, (a, _)) in list.iter().flat_map(|t| Aspect::ALL.map(|a| (t, a))) {
             let model = (t.build)(a);
             let (w, h) = a.size();

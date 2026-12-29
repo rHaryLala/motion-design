@@ -491,7 +491,7 @@ impl Doc {
             Drag::Enter(p) => {
                 let (u, s) = unit(p);
                 let old = l.enter;
-                let mut m = Motion::new(p, if text { 0.8 } else { 0.6 }).by(u, s);
+                let mut m = Motion::new(p, if text { 1.0 } else { 0.8 }).by(u, s).smooth();
                 // On garde le rythme déjà réglé quand on essaie plusieurs animations.
                 if let Some(o) = old {
                     (m.dur, m.delay, m.dir) = (o.dur, o.delay, o.dir);
@@ -501,7 +501,7 @@ impl Doc {
             }
             Drag::Exit(p) => {
                 let (u, s) = unit(p);
-                let mut m = Motion::new(p, 0.5).by(u, s);
+                let mut m = Motion::new(p, 0.7).by(u, s).smooth();
                 if let Some(o) = l.exit {
                     (m.dur, m.dir) = (o.dur, o.dir);
                 }
@@ -717,7 +717,7 @@ impl Doc {
                     ShapeKind::Line => (u * 0.5, u * 0.008),
                     ShapeKind::Rect => (u * 0.45, u * 0.3),
                     ShapeKind::Arrow => (u * 0.45, u * 0.22),
-                    ShapeKind::Cross => (u * 0.2, u * 0.2),
+                    ShapeKind::Cross | ShapeKind::Corner => (u * 0.2, u * 0.2),
                     ShapeKind::Paper => (u * 0.6, u * 0.18),
                     ShapeKind::Tape => (u * 0.26, u * 0.07),
                     ShapeKind::Barcode => (u * 0.26, u * 0.08),

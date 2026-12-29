@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 24;
+pub const FORMAT_VERSION: u32 = 25;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -298,6 +298,9 @@ pub struct TextProps {
     /// Le texte devient un autre texte, en tournant comme un compteur.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Next>,
+    /// Le premier nombre du texte monte depuis zéro.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tally: Option<Tally>,
     /// Texte dit par une voix : l'instant de chaque mot, en secondes depuis le début du calque.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spoken: Vec<f32>,
@@ -344,6 +347,76 @@ pub struct Punch {
     pub weight: u16,
 }
 
+/// Un nombre qui monte de zéro jusqu'à sa valeur : « 95 % » passe par 12, 40, 78…
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tally {
+    /// Début, en secondes depuis celui du calque.
+    pub at: f32,
+    pub dur: f32,
+}
+
+impl Tally {
+    /// Le premier nombre d'un texte : 3, 2 500, 4,5. Un chiffre après une espace le prolonge par groupes de trois.
+    fn number(text: &str) -> Option<std::ops::Range<usize>> {
+        let from = text.find(|c: char| c.is_ascii_digit())?;
+        let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+        let mut to = from + digits(&text[from..]);
+        while to - from <= 15 {
+            let Some(c) = text[to..].chars().next() else { break };
+            let rest = &text[to + c.len_utf8()..];
+            let n = digits(rest);
+            let joined = match c {
+                ' ' | '\u{a0}' | '\u{202f}' => n == 3,
+                ',' | '.' => n > 0 && !text[from..to].contains([',', '.']),
+                _ => false,
+            };
+            if !joined {
+                break;
+            }
+            to += c.len_utf8() + n;
+        }
+        Some(from..to)
+    }
+
+    /// Vrai si le texte contient un nombre à compter.
+    pub fn suits(text: &str) -> bool {
+        Self::number(text).is_some()
+    }
+
+    /// Le texte `t` secondes après le début du calque. Rien : il est arrivé.
+    pub fn text(&self, text: &str, t: f64) -> Option<String> {
+        let k = ((t as f32 - self.at) / self.dur.max(0.01)).clamp(0.0, 1.0);
+        if k >= 1.0 {
+            return None;
+        }
+        let r = Self::number(text)?;
+        let goal = &text[r.clone()];
+        let whole: u64 = goal.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok()?;
+        let now = (whole as f64 * crate::Ease::Out.apply(k) as f64).round() as u64;
+        // On remplit les chiffres depuis la fin : les espaces et la virgule gardent leur place.
+        let spot = goal.rfind([',', '.']).map_or(0, |i| goal.len() - i - 1);
+        let mut left = now;
+        let mut back = Vec::new();
+        for (n, c) in goal.chars().rev().enumerate() {
+            let fixed = n <= spot + usize::from(spot > 0);
+            // « 007 » garde ses zéros ; « 95 » ne devient pas « 05 ».
+            if left == 0 && n > 0 && !fixed && !goal.starts_with('0') {
+                break;
+            }
+            if c.is_ascii_digit() {
+                back.push((b'0' + (left % 10) as u8) as char);
+                left /= 10;
+            } else {
+                back.push(c);
+            }
+        }
+        while back.last().is_some_and(|c| !c.is_ascii_digit()) {
+            back.pop();
+        }
+        Some(format!("{}{}{}", &text[..r.start], back.into_iter().rev().collect::<String>(), &text[r.end..]))
+    }
+}
+
 /// Ce que devient un texte.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Next {
@@ -382,7 +455,10 @@ impl TextProps {
     pub fn shown(&self, t: f64) -> std::borrow::Cow<'_, TextProps> {
         match self.next.as_ref().filter(|n| n.progress(t) >= 0.5 && self.ticker == 0.0) {
             Some(n) => std::borrow::Cow::Owned(TextProps { text: n.text.clone(), next: None, ..self.clone() }),
-            None => std::borrow::Cow::Borrowed(self),
+            None => match self.tally.filter(|_| self.ticker == 0.0).and_then(|c| c.text(&self.text, t)) {
+                Some(text) => std::borrow::Cow::Owned(TextProps { text, ..self.clone() }),
+                None => std::borrow::Cow::Borrowed(self),
+            },
         }
     }
 
@@ -402,6 +478,7 @@ impl TextProps {
             fit: 0.0,
             caret: false,
             next: None,
+            tally: None,
             spoken: Vec::new(),
             punch: None,
             echo: None,
@@ -445,6 +522,8 @@ pub enum ShapeKind {
     Star,
     Ring,
     Arrow,
+    /// Flèche en coin, vers le bas à droite.
+    Corner,
     Line,
     Cross,
     Paper,
@@ -457,7 +536,7 @@ pub enum ShapeKind {
 }
 
 impl ShapeKind {
-    pub const ALL: [(ShapeKind, &'static str); 16] = [
+    pub const ALL: [(ShapeKind, &'static str); 17] = [
         (ShapeKind::Rect, "Rectangle"),
         (ShapeKind::Ellipse, "Cercle"),
         (ShapeKind::Triangle, "Triangle"),
@@ -465,6 +544,7 @@ impl ShapeKind {
         (ShapeKind::Star, "Étoile"),
         (ShapeKind::Ring, "Anneau"),
         (ShapeKind::Arrow, "Flèche"),
+        (ShapeKind::Corner, "Flèche d'angle"),
         (ShapeKind::Line, "Ligne"),
         (ShapeKind::Cross, "Croix"),
         (ShapeKind::Paper, "Papier déchiré"),
@@ -2375,6 +2455,9 @@ fn heal(l: &mut Layer) {
             if let Some(n) = &mut p.next {
                 (n.at, n.dur) = (sane(n.at, 0.0..=3600.0), sane(n.dur, 0.05..=60.0).max(0.05));
             }
+            if let Some(n) = &mut p.tally {
+                (n.at, n.dur) = (sane(n.at, 0.0..=3600.0), sane(n.dur, 0.05..=60.0).max(0.05));
+            }
         }
         Kind::Block(b) => b.sanitize(),
         _ => {}
@@ -3090,6 +3173,30 @@ mod tests {
         let l = &p.scenes[0].layers[0];
         assert_eq!(l.pos.v, vec2(540.0, 960.0));
         assert!(l.scale.v.x < 1.0);
+    }
+
+    #[test]
+    fn a_number_climbs_to_its_value() {
+        let c = Tally { at: 1.0, dur: 2.0 };
+        for (text, zero) in [("95 %", "0 %"), ("2 500 étudiants", "0 étudiants"), ("4,5 ans", "0,0 ans"), ("Plus de 3X", "Plus de 0X"), ("n° 007", "n° 000")] {
+            assert_eq!(c.text(text, 0.5).as_deref(), Some(zero));
+            assert_eq!(c.text(text, 3.0), None, "arrivé, le texte est tel qu'on l'a écrit");
+            let mut last = 0u64;
+            for i in 0..40 {
+                let s = c.text(text, 1.0 + i as f64 * 0.05).unwrap();
+                let n: u64 = s.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap();
+                assert!(n >= last, "{text} : {s}");
+                last = n;
+            }
+        }
+        // Les milliers gardent leur espace, et n'arrivent qu'avec le quatrième chiffre.
+        let all: Vec<String> = (0..60).filter_map(|i| c.text("12 500", 1.0 + i as f64 / 30.0)).collect();
+        assert!(all.iter().any(|s| s.len() == 6 && &s[2..3] == " ") && all.iter().all(|s| !s.starts_with(' ')), "{all:?}");
+        assert!(!Tally::suits("Bonjour") && c.text("Bonjour", 0.0).is_none());
+        // Un nombre démesuré ne fait rien tomber.
+        assert_eq!(c.text(&"9".repeat(60), 1.5), None);
+        let t = TextProps { tally: Some(c), ..TextProps::new("95 %", "Inter", 800, 60.0) };
+        assert_eq!((t.shown(0.0).text.as_str(), t.shown(3.0).text.as_str()), ("0 %", "95 %"));
     }
 
     #[test]

@@ -40,6 +40,9 @@ fn drawn(p: &Project, t: f64) -> (usize, Box2) {
 #[test]
 fn it_comes_stays_and_leaves_alone() {
     for (style, name) in BannerStyle::ALL {
+        if style == BannerStyle::Offset {
+            continue;
+        }
         let p = film(style, |_| {});
         let ink = |t: f64| drawn(&p, t).0;
         let full = ink(3.0);
@@ -51,6 +54,27 @@ fn it_comes_stays_and_leaves_alone() {
         assert!(ink(5.35) < full * 9 / 10 && ink(5.35) > 0, "{name}");
         assert_eq!((full, ink(1.45)), (ink(4.8), full), "{name}");
     }
+}
+
+/// Le nom décalé se brouille puis se pose, sans qu'une image saute, et repart en fondu.
+#[test]
+fn the_offset_name_settles_smoothly_and_fades_away() {
+    let p = film(BannerStyle::Offset, |b| b.name = "Prénom NOM".into());
+    let still = frame(&p, 3.0);
+    let gap = |a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap| a.data().iter().zip(b.data()).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>();
+    let empty = frame(&p, 0.2);
+    let whole = gap(&still, &empty);
+    assert_eq!(gap(&frame(&p, 0.5), &empty), 0.0);
+    assert_eq!((gap(&frame(&p, 2.15), &still), gap(&frame(&p, 4.8), &still)), (0.0, 0.0));
+    // Des couleurs qu'il n'a pas au repos, pendant l'arrivée seulement.
+    let red = |x: &tiny_skia::Pixmap| x.pixels().iter().filter(|c| c.red() > 180 && c.green() < 90).count();
+    assert!(red(&frame(&p, 1.0)) > 100 && red(&still) == 0);
+    let film: Vec<_> = (0..=96).map(|i| frame(&p, 0.5 + i as f64 / 60.0)).collect();
+    let steps: Vec<f64> = film.windows(2).map(|w| gap(&w[0], &w[1]) / whole).collect();
+    assert!(steps.iter().all(|s| *s < 0.2), "une image saute : {steps:.2?}");
+    // En partant, il garde sa forme et s'efface.
+    let k = |t: f64| gap(&frame(&p, t), &empty) / whole;
+    assert!((k(5.2) - 0.5).abs() < 0.06 && k(5.35) < 0.3 && k(5.6) == 0.0, "{} {}", k(5.2), k(5.35));
 }
 
 #[test]
@@ -68,7 +92,9 @@ fn the_picture_matches_the_frame_shown_in_the_app() {
             // Rien ne déborde du cadre pendant qu'il entre ou qu'il sort, sauf les accents.
             for t in [0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 5.1, 5.2, 5.3, 5.4] {
                 let (n, m) = drawn(&p, t);
-                assert!(n == 0 || (m.x0 > x0 - 5.0 && m.x1 < x1 + 5.0 && m.y0 > 270.0 + a.y0 - 12.0 && m.y1 < 270.0 + a.y1 + 12.0), "{name} {t} {m:?}");
+                // Ses couleurs s'écartent d'une partie de lettre, pas plus.
+                let out = if style == BannerStyle::Offset { 34.0 } else { 5.0 };
+                assert!(n == 0 || (m.x0 > x0 - out && m.x1 < x1 + out && m.y0 > 270.0 + a.y0 - 12.0 && m.y1 < 270.0 + a.y1 + 12.0), "{name} {t} {m:?}");
             }
         }
     }

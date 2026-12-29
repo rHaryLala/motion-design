@@ -19,10 +19,13 @@ pub enum Ease {
     Elastic,
     Hold,
     Settle,
+    /// Départ doux, long freinage : le mouvement des belles publicités.
+    Glide,
 }
 
 impl Ease {
-    pub const ALL: [Ease; 11] = [
+    pub const ALL: [Ease; 12] = [
+        Ease::Glide,
         Ease::Smooth,
         Ease::Linear,
         Ease::In,
@@ -49,6 +52,7 @@ impl Ease {
             Ease::Elastic => "Élastique",
             Ease::Hold => "Saut (sans transition)",
             Ease::Settle => "Rapide puis lente",
+            Ease::Glide => "Fluide",
         }
     }
 
@@ -105,9 +109,21 @@ impl Ease {
             }
             Ease::Hold => 0.0,
             // Presque arrivée tout de suite, elle finit en glissant doucement.
+            Ease::Glide => bezier(0.34, 0.0, 0.12, 1.0, p),
             Ease::Settle => 0.8 * (1.0 - (-8.0 * p).exp()) / (1.0 - (-8f32).exp()) + 0.2 * p,
         }
     }
+}
+
+/// Courbe de Bézier de (0, 0) à (1, 1), comme dans l'éditeur de vitesse d'After Effects.
+fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, p: f32) -> f32 {
+    let at = |a: f32, b: f32, u: f32| ((1.0 - 3.0 * b + 3.0 * a) * u + (3.0 * b - 6.0 * a)) * u * u + 3.0 * a * u;
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..22 {
+        let u = (lo + hi) / 2.0;
+        if at(x1, x2, u) < p { lo = u } else { hi = u }
+    }
+    at(y1, y2, (lo + hi) / 2.0)
 }
 
 pub trait Lerp: Clone + PartialEq {

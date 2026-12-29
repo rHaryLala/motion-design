@@ -899,12 +899,24 @@ fn label_items(c: &Ctx, p: &LabelProps, out: &mut Vec<Item>) {
 /// Boîtes et textes d'un bandeau de nom, chacun à son moment.
 fn banner_items(c: &Ctx, b: &BannerProps, logo: Option<&Arc<Asset>>, out: &mut Vec<Item>) {
     let (l, plan) = (c.l, b.plan());
-    let done = b.drawn(c.t, l.len(), l.enter.is_none(), l.exit.is_none());
+    let (coming, left) = b.phases(c.t, l.len(), l.enter.is_none(), l.exit.is_none());
+    let done = coming.min(left);
     let base = fx_at(c, &[0; 4], plan.area, plan.area);
     let luma = |c: Color| 0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32;
     let far = |x: Color| (luma(x) - luma(l.fill.c1.at(c.t))).abs();
     let clear = if far(b.paper) >= far(b.ink) { b.paper } else { b.ink };
     for p in &plan.parts {
+        if p.act == Act::Glitch {
+            // Il arrive brouillé, et repart en s'effaçant.
+            for s in p.glitched(coming) {
+                let clip = s.room.map_or(base.clip, |_| Some(Clip::Frame));
+                let fx = Fx { alpha: base.alpha * s.alpha * left, clip, ..base };
+                let ink = Paint::Solid(s.ink.unwrap_or(b.paper));
+                let area = Box2::of_path(&s.path);
+                push(c, Geom::Path(Arc::new(s.path), false), ink, area, p.area, s.room.unwrap_or(p.room), &fx, 0.0, out);
+            }
+            continue;
+        }
         let k = p.shown(done);
         if k <= 0.0 {
             continue;
@@ -1087,6 +1099,14 @@ fn shape_path(s: &ShapeProps, t: f64, part: f32) -> Option<Arc<Path>> {
                 (w - head, b),
                 (-w, b),
             ])
+        }
+        ShapeKind::Corner => {
+            // Dans un carré d'un de côté, le trait part du coin haut gauche ; `t` est son épaisseur.
+            let t = (s.inner * 0.34).clamp(0.02, 0.4);
+            let (o, v) = (t * std::f32::consts::FRAC_1_SQRT_2, 0.12);
+            let i = 1.0 - t;
+            let p = [(o, 0.0), (i, i - o), (i, v), (1.0, v), (1.0, 1.0), (v, 1.0), (v, i), (i - o, i), (0.0, o)];
+            polygon(&p.map(|(x, y)| ((x * 2.0 - 1.0) * w, (y * 2.0 - 1.0) * h)))
         }
         ShapeKind::Line => rounded(&[(-w, -h), (w, -h), (w, h), (-w, h)], s.radius.min(h)),
         ShapeKind::Cross => {

@@ -1,7 +1,7 @@
 //! Le bandeau de nom : qui parle, et sa fonction. Il entre, reste, puis repart tout seul.
 //! L'origine du calque est au milieu de son bord gauche, ou de son bord droit s'il est aligné à droite.
 
-use crate::Within;
+use crate::{Ease, Within};
 use crate::geom::Box2;
 use crate::label::stage;
 use crate::model::{Color, Dir, TextProps};
@@ -23,10 +23,13 @@ pub enum BannerStyle {
     Squares,
     /// Information en direct : mention, titre, phrase.
     Live,
+    /// Prénom et nom sur deux lignes décalées, qui arrivent en se brouillant.
+    Offset,
 }
 
 impl BannerStyle {
-    pub const ALL: [(BannerStyle, &'static str); 6] = [
+    pub const ALL: [(BannerStyle, &'static str); 7] = [
+        (BannerStyle::Offset, "Décalé"),
         (BannerStyle::Bar, "Barre"),
         (BannerStyle::Boxes, "Deux boîtes"),
         (BannerStyle::Emblem, "Avec logo"),
@@ -43,6 +46,15 @@ impl BannerStyle {
             BannerStyle::Line => ("Inter", 800, true),
             BannerStyle::Squares => ("Montserrat", 800, false),
             BannerStyle::Live => ("Oswald", 600, false),
+            BannerStyle::Offset => ("Archivo Expanded", 900, true),
+        }
+    }
+
+    /// Mention d'exemple, et temps que met le bandeau à entrer.
+    fn starts(self) -> (&'static str, f32) {
+        match self {
+            BannerStyle::Offset => ("Zurcher", 1.6),
+            _ => ("En direct", 0.9),
         }
     }
 
@@ -58,7 +70,7 @@ pub struct BannerProps {
     pub name: String,
     #[serde(default)]
     pub role: String,
-    /// Mention au-dessus d'une information : « EN DIRECT ».
+    /// Mention au-dessus d'une information, « EN DIRECT », ou organisation d'une personne, devant son nom.
     #[serde(default)]
     pub tag: String,
     pub font: String,
@@ -93,6 +105,8 @@ pub(crate) enum Act {
     Slide(Dir),
     /// Grandit d'un coup.
     Pop,
+    /// Monte d'une ligne en se brouillant : couleurs séparées et bandes décalées.
+    Glitch,
     /// Sort de derrière ce qui est dessiné après lui.
     Behind(f32, f32),
 }
@@ -161,11 +175,12 @@ impl BannerProps {
     pub fn fresh(style: BannerStyle, w: f32, h: f32) -> BannerProps {
         let (font, weight, caps) = style.face();
         let live = style == BannerStyle::Live;
+        let (tag, draw_in) = style.starts();
         BannerProps {
             style,
             name: if live { "Titre de l'information" } else { "Prénom Nom" }.into(),
             role: if live { "Une phrase qui explique, sur une ligne" } else { "Fonction, faculté" }.into(),
-            tag: "En direct".into(),
+            tag: tag.into(),
             font: font.into(),
             weight,
             size: w.min(h) * 0.07,
@@ -175,7 +190,7 @@ impl BannerProps {
             logo: None,
             right: false,
             fit: w * 0.88,
-            draw_in: 0.9,
+            draw_in,
             draw_out: 0.6,
         }
     }
@@ -183,6 +198,14 @@ impl BannerProps {
     /// Change de style en gardant les textes, les couleurs et la taille.
     pub fn restyle(&mut self, style: BannerStyle) {
         let (font, weight, caps) = style.face();
+        // La mention et la durée d'exemple suivent le style ; celles qu'on a choisies restent.
+        let (old, new) = (self.style.starts(), style.starts());
+        if self.tag == old.0 {
+            self.tag = new.0.into();
+        }
+        if self.draw_in == old.1 {
+            self.draw_in = new.1;
+        }
         (self.style, self.font, self.weight, self.caps) = (style, font.into(), weight, caps);
     }
 
@@ -195,11 +218,18 @@ impl BannerProps {
 
     /// Avancement, de 0 à 1, `t` secondes après le début d'un calque qui dure `len`. Un calque trop court pour son
     /// entrée et sa sortie les raccourcit : le nom se lit toujours un instant.
+    #[cfg(test)]
     pub(crate) fn drawn(&self, t: f64, len: f64, own_in: bool, own_out: bool) -> f32 {
+        let (a, b) = self.phases(t, len, own_in, own_out);
+        a.min(b)
+    }
+
+    /// Avancement de l'entrée, et ce qui reste avant la fin de la sortie.
+    pub(crate) fn phases(&self, t: f64, len: f64, own_in: bool, own_out: bool) -> (f32, f32) {
         let (a, b) = (if own_in { self.draw_in as f64 } else { 0.0 }, if own_out { self.draw_out as f64 } else { 0.0 });
         let k = (len * 0.7 / (a + b).max(1e-6)).min(1.0);
         let part = |x: f64, d: f64| if d > 0.0 { (x / d).clamp(0.0, 1.0) as f32 } else { 1.0 };
-        part(t, a * k).min(part(len - t, b * k))
+        (part(t, a * k), part(len - t, b * k))
     }
 
     pub(crate) fn plan(&self) -> Plan {
@@ -325,6 +355,7 @@ impl BannerProps {
                     m.text(n, 0.47, 0.01, Tone::Ink, Act::Slide(down), (0.2, 0.7));
                 }
             }
+            BannerStyle::Offset => self.offset(&mut m),
         }
         let mut parts = m.parts;
         if self.right {
@@ -339,6 +370,46 @@ impl BannerProps {
             p.shift(0.0, lift);
         }
         Plan { parts, area: Box2::new(area.x0, area.y0 + lift, area.x1, area.y1 + lift) }
+    }
+}
+
+impl BannerProps {
+    /// Le nom sur deux lignes, la seconde plus à droite. La fonction est au bout de la première, l'organisation
+    /// devant la seconde.
+    fn offset(&self, m: &mut Mason) {
+        let s = m.s;
+        let words: Vec<&str> = self.name.split_whitespace().collect();
+        let count = |w: &[&str]| w.iter().map(|w| w.chars().count() + 1).sum::<usize>();
+        // Les deux lignes ont à peu près la même longueur, même avec plusieurs prénoms.
+        let cut = (1..words.len()).min_by_key(|&i| count(&words[..i]).max(count(&words[i..]))).unwrap_or(words.len());
+        let big = |w: &[&str]| line(&w.join(" "), &self.font, self.weight, s, -20.0, self.caps);
+        let small = |t: &str| line(t, "Archivo Expanded", 500, s * 0.3, 10.0, true);
+        let (one, two) = (big(&words[..cut]), big(&words[cut..]));
+        let (role, tag) = (small(&self.role), small(&self.tag));
+        let wide = |l: &Option<Line>| l.as_ref().map_or(0.0, |l| l.w() / s);
+        let tall = |l: &Option<Line>| l.as_ref().map_or(0.0, |l| l.cap() / s);
+        let (cap, tiny, gap, air) = (tall(&one).max(0.3), tall(&role).max(tall(&tag)), 0.26, 0.26);
+        // Où commence la seconde ligne.
+        let indent = if two.is_some() { (wide(&one) * 0.46).max(if tag.is_some() { wide(&tag) + air + 0.15 } else { 0.0 }) } else { 0.0 };
+        let (first, below) = (wide(&one), cap + gap);
+        // Retourné, chaque ligne se lit toujours de gauche à droite.
+        let turn = |x: f32, w: f32, row: f32| if self.right { row - x - w } else { x };
+        let (row1, row2) = (first + if role.is_some() && one.is_some() { air + wide(&role) } else { wide(&role) }, indent + wide(&two));
+        let at_role = if one.is_some() { first + air } else { 0.0 };
+        let w = (wide(&role), wide(&tag), wide(&two));
+        if let Some(r) = role {
+            m.text(r, turn(at_role, w.0, row1), cap - tiny / 2.0, Tone::Paper, Act::Glitch, (0.5, 1.0));
+        }
+        if let Some(t) = tag {
+            let x = if two.is_some() { indent - air - w.1 } else { 0.0 };
+            m.text(t, turn(x, w.1, row2.max(w.1)), below + tiny / 2.0, Tone::Paper, Act::Glitch, (0.55, 1.0));
+        }
+        if let Some(l) = two {
+            m.text(l, turn(indent, w.2, row2), below + cap / 2.0, Tone::Paper, Act::Glitch, (0.14, 0.95));
+        }
+        if let Some(l) = one {
+            m.text(l, turn(0.0, first, row1), cap / 2.0, Tone::Paper, Act::Glitch, (0.0, 0.88));
+        }
     }
 }
 
@@ -394,6 +465,7 @@ impl Part {
             Act::Slide(d) => Act::Slide(turn(d)),
             Act::Behind(x, y) => Act::Behind(-x, y),
             Act::Pop => Act::Pop,
+            Act::Glitch => Act::Glitch,
         };
     }
 
@@ -401,6 +473,73 @@ impl Part {
     pub fn shown(&self, done: f32) -> f32 {
         stage(done, self.when.0, self.when.1)
     }
+
+    /// Un texte brouillé, quand il en est à `k` : ses copies de couleur, puis ses bandes, du dessous vers le dessus.
+    pub fn glitched(&self, done: f32) -> Vec<Shard> {
+        let k = ((done - self.when.0) / (self.when.1 - self.when.0)).clamp(0.0, 1.0);
+        if k <= 0.0 {
+            return Vec::new();
+        }
+        let whole = Shard { path: self.path.clone(), room: None, ink: None, alpha: 1.0 };
+        if k >= 1.0 {
+            return vec![whole];
+        }
+        // Il naît d'un trait, penché, puis se redresse. Les couleurs se rejoignent, s'écartent à peine une seconde
+        // fois, comme une vague qui revient, et se posent : tout est continu, rien ne saute.
+        let (tall, straight) = (Ease::Glide.apply((k / 0.6).min(1.0)).max(0.04), Ease::Glide.apply((k / 0.8).min(1.0)));
+        let wave = ((k - 0.4) / 0.6).clamp(0.0, 1.0);
+        let second = (wave * std::f32::consts::PI).sin().powi(2) * 0.45;
+        let first = 1.0 - Ease::Glide.apply((k / 0.75).min(1.0));
+        let force = first + second;
+        let h = self.area.h();
+        let (cx, cy) = self.area.center();
+        let lean = -0.55 * (1.0 - straight);
+        let shape = Transform::from_translate(-cx, -cy).post_concat(Transform::from_row(1.0, 0.0, lean, tall, 0.0, 0.0)).post_translate(cx, cy);
+        let Some(path) = self.path.clone().transform(shape) else { return Vec::new() };
+        let mut out = Vec::new();
+        if force > 0.01 {
+            for (way, ink) in [(-1.0, FRINGES[0]), (0.45, FRINGES[1]), (1.0, FRINGES[2])] {
+                let mv = Transform::from_translate(way * force * h * 0.3, 0.0);
+                if let Some(path) = path.clone().transform(mv) {
+                    out.push(Shard { path, room: None, ink: Some(ink), alpha: (k / 0.06).min(1.0) });
+                }
+            }
+        }
+        // La lumière blanche arrive après les couleurs.
+        let alpha = ((k - 0.1) / 0.2).clamp(0.0, 1.0);
+        const STRIPS: u32 = 6;
+        let (top, step) = (self.room.y0, self.room.h() / STRIPS as f32);
+        for i in 0..STRIPS {
+            // Chaque bande glisse de son côté et rejoint sa place.
+            let dx = noise(i * 31 + 3) * h * 0.55 * (first + second * 0.35);
+            let Some(path) = path.clone().transform(Transform::from_translate(dx, 0.0)) else { continue };
+            let y = top + step * i as f32;
+            let room = Box2::new(self.room.x0 - h * 2.0, y, self.room.x1 + h * 2.0, y + step);
+            out.push(Shard { path, room: Some(room), ink: None, alpha });
+        }
+        out
+    }
+}
+
+/// Rouge, vert et bleu, séparés comme sur un écran mal réglé.
+const FRINGES: [Color; 3] = [Color::hex(0xFF1F3D), Color::hex(0x18E07A), Color::hex(0x1E4BFF)];
+
+/// Un morceau de texte brouillé.
+pub(crate) struct Shard {
+    pub path: Path,
+    /// La bande où il se montre, ou rien s'il est entier.
+    pub room: Option<Box2>,
+    /// Sa couleur, ou rien pour celle du texte.
+    pub ink: Option<Color>,
+    pub alpha: f32,
+}
+
+/// Toujours le même hasard, entre -1 et 1.
+fn noise(n: u32) -> f32 {
+    let mut x = n.wrapping_mul(0x9E37_79B9) ^ 0x5F35_6495;
+    x = (x ^ (x >> 15)).wrapping_mul(0x2C1B_3C6D);
+    x = (x ^ (x >> 12)).wrapping_mul(0x297A_2D39);
+    ((x ^ (x >> 15)) >> 8) as f32 / (1u32 << 23) as f32 - 1.0
 }
 
 #[cfg(test)]
@@ -458,7 +597,7 @@ mod tests {
                 let t = p.parts.iter().filter(|p| matches!(p.act, Act::Slide(_))).map(|p| p.room.h()).fold(0.0, f32::max);
                 (p.area.y0, t)
             };
-            let (a, b) = (room("Anna"), room("Éléa Çoigny"));
+            let (a, b) = (room("Anna Rabe"), room("Éléa Çoigny"));
             assert!((a.0 - b.0).abs() < 8.0 && (a.1 - b.1).abs() < 8.0, "{name} {a:?} {b:?}");
         }
     }

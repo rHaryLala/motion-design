@@ -15,7 +15,7 @@ use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
     Align as TextAlign, Anim, Asset, BannerProps, BannerStyle, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, GlobeStyle, Hook, ImageProps, Kind, LabelProps, MountStyle,
-    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, Transition, cloud, vec2 as v2,
+    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, Tally, TextProps, Transition, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -488,7 +488,10 @@ fn layer(app: &mut App, ui: &mut Ui) {
                     if voice == Some(true) {
                         act = Some(Act::Voice);
                     }
-                    section(ui, "Compteur", |ui| turning(ui, t, at.t, l.end - l.start));
+                    section(ui, "Compteur", |ui| {
+                        climbing(ui, t, l.end - l.start);
+                        turning(ui, t, at.t, l.end - l.start);
+                    });
                 }
             }
             Kind::Label(k) => {
@@ -526,7 +529,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
                         }
                         _ => {}
                     }
-                    if matches!(s.shape, ShapeKind::Star | ShapeKind::Ring | ShapeKind::Cross | ShapeKind::Arrow) {
+                    if matches!(s.shape, ShapeKind::Star | ShapeKind::Ring | ShapeKind::Cross | ShapeKind::Arrow | ShapeKind::Corner) {
                         let name = match s.shape {
                             ShapeKind::Star | ShapeKind::Ring => "Creux",
                             _ => "Épaisseur",
@@ -1051,7 +1054,7 @@ fn spoken(ui: &mut Ui, t: &mut TextProps, enter: &mut Option<Motion>, len: f64) 
         let gap = SPOKEN_GAP.min((len as f32 - 0.6).max(0.1) / n as f32);
         t.spoken = if on { (0..n).map(|i| 0.1 + i as f32 * gap).collect() } else { Vec::new() };
         if on && enter.is_none() {
-            *enter = Some(Motion::new(Preset::Blur, 0.3));
+            *enter = Some(Motion::new(Preset::Blur, 0.4).smooth());
         }
     }
     let mut voice = false;
@@ -1071,6 +1074,22 @@ fn spoken(ui: &mut Ui, t: &mut TextProps, enter: &mut Option<Motion>, len: f64) 
         heavy(ui, "Sa graisse", &t.font, &mut p.weight);
     }
     voice
+}
+
+/// Le nombre d'un texte qui monte depuis zéro.
+fn climbing(ui: &mut Ui, t: &mut TextProps, len: f64) {
+    if !Tally::suits(&t.text) || t.ticker != 0.0 {
+        return;
+    }
+    let mut on = t.tally.is_some();
+    if switch(ui, "Compter jusqu'au nombre", &mut on) {
+        t.tally = on.then(|| Tally { at: 0.1, dur: 1.4f32.min(len as f32 * 0.5) });
+    }
+    let Some(n) = &mut t.tally else { return };
+    num(ui, "Commence à", &mut n.at, 0.0..=len as f32, 1.0, " s");
+    n.at = n.at.within(0.0, len as f32);
+    num(ui, "Durée", &mut n.dur, 0.1..=5.0, 1.0, " s");
+    n.dur = n.dur.clamp(0.05, 60.0);
 }
 
 /// Le texte qui en devient un autre : 2026, puis 2027.
@@ -1167,6 +1186,9 @@ fn banner(ui: &mut Ui, b: &mut BannerProps, name: &mut String, focus: &mut bool,
     line(ui, &mut b.role, if live { "Phrase" } else { "Fonction" });
     if live {
         line(ui, &mut b.tag, "Mention, par exemple : En direct");
+    }
+    if b.style == BannerStyle::Offset {
+        line(ui, &mut b.tag, "Organisation, par exemple : Zurcher");
     }
     let mut style = b.style;
     choice(ui, "Style", &mut style, &BannerStyle::ALL);
@@ -1421,6 +1443,9 @@ fn motions(ui: &mut Ui, l: &mut Layer, act: &mut Option<Act>) {
             }
             num(ui, "Ampleur", &mut m.amount, 10.0..=400.0, 100.0, " %");
             m.amount = m.amount.max(0.0);
+            if !matches!(m.preset, Preset::Typewriter | Preset::Flash | Preset::Bounce | Preset::Wipe | Preset::Draw) {
+                switch(ui, "Mouvement fluide", &mut m.glide);
+            }
             ui.add_space(4.0);
         });
     }

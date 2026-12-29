@@ -103,7 +103,7 @@ Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
 Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
 
 À POSER SUR TA VIDÉO
-Sept modèles sobres, pour une vidéo où quelqu'un parle : « Question d'ouverture », « D'une année à l'autre »,
+Huit modèles sobres, pour une vidéo où quelqu'un parle : « Chiffres clés », « Question d'ouverture », « D'une année à l'autre »,
 « Mots clés », « Points clés », « Thème de l'année », « Verset » et « Carte de vœux ».
 1. Mets ta vidéo dans le projet, en grand : elle doit remplir l'image.
 2. Place la tête de lecture à l'instant où la personne dit la phrase.
@@ -138,9 +138,20 @@ Le nom écrit dessous se change dans « Textes », à droite.
 Pour ajouter l'intro devant ta vidéo : onglet « Modèles », glisse le modèle au début de la timeline.
 
 LES BANDEAUX DE NOM
-Onglet « Éléments », « Bandeaux de nom » : glisse l'un des six sur ta vidéo, puis écris le nom et la fonction à droite.
+Onglet « Éléments », « Bandeaux de nom » : glisse l'un des sept sur ta vidéo, puis écris le nom et la fonction à droite.
 Il s'élargit avec le texte, entre et repart tout seul. Tire sa barre dans la timeline pour choisir quand il se montre.
+« Décalé » : le prénom, puis le nom un peu plus loin, avec la fonction et l'organisation en tout petit.
 « Avec logo » : lâche une image sur le bandeau pour mettre un autre logo, ou le visage de la personne.
+
+DES MOUVEMENTS FLUIDES
+Tout ce que tu poses part en douceur et freine longtemps, sans à-coup.
+Sur un calque d'un ancien projet : à droite, sous « Entrée » ou « Sortie », allume « Mouvement fluide ».
+Pour tes images clés, choisis la courbe « Fluide ».
+Plus lent, c'est plus doux : une entrée d'une seconde est un bon départ. Le « Flou de vitesse » aide aussi.
+
+UN NOMBRE QUI MONTE
+Écris un texte avec un nombre, 95 % ou 2 500 étudiants, puis allume « Compter jusqu'au nombre » dans « Compteur ».
+Il part de zéro et arrive en douceur. « Commence à » et « Durée » règlent le moment.
 
 FILMER AVEC UNE CAMÉRA
 Onglet « Animer », « Caméra » : glisse un mouvement sur la timeline, à la seconde de ton choix, ou clique dessus
