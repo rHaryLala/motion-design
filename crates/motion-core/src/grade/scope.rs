@@ -56,8 +56,9 @@ pub fn scopes(pm: &Pixmap) -> Scopes {
         let (b, r) = chroma(c);
         let at = |v: f32| (((v + 0.5) * ROUND as f32) as usize).min(ROUND - 1);
         s.vector[at(r) * ROUND + at(b)] += 1.0;
-        s.crushed += (l < 0.5 / 255.0) as u32 as f32;
-        s.burnt += (c[0].min(c[1]).min(c[2]) > 254.5 / 255.0) as u32 as f32;
+        // Un codec n'atteint jamais tout à fait le noir ni le blanc.
+        s.crushed += (l < 3.0 / 255.0) as u32 as f32;
+        s.burnt += (c[0].min(c[1]).min(c[2]) > 251.0 / 255.0) as u32 as f32;
     }
     if n == 0.0 {
         return s;

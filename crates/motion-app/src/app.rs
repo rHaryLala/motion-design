@@ -1684,6 +1684,15 @@ impl App {
             }
             return;
         }
+        if self.color.open {
+            // Ni timeline ni bibliothèque ici : on ne lâche que des styles.
+            let cube = files.iter().map(|f| f.path().to_path_buf()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")));
+            match cube {
+                Some(p) => self.in_background(move |tx| _ = tx.send(FileMsg::Cube(crate::grade::read_cube(&p)))),
+                None => self.fail("Reviens à « Montage » pour ajouter ce fichier. Ici, on peut lâcher un style .cube."),
+            }
+            return;
+        }
         if self.over_mine(ctx) {
             let list: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
             let list: Vec<PathBuf> = list.into_iter().filter(|p| p.is_dir() || is_sound(p) || is_video(p)).collect();
@@ -1804,12 +1813,7 @@ impl App {
         self.ask(|d, tx| {
             let d = d.set_title("Choisir un style").add_filter("Style de couleurs", &["cube", "CUBE"]);
             if let Some(p) = d.pick_file() {
-                let name = p.file_stem().map_or_else(|| "Style".into(), |s| s.to_string_lossy().into_owned());
-                let read = std::fs::metadata(&p).map_err(|e| e.to_string()).and_then(|m| {
-                    if m.len() > 40 << 20 { Err("ce fichier est trop gros pour un style".into()) } else { std::fs::read(&p).map_err(|e| e.to_string()) }
-                });
-                let c = read.map_err(|e| format!("Impossible d'ouvrir ce style : {e}")).and_then(|b| motion_core::grade::Cube::read(&name, &String::from_utf8_lossy(&b)));
-                _ = tx.send(FileMsg::Cube(c));
+                _ = tx.send(FileMsg::Cube(crate::grade::read_cube(&p)));
             }
         });
     }
@@ -1819,7 +1823,10 @@ impl App {
         let name = format!("{}.cube", file_name(&format!("{} - couleurs", p.name)));
         self.ask(move |d, tx| {
             if let Some(to) = d.set_title("Enregistrer ce style").add_filter("Style de couleurs", &["cube"]).set_file_name(name).save_file() {
-                let to = to.with_extension("cube");
+                let mut to = to;
+                if to.extension().is_none_or(|e| !e.eq_ignore_ascii_case("cube")) {
+                    to.as_mut_os_string().push(".cube");
+                }
                 let title = to.file_stem().map_or_else(|| "Style".into(), |s| s.to_string_lossy().into_owned());
                 let r = std::fs::write(&to, crate::grade::as_cube(&title, &g, &p).text());
                 _ = tx.send(FileMsg::Told(r.map(|_| "Style enregistré.".into()).map_err(|e| format!("Enregistrement impossible : {e}"))));

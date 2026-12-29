@@ -228,6 +228,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Petite image d'un clip, refaite quand son étalonnage change, une fois le geste fini.
+fn thumb(app: &mut App, id: u64, at: f64) -> Option<TextureHandle> {
+    let key = format!("etal:{id}:{:x}", app.doc.look_mark(id));
+    let doc = &app.doc;
+    app.thumbs.get(&app.engine, &key, || (Arc::new(doc.alone_for_colours(id)), at, 164))
+}
+
 /// La vidéo en une ligne, et ses clips à étalonner.
 fn clips(app: &mut App, ui: &mut Ui) {
     let d = app.doc.project.duration().max(1e-3);
@@ -264,11 +271,7 @@ fn clips(app: &mut App, ui: &mut Ui) {
                 if still {
                     icon(&p, Rect::from_center_size(r.center(), Vec2::splat(20.0)), Icon::Wheel, WEAK);
                 } else {
-                    // Refaite quand son étalonnage change, une fois le geste fini.
-                    let key = format!("etal:{id}:{:x}", app.doc.look_mark(id));
-                    let part = app.doc.alone_for_colours(id);
-                    let tex = app.thumbs.get(&app.engine, &key, || (Arc::new(part), (start + end) / 2.0, 164));
-                    if let Some(t) = tex {
+                    if let Some(t) = thumb(app, id, (start + end) / 2.0) {
                         let s = t.resolution_vec2();
                         let k = (82.0 / s.x).max(48.0 / s.y);
                         let half = vec2(82.0, 48.0) / (s * k) / 2.0;
@@ -389,15 +392,21 @@ fn corrections(app: &mut App, ui: &mut Ui, id: u64) {
     });
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let others: Vec<(u64, String)> = app.doc.gradables().into_iter().filter(|o| *o != id).filter_map(|o| Some((o, app.doc.scene().layer(o).filter(|l| matches!(l.kind, Kind::Image(_)))?.name.clone()))).collect();
+        let others: Vec<_> = app.doc.gradables().into_iter().filter(|o| *o != id).filter_map(|o| app.doc.scene().layer(o)).filter(|l| matches!(l.kind, Kind::Image(_))).map(|l| (l.id, l.name.clone(), l.start, (l.start + l.end) / 2.0)).collect();
         let busy = app.color.matching.is_some();
         ui.add_enabled_ui(!others.is_empty() && !busy, |ui| {
             ui.set_width(w);
             let r = ui.menu_button(if busy { "Je compare…" } else { "Assortir à…" }, |ui| {
                 ui.label(weak("Prendre les couleurs de :"));
                 ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for (o, name) in others {
-                        if ui.button(name).clicked() {
+                    for (o, name, start, mid) in others {
+                        // Des morceaux d'une même vidéo ont tous le même nom : leur image et leur heure les distinguent.
+                        let text = format!("{}  {}:{:02}", name.chars().take(24).collect::<String>(), start as u64 / 60, start as u64 % 60);
+                        let b = match thumb(app, o, mid) {
+                            Some(t) => Button::image_and_text((t.id(), t.resolution_vec2() * (34.0 / t.resolution_vec2().y)), text),
+                            None => Button::new(text),
+                        };
+                        if ui.add(b).clicked() {
                             app.match_with(o);
                             ui.close();
                         }

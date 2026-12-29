@@ -178,6 +178,19 @@ pub fn match_to(a: (Project, f64), b: (Project, f64)) -> Option<Step> {
 }
 
 
+/// Un style de couleurs, depuis son fichier.
+pub fn read_cube(p: &std::path::Path) -> Result<grade::Cube, String> {
+    let name = p.file_stem().map_or_else(|| "Style".into(), |s| s.to_string_lossy().into_owned());
+    let read = || {
+        if std::fs::metadata(p).map_err(|e| e.to_string())?.len() > 40 << 20 {
+            return Err("il est trop gros pour un style".into());
+        }
+        std::fs::read(p).map_err(|e| e.to_string())
+    };
+    let b = read().map_err(|e| format!("Impossible d'ouvrir ce style : {e}"))?;
+    grade::Cube::read(&name, &String::from_utf8_lossy(&b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
