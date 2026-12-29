@@ -239,11 +239,23 @@ pub struct Camera {
     /// Tremblement, de 0 à 1.
     #[serde(default)]
     pub shake: f32,
+    /// Part de l'image normale et y revient en douceur, quand son clip commence ou finit au milieu d'un plan.
+    /// `Project::join_cameras` tient à jour lesquels de ses deux bouts y tombent. Rien : elle ne le fait jamais.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<[bool; 2]>,
+}
+
+/// Temps que met la caméra à quitter l'image normale, ou à y revenir.
+const JOIN: f64 = 0.8;
+
+/// Une part de ce temps, sur un clip court.
+fn joint(long: f64) -> f64 {
+    JOIN.min(long * 0.3).max(0.01)
 }
 
 impl Default for Camera {
     fn default() -> Camera {
-        Camera { make: None, path: Pose::default().into(), blur: 0.0, focus: Vec::new(), shake: 0.0 }
+        Camera { make: None, path: Pose::default().into(), blur: 0.0, focus: Vec::new(), shake: 0.0, blend: None }
     }
 }
 
@@ -257,7 +269,7 @@ impl Camera {
     /// Où elle est `lt` secondes après le début d'une scène longue de `long`, tremblement compris.
     pub fn at(&self, lt: f64, long: f64) -> Pose {
         let mut p = self.steady(lt, long);
-        let s = self.trembling();
+        let s = self.trembling() * self.settle(lt, long);
         if s > 0.0 {
             // Des ondes sans mesure commune : on n'y entend jamais le retour.
             let wave = |a: f64, b: f64, c: f64| {
@@ -276,9 +288,26 @@ impl Camera {
     /// La même, sans le tremblement.
     pub fn steady(&self, lt: f64, long: f64) -> Pose {
         match &self.make {
-            Some(m) => m.pose((lt / long.max(0.01)) as f32),
+            Some(m) => {
+                let mut p = m.pose((lt / long.max(0.01)) as f32);
+                if m.kind == Move::Forward && self.blend.is_some_and(|b| b != [false; 2]) {
+                    // Au milieu d'un plan, elle avance depuis l'image normale au lieu de finir dessus.
+                    p.z -= m.pose(0.0).z;
+                }
+                Pose::default().lerp(&p, self.settle(lt, long))
+            }
             None => self.path.at(lt).plus(self.bend(lt)),
         }
+    }
+
+    /// 0 : à un bout de son clip qui se raccorde à l'image normale. 1 : elle filme pour de bon.
+    pub(crate) fn settle(&self, lt: f64, long: f64) -> f32 {
+        let Some(on) = self.blend else { return 1.0 };
+        // Un chemin fait à la main part d'où on l'a mis.
+        let calm = |k: Option<&Key<Pose>>| self.make.is_some() || k.map_or(self.path.v, |k| k.v) == Pose::default();
+        let k = &self.path.keys;
+        let part = |on: bool, t: f64| if on { Ease::Smooth.apply((t / joint(long)).clamp(0.0, 1.0) as f32) } else { 1.0 };
+        part(on[0] && calm(k.first()), lt).min(part(on[1] && calm(k.last()), long - lt))
     }
 
     /// Écart avec le chemin en ligne brisée : à allure constante, la caméra passe ses images clés en courbe, sans à-coup.
@@ -321,7 +350,15 @@ impl Camera {
     pub fn free(&mut self, long: f64) {
         if self.make.is_some() {
             self.shake = self.trembling();
-            self.path = Anim { v: self.steady(0.0, long), keys: self.keys(long) };
+            let mut keys = self.keys(long);
+            if let Some([a, b]) = self.blend.filter(|b| *b != [false; 2]) {
+                let (from, to) = (if a { joint(long) } else { 0.0 }, if b { long - joint(long) } else { long });
+                let ends = [(0.0, a), (from, true), (to, true), (long, b)];
+                let used = |(i, (_, on)): &(usize, (f64, bool))| *on || matches!(i, 1 | 2);
+                let slow = |i: usize| if i == 1 { keys[0].ease } else { Ease::Smooth };
+                keys = ends.into_iter().enumerate().filter(used).map(|(i, (t, _))| Key { t, v: self.steady(t, long), ease: slow(i) }).collect();
+            }
+            self.path = Anim { v: self.steady(0.0, long), keys };
             self.make = None;
         }
     }
@@ -533,7 +570,7 @@ impl Scene {
         let focal = w.max(h) * crate::scene::FOCAL;
         let mut e = Eye::new(&p, far, focal);
         if e.to.apply([0.0, 0.0, far * focal])[2] > GONE * focal {
-            self.hide_edges(c, by.long, &p, &mut e, on, w, h);
+            self.hide_edges(c, by.long, (&p, c.settle(lt - by.start, by.long)), &mut e, on, w, h);
         }
         let q = on.pos.at((lt - on.start).within(0.0, on.len()));
         let d = e.distance(q.x - w / 2.0, q.y - h / 2.0);
@@ -543,7 +580,7 @@ impl Scene {
         e.mag = e.zoom * e.size / d;
         let blur = if c.blur > 0.0 {
             let sharp = self.sharp(by, c, &p, lt, w, h);
-            (0.034 * c.blur * (d - sharp).abs() / d).min(0.06) * w.min(h) * e.zoom
+            (0.034 * c.blur * c.settle(lt - by.start, by.long) * (d - sharp).abs() / d).min(0.06) * w.min(h) * e.zoom
         } else {
             0.0
         };
@@ -552,12 +589,12 @@ impl Scene {
     }
 
     /// Un calque qui touche les bords de l'image ne doit pas les montrer quand la caméra bouge.
-    fn hide_edges(&self, c: &Camera, long: f64, p: &Pose, e: &mut Eye, l: &Layer, w: f32, h: f32) {
+    fn hide_edges(&self, c: &Camera, long: f64, (p, part): (&Pose, f32), e: &mut Eye, l: &Layer, w: f32, h: f32) {
         if matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_) | Kind::Globe(_)) {
             return;
         }
         if let Some(b) = backdrop(l, w, h) {
-            self.face(c, long, p, e, b, w, h);
+            self.face(c, long, (p, part), e, b, w, h);
             return;
         }
         let Some((b, on)) = around(l, l.rest_time() - l.start, w, h).zip(touching(l, w, h)) else { return };
@@ -580,13 +617,15 @@ impl Scene {
             .max(more(on[1], ay - need.y0, ay - b.y0))
             .max(more(on[3], need.y1 - ay, b.y1 - ay))
             .within(1.0, MOST);
+        // Il reprend sa taille là où la caméra rejoint l'image normale.
+        let k = 1.0 + (k - 1.0) * part;
         e.size *= k;
         e.slip = ((1.0 - k) * ax * e.far, (1.0 - k) * ay * e.far);
     }
 
     /// Tourne vers la caméra un décor qui couvre `b`, l'agrandit juste assez pour toute la scène, et le retient s'il
     /// le faut : quoi qu'elle fasse, il remplit l'image.
-    fn face(&self, c: &Camera, long: f64, p: &Pose, e: &mut Eye, b: Box2, w: f32, h: f32) {
+    fn face(&self, c: &Camera, long: f64, (p, on): (&Pose, f32), e: &mut Eye, b: Box2, w: f32, h: f32) {
         let focal = e.focal;
         // Ce que montrent les quatre coins si le décor ne glissait pas, et de combien il glisse, dans son plan.
         let shown = |p: &Pose| {
@@ -617,9 +656,9 @@ impl Scene {
             a.min(x).min(side(k * b.y1 - n.y1, d.1)).min(side(n.y0 - k * b.y0, -d.1))
         });
         let (n, d, q) = shown(p);
-        let (n, d) = (n.grow(w.min(h) * 0.002), (d.0 * part, d.1 * part));
+        let (n, d) = (n.grow(w.min(h) * 0.002 * on), (d.0 * part, d.1 * part));
         // Entre deux poses mesurées, ou sous le tremblement, on le recale à l'instant même.
-        let k = k.max(n.w() / b.w()).max(n.h() / b.h());
+        let k = (1.0 + (k - 1.0) * on).max(n.w() / b.w()).max(n.h() / b.h());
         let hold = |d: f32, lo: f32, hi: f32| d.min(hi.max(lo)).max(lo.min(hi));
         let d = (hold(d.0, k * b.x0 - n.x0, k * b.x1 - n.x1), hold(d.1, k * b.y0 - n.y0, k * b.y1 - n.y1));
         // `d` est où regarde la caméra dans le décor : le décor part de l'autre côté.
@@ -997,6 +1036,39 @@ mod tests {
         p.scenes[0].layers[0].still = true;
         let flat = project(None, vec![at(shape(1, 300.0, 80.0, 0xFFFFFF), 300.0, 900.0, 1.0)]);
         assert_eq!(shot(&p, 0.0).data(), shot(&flat, 0.0).data());
+    }
+
+    #[test]
+    fn a_camera_in_the_middle_of_a_shot_leaves_and_comes_back_without_a_jump() {
+        use crate::{Aspect, Kind, Rig, ShapeKind, ShapeProps};
+        for (kind, _, _) in Move::ALL {
+            for free in [false, true] {
+                let mut p = Project::fresh(Aspect::Wide);
+                let (w, h) = (p.width as f32, p.height as f32);
+                p.scenes[0].layers.clear();
+                let mut shot = Layer::new(1, "", Kind::Shape(ShapeProps::new(ShapeKind::Rect, w, h)), 0.0, 10.0);
+                shot.pos = crate::vec2(w / 2.0, h / 2.0).into();
+                shot.away = 0.6;
+                let cam = Camera { blend: Some([false; 2]), ..Camera::from(kind) };
+                let clip = Layer::new(2, "", Kind::Camera(Rig { camera: Some(cam), ..Rig::default() }), 3.0, 8.0);
+                p.scenes[0].layers.extend([shot, clip]);
+                p.join_cameras();
+                if free && let Kind::Camera(r) = &mut p.scenes[0].layers[1].kind {
+                    r.camera.as_mut().unwrap().free(5.0);
+                }
+                let at = |t: f64| seen(&p, 0, t, w * 0.9, h * 0.8);
+                let same = (w * 0.9, h * 0.8);
+                assert!(near(at(3.0), same, 1.0) && near(at(7.999), same, 1.0), "{kind:?} {free} {:?} {:?}", at(3.0), at(7.999));
+                assert!((1..18).any(|i| !near(at(3.0 + i as f64 / 4.0), same, 8.0)), "{kind:?} ne bouge plus");
+                // Jamais un saut en route, ni un bord qui se montre.
+                for i in 0..150 {
+                    let t = 2.9 + i as f64 / 28.0;
+                    assert!(near(at(t), at(t + 1.0 / 60.0), 40.0), "{kind:?} {free} {t}");
+                    let (a, b) = (seen(&p, 0, t, 0.0, 0.0), seen(&p, 0, t, w, h));
+                    assert!(a.0 < 6.0 && a.1 < 6.0 && b.0 > w - 6.0 && b.1 > h - 6.0, "{kind:?} {free} {t} {a:?} {b:?}");
+                }
+            }
+        }
     }
 
     #[test]

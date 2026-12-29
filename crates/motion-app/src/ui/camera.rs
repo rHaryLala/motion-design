@@ -96,6 +96,10 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             num(ui, "Tremblement", &mut c.shake, 0.0..=100.0, 100.0, " %");
             c.shake = c.shake.clamp(0.0, 1.0);
         }
+        let mut soft = c.blend.is_some();
+        if switch(ui, "Raccord en douceur", &mut soft) {
+            c.blend = soft.then_some([false; 2]);
+        }
         if c != old {
             app.doc.eye_mut().into_iter().for_each(|old| *old = c.clone());
         }

@@ -4,6 +4,7 @@
 //! est débité à ses coupes, une partie par plan ; ensuite les parties sont remises bout à bout, et chaque calque
 //! garde sa piste.
 
+use crate::camera::Camera;
 use crate::cue::Hook;
 use crate::model::*;
 use crate::scene::covers;
@@ -48,6 +49,34 @@ impl Project {
         if let ([_], None) = (&self.scenes[..], &self.whole) {
             let end = self.content_end();
             self.scenes[0].duration = if end > 0.0 { end.max(MIN_SCENE) } else { EMPTY };
+        }
+    }
+
+    /// Dit à chaque caméra qui se raccorde en douceur lesquels de ses bouts tombent au milieu d'un plan. Sur une
+    /// coupe, ou contre une autre caméra, elle n'a rien à raccorder.
+    pub fn join_cameras(&mut self) {
+        let mut all = Vec::new();
+        for s in &self.scenes {
+            for (i, c) in s.layers.iter().enumerate() {
+                let Kind::Camera(Rig { camera: Some(Camera { blend: Some(old), .. }), .. }) = &c.kind else { continue };
+                let shots: Vec<&Layer> = s.layers[..i].iter().filter(|l| self.is_shot(l)).collect();
+                let mate = |t: f64| {
+                    let is = |o: &&Layer| o.id != c.id && matches!(o.kind, Kind::Camera(_));
+                    s.layers.iter().filter(is).any(|o| (o.start - t).abs() < SAME || (o.end - t).abs() < SAME)
+                };
+                let mid = |t: f64| !mate(t) && shots.iter().any(|l| l.start < t - SAME && l.end > t + SAME);
+                let new = [mid(c.start), mid(c.end)];
+                if new != *old {
+                    all.push((c.id, new));
+                }
+            }
+        }
+        for l in self.scenes.iter_mut().flat_map(|s| &mut s.layers) {
+            if let Some((_, new)) = all.iter().find(|a| a.0 == l.id)
+                && let Kind::Camera(Rig { camera: Some(c), .. }) = &mut l.kind
+            {
+                c.blend = Some(*new);
+            }
         }
     }
 

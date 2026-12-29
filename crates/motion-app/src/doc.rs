@@ -329,6 +329,7 @@ impl Doc {
         self.keep_joined();
         self.project.fit_blocks();
         self.project.fit_length();
+        self.project.join_cameras();
         self.project.place_cues();
         if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() {
             self.sel = None;

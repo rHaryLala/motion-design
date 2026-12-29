@@ -107,6 +107,9 @@ impl Doc {
         let fresh = r.camera.is_none();
         r.drift = 0.0;
         let c = r.camera.get_or_insert_default();
+        if fresh {
+            c.blend = Some([false; 2]);
+        }
         match kind {
             Some(k) => {
                 let old = c.make.unwrap_or(Make::new(k));
@@ -120,6 +123,7 @@ impl Doc {
         if fresh && self.below(id).iter().all(|i| self.scene().layers[*i].away == 0.0) {
             self.stage_layers();
         }
+        self.project.join_cameras();
         Ok(())
     }
 
