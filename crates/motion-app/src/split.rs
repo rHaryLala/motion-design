@@ -14,11 +14,9 @@ const BETWEEN: f32 = 0.45;
 impl Doc {
     /// La photo d'un calque, s'il peut être séparé en deux plans.
     pub fn splittable(&self, id: u64) -> Result<Arc<Asset>, &'static str> {
-        if self.scene == WHOLE {
-            return Err("Cette photo passe par-dessus plusieurs scènes : raccourcis-la pour qu'elle tienne dans une seule.");
-        }
-        if self.travels() {
-            return Err("Cette scène est une traversée : ses photos sont déjà en profondeur.");
+        let s = self.scene();
+        if s.layer(id).and_then(|l| s.camera_over(l, self.now.within(l.start, l.end - 1e-3))).and_then(Layer::filming).is_some_and(|f| f.travel > 0.0) {
+            return Err("Une traversée la filme : cette photo est déjà en profondeur.");
         }
         let photo = |l: &Layer| match &l.kind {
             Kind::Image(i) if i.video.is_none() => Some((i.mount.clone(), self.project.assets.get(&i.asset)?.clone())),
@@ -72,19 +70,30 @@ impl Doc {
             (b.shadow, b.glow, b.cutout) = (None, None, None);
             self.scene_mut().layers.insert(i, b);
         }
-        let fresh = !self.filmed();
-        if fresh {
-            _ = self.film(Some(Move::Forward));
-        }
+        // Une caméra le temps de la photo, si rien ne la filme déjà.
+        let s = self.scene();
+        let (from, to) = self.span_of(id).unwrap_or((0.0, 1.0));
+        let over = s.layer(id).and_then(|l| s.camera_over(l, self.now.within(from, to - 1e-3))).map(|c| c.id);
+        let fresh = over.is_none();
+        let cam = match over {
+            Some(c) => c,
+            None => {
+                let Ok(c) = self.film_at(from, None) else { return id };
+                let l = self.scene_mut().layer_mut(c).unwrap();
+                (l.start, l.end) = (from, to);
+                _ = self.film_with(c, Some(Move::Forward));
+                c
+            }
+        };
+        self.choose_only(cam);
         if title {
             return self.title_behind(id);
         }
-        if fresh && let Some(c) = &mut self.scene_mut().camera {
+        if fresh && let Some(c) = self.eye_mut() {
             // Un fond un peu flou, comme avec un bon appareil photo.
             (c.blur, c.focus) = (0.3, vec![camera::Focus { t: 0.0, on: id }]);
         }
-        self.sel = Some(crate::camera::CAMERA);
-        crate::camera::CAMERA
+        cam
     }
 
     /// Cherche un décor qui ne va plus avec la photo de son sujet, parce qu'on l'a remplacée. En attendant qu'il se
@@ -235,7 +244,7 @@ mod tests {
 
     /// Une photo plein cadre et son décor.
     fn photo() -> (Doc, u64, Arc<Asset>) {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         let a = templates::sample();
         let id = d.import(Media::Image(a.clone()), None, None, 0.0);
         let Kind::Image(i) = &mut d.layer_mut().unwrap().kind else { panic!() };
@@ -251,20 +260,20 @@ mod tests {
         d.deepen(id, back, false);
         let s = d.scene();
         let (b, f) = (&s.layers[0], &s.layers[1]);
-        assert_eq!((s.layers.len(), f.id), (2, id));
+        assert_eq!((s.layers.len(), f.id), (3, id));
         assert!(b.away > f.away + 0.5, "{} {}", b.away, f.away);
         // La même place, la même taille : au repos, l'image ne change pas.
         let (Kind::Image(x), Kind::Image(y), Kind::Image(z)) = (&b.kind, &f.kind, &old.kind) else { panic!() };
         assert!(x.size == z.size && y.size == z.size && b.pos == old.pos && f.pos == old.pos);
         assert_eq!((x.cut.mode, y.cut.mode), (CutMode::Keep, CutMode::Auto));
-        assert_eq!(s.camera.as_ref().unwrap().focus[0].on, id);
+        assert_eq!(d.eye().unwrap().focus[0].on, id);
         assert_eq!(d.backing(id), Some(b.id));
         // Une seconde fois : rien ne se dédouble.
         let again = d.scene().layers[0].kind.clone();
         let Kind::Image(k) = &again else { panic!() };
         let back = d.project.assets[&k.asset].clone();
         d.deepen(id, back, false);
-        assert_eq!(d.scene().layers.len(), 2);
+        assert_eq!(d.scene().layers.len(), 3);
     }
 
     #[test]
@@ -272,7 +281,7 @@ mod tests {
         let (mut d, id, back) = photo();
         let title = d.deepen(id, back, true);
         let s = d.scene();
-        assert_eq!(s.layers.iter().map(|l| l.id).collect::<Vec<_>>()[1..], [title, id]);
+        assert_eq!(s.layers.iter().map(|l| l.id).collect::<Vec<_>>()[1..3], [title, id]);
         let a: Vec<f32> = s.layers.iter().map(|l| l.away).collect();
         assert!(a[0] > a[1] && a[1] > a[2], "{a:?}");
         let l = s.layer(title).unwrap();
@@ -341,7 +350,7 @@ mod tests {
         assert!(d.stale().is_none() && Arc::ptr_eq(&shows(&d), &filled));
         // Les deux plans remplissent toujours l'image.
         let s = d.scene();
-        assert!(s.layers.iter().all(|l| covers(&d.project, l, 1.0)));
+        assert!(s.layers.iter().filter(|l| !l.is_tool()).all(|l| covers(&d.project, l, 1.0)));
     }
 
     #[test]

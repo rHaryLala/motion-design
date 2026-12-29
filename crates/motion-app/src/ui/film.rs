@@ -58,7 +58,6 @@ pub fn strip(app: &mut App, p: &Painter, v: &Arc<Video>, seen: Rect, zero: f32, 
 pub enum Ask {
     Replace,
     Find,
-    FitScene,
     Speed(f64),
     Ramp(Option<Ramp>),
     Apply(Drag),
@@ -83,7 +82,6 @@ pub fn times(speed: f64) -> String {
 pub(super) fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer, at: At) -> Option<Ask> {
     let v = app.doc.video()?.clone();
     let (id, total, len) = (l.id, v.duration, l.len());
-    let (scene, end) = (app.doc.scene().duration, app.doc.film_end().map_or(0.0, |e| e.1));
     let Kind::Image(ImageProps { asset, video: Some(t), .. }) = &mut l.kind else { return None };
     let asset = *asset;
     let mut ask = None;
@@ -115,12 +113,6 @@ pub(super) fn panel(app: &mut App, ui: &mut Ui, l: &mut Layer, at: At) -> Option
             t.set_loop(looped, total);
         }
         let left = t.left(total);
-        if (end - scene).abs() > 0.02 && end >= 0.2 {
-            let b = Button::new(format!("Adapter la scène à la vidéo ({})", seconds(end))).min_size(wide);
-            if ui.add(b).on_hover_text("La scène dure jusqu'à la fin de la vidéo").clicked() {
-                ask = Some(Ask::FitScene);
-            }
-        }
         if !t.looped && left < len - 0.05 {
             ui.label(weak("Plus courte que son calque, elle reste ensuite sur sa dernière image."));
         }

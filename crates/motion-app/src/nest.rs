@@ -7,7 +7,7 @@ use motion_core::Within;
 use crate::app::App;
 use crate::doc::Doc;
 use crate::many::With;
-use motion_core::{Hook, Kind, Layer, Project, Sound, WHOLE, follow};
+use motion_core::{Hook, Kind, Layer, Project, Sound, follow};
 use std::borrow::Cow;
 
 /// Le film qu'on a quitté en ouvrant un bloc.
@@ -17,7 +17,6 @@ pub(crate) struct Outer {
     project: Project,
     undo: Vec<Project>,
     redo: Vec<Project>,
-    scene: usize,
     with: With,
     /// Son contenu, tel qu'à l'ouverture.
     seen: Project,
@@ -53,22 +52,8 @@ impl Doc {
             return Err(FEW);
         }
         let rest: Vec<u64> = self.chosen().into_iter().filter(|id| self.project.layer(*id).is_none()).collect();
-        let mut parts: Vec<usize> = ids.iter().filter_map(|id| self.project.part_of(*id)).collect();
-        parts.sort();
-        parts.dedup();
         // Ceux qui restent ne tombent pas dans le vide.
-        for i in &parts {
-            self.scene = *i;
-            self.keep_rows();
-        }
-        if parts.len() > 1 {
-            // Pris dans plusieurs scènes, ils vont ensemble là où tout le film passe, derrière ce qui y est déjà.
-            for from in parts.into_iter().rev().filter(|i| *i != WHOLE) {
-                let own: Vec<u64> = ids.iter().copied().filter(|id| self.project.part_of(*id) == Some(from)).collect();
-                self.shift_parts(&own, from, WHOLE);
-                self.project.whole_mut().layers.rotate_right(own.len());
-            }
-        }
+        self.keep_rows();
         let id = self.project.merge(&ids).ok_or(FEW)?;
         if !rest.is_empty() {
             self.project.link(&[&[id], &rest[..]].concat());
@@ -160,12 +145,12 @@ impl Doc {
         let inner = self.project.inside(id)?;
         let clean = !self.dirty();
         let project = std::mem::replace(&mut self.project, inner);
-        let (scene, with) = (self.scene, std::mem::take(&mut self.with));
-        (self.scene, self.sel) = (0, None);
+        let with = std::mem::take(&mut self.with);
+        self.sel = None;
         self.tidy();
         self.absorb();
         let (undo, redo) = self.swap_history((Vec::new(), Vec::new()));
-        self.outer.push(Outer { id, project, undo, redo, scene, with, seen: self.project.clone() });
+        self.outer.push(Outer { id, project, undo, redo, with, seen: self.project.clone() });
         self.kept = clean.then(|| self.project.clone());
         Some(zero)
     }
@@ -181,7 +166,7 @@ impl Doc {
         let inner = std::mem::replace(&mut self.project, o.project);
         self.absorb();
         self.swap_history((o.undo, o.redo));
-        (self.scene, self.sel, self.with) = (o.scene, Some(o.id), o.with);
+        (self.sel, self.with) = (Some(o.id), o.with);
         if inner != o.seen {
             self.project.put_back(o.id, &inner);
         }
@@ -197,7 +182,7 @@ impl Doc {
     /// Instant de la vidéo où commence le contenu d'un bloc.
     fn zero(&self, id: u64) -> Option<f64> {
         let l = self.project.layer(id)?;
-        Some(self.project.scene_start(self.project.part_of(id)?) + l.start - l.block()?.from)
+        Some(l.start - l.block()?.from)
     }
 
     /// Le film entier, avec ce qu'on est en train de changer dans un bloc ouvert.
@@ -256,9 +241,8 @@ impl App {
         self.new_ground();
         // Hors du bloc, on va là où tout est en place.
         let (here, last) = (self.time - zero, (from + len - self.frame_len()).max(from));
-        let to = if (from..=from + len).contains(&here) { here } else { crate::app::pose(self.doc.scene()) };
+        let to = if (from..=from + len).contains(&here) { here } else { crate::app::look(&self.doc.project) };
         self.seek(to.within(from, last));
-        self.land();
     }
 
     /// Revient dans ce qui contient le bloc ouvert, au même instant de la vidéo. Rend le décalage du temps.
@@ -298,7 +282,7 @@ mod tests {
 
     /// Trois formes, une seconde après l'autre, et un bruitage attaché à la deuxième.
     fn doc() -> (Doc, [u64; 3], u64) {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         d.project.scenes[0].duration = 12.0;
         let ids = [0.0, 1.0, 2.0].map(|t| {
             let id = d.insert(Element::Shape(ShapeKind::Rect), Some(motion_core::vec2(500.0 + 200.0 * t as f32, 500.0)), t);
@@ -338,16 +322,16 @@ mod tests {
     }
 
     #[test]
-    fn layers_of_two_scenes_merge_across_the_cut() {
+    fn distant_layers_merge_too() {
         let (mut d, ids, _) = doc();
-        d.add_scene(1);
-        let far = d.insert(Element::Shape(ShapeKind::Ellipse), None, 0.0);
+        let far = d.insert(Element::Shape(ShapeKind::Ellipse), None, 12.0);
+        d.tidy();
         let long = d.project.duration();
         d.commit();
         let old = d.project.clone();
         d.choose_many(vec![ids[2], far]);
         let id = d.merge().unwrap();
-        assert_eq!((d.project.part_of(id), d.project.duration()), (Some(WHOLE), long));
+        assert_eq!((d.span_of(id).unwrap().1, d.project.duration()), (long, long));
         [1.5, 3.0, 5.5, 13.0].iter().for_each(|t| assert!(at(&d.project, *t) == at(&old, *t), "à {t}"));
     }
 

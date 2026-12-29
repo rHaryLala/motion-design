@@ -74,12 +74,11 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, area: Rect, track: Rect, ax: Axis
     }
 }
 
-/// Instants de la vidéo qui attirent un bruitage : bords des scènes, tête de lecture, arrivées des calques, temps.
+/// Instants de la vidéo qui attirent un bruitage : tête de lecture, arrivées des calques, temps.
 fn pull(app: &App, ax: Axis, t: f64) -> Option<f64> {
     let p = &app.doc.project;
     let mut marks = vec![0.0, app.time];
-    marks.extend((0..p.scenes.len()).map(|i| p.scene_start(i)));
-    marks.extend(p.parts().flat_map(|(i, s)| s.layers.iter().map(move |l| p.scene_start(i) + arrives(l))));
+    marks.extend(p.scenes[0].layers.iter().map(arrives));
     nearest(marks.into_iter(), t, (7.0 / ax.px) as f64).or_else(|| app.timeline.beats.near(t, ax.px))
 }
 
@@ -350,11 +349,7 @@ fn cue_panel(app: &mut App, ui: &mut Ui, s: &mut Sound) {
                     c.nudge = nudge;
                 }
                 if app.doc.project.unheard(s) {
-                    let why = match h {
-                        Hook::Scene(_) => "Aucune scène ne suit : ce bruitage se tait.",
-                        _ => "Ce calque ne se voit pas : son bruitage se tait.",
-                    };
-                    ui.label(weak(why));
+                    ui.label(weak("Ce calque ne se voit pas : son bruitage se tait."));
                 }
                 if ui.add(Button::new("Détacher").min_size(vec2(ui.available_width(), 28.0)))
                     .on_hover_text("Le bruitage reste où il est, et ne suit plus rien").clicked()
@@ -371,9 +366,10 @@ fn cue_panel(app: &mut App, ui: &mut Ui, s: &mut Sound) {
                 Popup::menu(&b.on_hover_text("Il suivra ce titre, cette photo ou ce passage")).show(|ui| {
                     ui.set_min_width(200.0);
                     let scene = app.doc.scene();
-                    let next = app.doc.scene + 1 < app.doc.project.scenes.len();
-                    let hooks = scene.layers.iter().rev().map(|l| Hook::Enter(l.id)).chain(next.then_some(Hook::Scene(scene.id)));
-                    let hooks: Vec<Hook> = hooks.collect();
+                    // Du plus proche de l'instant où il frappe au plus lointain.
+                    let mut near: Vec<_> = scene.layers.iter().rev().filter(|l| !l.is_whole()).map(|l| ((arrives(l) - t).abs(), l.id)).collect();
+                    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let hooks: Vec<Hook> = near.into_iter().map(|x| Hook::Enter(x.1)).collect();
                     ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         for h in hooks {
                             if ui.button(stage::capital(&app.hook_name(h))).clicked() {
@@ -557,7 +553,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
         p.rect_stroke(bar, 6, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
     }
 
-    // Repères : bords des scènes et des autres sons, tête de lecture, débuts des calques, temps de la musique.
+    // Repères : bords des autres sons, tête de lecture, débuts des calques, temps de la musique.
     let mut marks = vec![0.0, video, app.time];
     marks.extend(app.timeline.marks.iter().map(|m| m.0));
     marks.extend(app.doc.project.sounds.iter().filter(|o| o.id != id).flat_map(|o| [o.start, app.doc.sound_end(o)]));
@@ -940,7 +936,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                     });
                 });
                 sync = primary(ui, "Caler sur le rythme", 34.0).clicked();
-                ui.label(weak(say("Les scènes et l'arrivée des calques vont sur le temps le plus proche. Ctrl+Z annule tout.")));
+                ui.label(weak(say("Les coupes et l'arrivée des calques vont sur le temps le plus proche. Ctrl+Z annule tout.")));
             } else {
                 ui.label(weak("Pas de rythme net dans ce son. S'il y en a un, tape-le toi-même en écoutant."));
             }

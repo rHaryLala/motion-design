@@ -45,7 +45,7 @@ impl State {
     /// Rien si le calque n'est pas une image découpée, prête à être retouchée.
     pub fn new(app: &App, layer: u64) -> Option<State> {
         if let Some((v, c, passage)) = app.doc.footage(layer) {
-            let t = app.doc.footage_at(layer, app.scene_time())?;
+            let t = app.doc.footage_at(layer, app.time)?;
             let (reel, r) = Reel::new(v, Some(c), passage, t, &light_dir(), &app.ctx).filter(|_| !c.is_none())?;
             let mut s = State::of(layer, r.photo, r.bare);
             (s.paint, s.touches, s.reel) = (r.paint, c.touches.clone(), Some(reel));
@@ -74,7 +74,7 @@ impl State {
         let mut s = match doc.footage(layer) {
             Some((v, ..)) if v.is_lost() => return Err("Retrouve d'abord le fichier de cette vidéo, à droite"),
             Some((v, _, passage)) => {
-                let t = doc.footage_at(layer, app.scene_time()).ok_or(NONE)?;
+                let t = doc.footage_at(layer, app.time).ok_or(NONE)?;
                 let (reel, r) = Reel::new(v, None, passage, t, &light_dir(), &app.ctx).ok_or("Cette vidéo ne se lit pas")?;
                 State { reel: Some(reel), rub: Some(Rub::new(None, was)), ..State::of(layer, r.photo, r.bare) }
             }

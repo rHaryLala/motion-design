@@ -6,7 +6,7 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::audio::Mix;
 use motion_core::export::{CANCELLED, Format, Level, Progress, SIDES, Settings, run, snapshot};
-use motion_core::{FillMode, Project};
+use motion_core::Project;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -140,8 +140,8 @@ fn settings(app: &mut App, ui: &mut Ui) {
         ui.label(weak("Qualité"));
         let l = Level::ALL.map(|(l, n)| (l, n));
         segmented(ui, &mut e.settings.level, &l);
-        if app.doc.project.scenes.iter().any(|s| s.background.mode == FillMode::None) {
-            let s = "Une scène n'a pas de fond : une vidéo MP4 la montrera sur du noir. Choisis « Suite d'images PNG » pour garder la transparence.";
+        if !app.doc.scene().layers.iter().any(|l| l.visible && crate::track::fills(&app.doc.project, l)) {
+            let s = "Il n'y a ni fond ni image en plein écran : une vidéo MP4 montrera le reste sur du noir. Choisis « Suite d'images PNG » pour garder la transparence.";
             ui.add(Label::new(RichText::new(s).color(LIME)).wrap());
         }
     }

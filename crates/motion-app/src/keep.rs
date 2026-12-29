@@ -356,7 +356,7 @@ mod tests {
 
     fn named(name: &str) -> Monkey {
         let mut m = Monkey::new(9);
-        m.app.start(Project { name: name.into(), ..Project::blank(Aspect::Wide) }, None);
+        m.app.start(Project { name: name.into(), ..Project::fresh(Aspect::Wide) }, None);
         m
     }
 

@@ -50,8 +50,8 @@ fn stand(l: &mut Layer, was: [f32; 4], now: [f32; 4], k: f32, floor: bool) {
 }
 
 /// Vrai si le fond de la scène est sombre.
-fn dark(s: &Scene) -> bool {
-    let b = &s.background;
+fn dark(p: &Project, t: f64) -> bool {
+    let Some(b) = p.ground_at(t).map(|l| &l.fill) else { return true };
     let c = match b.mode {
         FillMode::None => return true,
         FillMode::Solid => b.c1.v,
@@ -80,37 +80,32 @@ impl Doc {
     }
 
     /// Met `new` à la place de l'image `asset`, partout où elle est montrée si c'est un logo ou un sujet détouré.
-    /// Sinon, seulement sur le calque `id` de la scène ouverte.
+    /// Sinon, seulement sur le calque `id`.
     pub fn swap_image(&mut self, id: u64, asset: u64, new: Arc<Asset>, t: f64) {
         let Some(Kind::Image(p)) = self.scene().layer(id).map(|l| &l.kind) else { return };
         let emblem = p.video.is_none() && self.is_emblem(asset, p.cut.mode, &new);
         // Un logo sur fond blanc perd ce fond. Un fond sombre ou coloré fait partie de lui.
         let new = if emblem && !new.has_holes() { new.freed().map_or(new, Arc::new) } else { new };
         let shared = emblem || self.project.assets.get(&asset).is_some_and(|a| a.has_holes());
-        let here = self.scene;
-        let mut all: Vec<(usize, u64)> = vec![(here, id)];
+        let mut all = vec![id];
         if shared {
-            for (n, s) in self.project.parts() {
-                for l in &s.layers {
-                    match &l.kind {
-                        Kind::Image(i) if i.asset == asset && i.video.is_none() && l.id != id => all.push((n, l.id)),
-                        Kind::Banner(b) if b.logo == Some(asset) => all.push((n, l.id)),
-                        _ => {}
-                    }
+            for l in &self.scene().layers {
+                match &l.kind {
+                    Kind::Image(i) if i.asset == asset && i.video.is_none() && l.id != id => all.push(l.id),
+                    Kind::Banner(b) if b.logo == Some(asset) => all.push(l.id),
+                    _ => {}
                 }
             }
         }
         let known = self.project.keep_asset(new.clone());
-        for (n, id) in all {
-            self.scene = n;
+        for (n, id) in all.into_iter().enumerate() {
             if let Some(Kind::Banner(b)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
                 b.logo = Some(known);
                 continue;
             }
             let start = self.scene().layer(id).map_or(0.0, |l| l.start);
-            self.put_image(id, known, &new, emblem, if n == here { t } else { start });
+            self.put_image(id, known, &new, emblem, if n == 0 { t } else { start });
         }
-        self.scene = here;
     }
 
     /// Montre l'image `known` sur un calque, à la place de celle qui s'y trouvait.
@@ -135,7 +130,7 @@ impl Doc {
         let (start, frame) = (l.start, vec2(self.project.width as f32, self.project.height as f32));
         self.set_cut(id, mode, start);
         // Sur un fond sombre, un logo aux lettres noires ne se verrait pas.
-        let light = emblem && dark(self.scene()) && new.bright().is_some();
+        let light = emblem && dark(&self.project, start) && new.bright().is_some();
         if let Some(Kind::Image(p)) = self.scene_mut().layer_mut(id).map(|l| &mut l.kind) {
             p.light = light;
         }
@@ -182,10 +177,8 @@ impl Doc {
         let calm = !self.moved();
         let mut done = false;
         for f in std::mem::take(&mut self.fits) {
-            let Some(n) = self.project.part_of(f.layer) else { continue };
-            let Project { scenes, whole, assets, .. } = &mut self.project;
-            let s = if n == WHOLE { whole.as_deref_mut() } else { scenes.get_mut(n) };
-            let Some(l) = s.and_then(|s| s.layer_mut(f.layer)) else { continue };
+            let Project { scenes, assets, .. } = &mut self.project;
+            let Some(l) = scenes[0].layer_mut(f.layer) else { continue };
             let Kind::Image(i) = &l.kind else { continue };
             let same = i.asset == f.asset && i.size.v == f.size && i.cut.mode == CutMode::Auto && i.mount.is_none();
             let Some(a) = assets.get(&f.asset).filter(|_| same) else { continue };
@@ -242,7 +235,7 @@ impl Doc {
             self.restore();
             return Err(e);
         }
-        (self.sel, self.scene) = (None, 0);
+        self.sel = None;
         self.tidy();
         self.commit();
         Ok(())
@@ -355,12 +348,11 @@ mod tests {
     fn a_voice_is_set_in_one_undo_step_and_replaced_in_place() {
         let mut d = posters();
         let before = d.project.clone();
-        d.scene = 4;
         assert!(d.speak("  ", &[], Some(voice(4.0)), None).is_err());
         assert_eq!(d.project, before);
         let a = voice(6.0);
         d.speak("un deux\ntrois", &[1.0, 1.5, 2.5], Some(a.clone()), None).unwrap();
-        assert_eq!((d.project.scenes.len(), d.scene, d.sel), (2, 0, None));
+        assert_eq!((d.project.spoken_scenes(), d.sel), (2, None));
         let first = d.project.voice().unwrap().clone();
         d.sound_mut(first.id).unwrap().volume = 0.5.into();
         // Le même enregistrement, une autre phrase : le son reste le même.
@@ -431,13 +423,12 @@ mod tests {
             .collect();
         assert_eq!(old.len(), 3);
         for (w, h) in [(1200, 200), (200, 900), (500, 500)] {
-            d.scene = 2;
             let id = old[2].0;
             let new = emblem(w, h, None);
             d.import(Media::Image(new.clone()), Some(id), None, 0.5);
             d.tidy();
             assert!(d.commit());
-            assert_eq!((d.scene, d.sel), (2, Some(id)));
+            assert_eq!(d.sel, Some(id));
             for (l, (_, was, _)) in logos(&d).into_iter().zip(&old) {
                 assert!(Arc::ptr_eq(shown(&d, l), &new) && l.name.is_empty());
                 let Kind::Image(i) = &l.kind else { panic!() };
@@ -493,7 +484,6 @@ mod tests {
     #[test]
     fn a_logo_on_white_loses_its_background_but_not_its_inside() {
         let mut d = relief();
-        d.scene = 2;
         let id = logos(&d)[2].id;
         d.import(Media::Image(emblem(600, 400, Some(255))), Some(id), None, 0.0);
         for l in logos(&d) {
@@ -515,11 +505,7 @@ mod tests {
     #[test]
     fn a_logo_on_white_dropped_on_a_corner_logo_is_cleaned_too() {
         let mut d = Doc::new((templates::ALL.iter().find(|t| t.name == "Inscriptions").unwrap().build)(Aspect::Tall), None);
-        let (n, id) = {
-            let on = |s: &Scene| s.layers.iter().find(|l| l.name == "Logo Zurcher").map(|l| l.id);
-            d.project.scenes.iter().enumerate().find_map(|(n, s)| on(s).map(|id| (n, id))).unwrap()
-        };
-        d.scene = n;
+        let id = d.scene().layers.iter().find(|l| l.name == "Logo Zurcher").unwrap().id;
         d.import(Media::Image(emblem(500, 500, None)), Some(id), None, 0.0);
         // Ce n'est plus le logo de l'université, mais c'est toujours un logo.
         d.import(Media::Image(emblem(500, 300, Some(250))), Some(id), None, 0.0);
@@ -561,7 +547,6 @@ mod tests {
         for (name, wanted) in [("Logo cinéma", true), ("Logo rapide", true), ("Logo dessiné", false), ("Logo en relief", false)] {
             let mut d = Doc::new((templates::ALL.iter().find(|t| t.name == name).unwrap().build)(Aspect::Wide), None);
             let id = logos(&d)[0].id;
-            d.scene = d.project.scenes.iter().position(|s| s.layer(id).is_some()).unwrap();
             d.import(Media::Image(black.clone()), Some(id), None, 0.0);
             assert!(shown(&d, d.scene().layer(id).unwrap()).has_holes(), "le fond blanc est resté");
             assert_eq!(image(&d, id).light, wanted, "{name}");

@@ -83,11 +83,8 @@ impl Doc {
         let mut p = self.project.clone();
         (p.captions, p.grain) = (None, 0.0);
         p.parts_mut().for_each(|s| s.layers.clear());
-        for s in &mut p.scenes {
-            (s.camera, s.drift, s.travel) = (None, 0.0, 0.0);
-            (s.background, s.transition.kind) = (Fill::solid(Color::hex(0x121216)), TransitionKind::Cut);
-        }
-        p.part_mut(self.scene).layers.push(only);
+        p.scenes[0].background = Fill::solid(Color::hex(0x121216));
+        p.scenes[0].layers.push(only);
         Some(p)
     }
 
@@ -125,7 +122,7 @@ mod tests {
 
     fn filmed(a: Aspect) -> (Doc, u64) {
         let p = format!("{}/../motion-core/tests/videos/suivi.mp4", env!("CARGO_MANIFEST_DIR"));
-        let mut d = Doc::new(Project::blank(a), None);
+        let mut d = Doc::new(Project::fresh(a), None);
         d.scene_mut().layers.clear();
         let id = d.import(Media::Video(Arc::new(Video::open(std::path::Path::new(&p)).unwrap())), None, None, 0.0);
         (d, id)
@@ -140,7 +137,7 @@ mod tests {
     fn a_wide_video_fills_a_tall_screen_behind_the_titles() {
         let (mut d, id) = filmed(Aspect::Tall);
         let title = d.insert(Element::Title, None, 0.0);
-        d.move_layer(id, 0);
+        (d.sel = Some(id), d.stack(true, true));
         assert!(!covers(&d.project, d.scene().layer(id).unwrap(), 0.5));
         assert_eq!(d.apply(id, Drag::Effect(Effect::Center), 0.0), None);
         assert!(covers(&d.project, d.scene().layer(id).unwrap(), 0.5));
@@ -170,7 +167,7 @@ mod tests {
         let (mut d, id) = filmed(Aspect::Tall);
         d.set_center(id, true).unwrap();
         let p = d.laid_out(id).unwrap();
-        let (l, s) = (&p.scenes[d.scene].layers[0], &p.scenes[d.scene]);
+        let (l, s) = (&p.scenes[0].layers[0], &p.scenes[0]);
         let b = content_area(l, 0.5);
         assert!(s.layers.len() == 1 && (b.w() - 1080.0).abs() < 1.0 && b.h() < 700.0, "{b:?}");
         // Le quart gauche, à mi-hauteur.

@@ -1,16 +1,15 @@
-//! La caméra de la scène : ses mouvements, sa mise au point, la vue de dessus, et sa ligne dans la timeline.
+//! Un clip de caméra : ses mouvements, sa mise au point, la vue de dessus, et ses images clés dans la timeline.
 
 use motion_core::Within;
 use super::inspector::{ease_grid, key_button, num, section};
-use super::timeline::{Axis, NAMES, nearest};
+use super::timeline::{Axis, nearest};
 use crate::app::App;
-use crate::camera::CAMERA as CHOSEN;
 use motion_core::scene::covers;
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::camera::{AWAY, focal};
 use motion_core::scene::{content_area, layer_proj};
-use motion_core::{Camera, Kind, Layer, Move, Pose};
+use motion_core::{Camera, Kind, Layer, Move, Pose, Rig};
 
 fn pic(m: Option<Move>) -> Icon {
     match m {
@@ -27,14 +26,18 @@ fn pic(m: Option<Move>) -> Icon {
 
 pub const FREE: &str = "Place-la toi-même : à chaque instant où tu la déplaces, une image clé se pose";
 
-/// Nom du mouvement d'une caméra.
-fn name(c: &Camera) -> &'static str {
-    c.make.map_or("Libre", |m| m.kind.label())
+/// Ce que fait un clip de caméra, en deux mots.
+pub(super) fn name(r: &Rig) -> &'static str {
+    match &r.camera {
+        _ if r.travel > 0.0 => "Traversée",
+        Some(c) => c.make.map_or("Libre", |m| m.kind.label()),
+        None => "Zoom lent",
+    }
 }
 
 /// Les huit mouvements. Un clic pose la caméra, ou change son mouvement.
 pub fn moves(app: &mut App, ui: &mut Ui) {
-    let now = app.doc.scene().camera.as_ref().map(|c| c.make.map(|m| m.kind));
+    let now = app.doc.eye().map(|c| c.make.map(|m| m.kind));
     let list: Vec<(Option<Move>, &str, &str)> = Move::ALL.iter().map(|m| (Some(m.0), m.1, m.2)).chain([(None, "Libre", FREE)]).collect();
     let w = ((ui.available_width() - 18.0) / 4.0).floor();
     for row in list.chunks(4) {
@@ -62,7 +65,7 @@ pub fn moves(app: &mut App, ui: &mut Ui) {
 
 /// Réglages de la caméra choisie.
 pub fn panel(app: &mut App, ui: &mut Ui) {
-    let lt = app.scene_time();
+    let t = app.time;
     let Some(before) = app.doc.camera().cloned() else { return };
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
@@ -94,16 +97,16 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             c.shake = c.shake.clamp(0.0, 1.0);
         }
         if c != old {
-            app.doc.scene_mut().camera = Some(c);
+            app.doc.eye_mut().into_iter().for_each(|old| *old = c.clone());
         }
     });
     // Le mouvement a pu changer d'un clic juste au-dessus.
     if app.doc.camera().is_some_and(|c| c.make.is_none()) {
-        section(ui, "Position de la caméra", |ui| place(app, ui, lt));
+        section(ui, "Position de la caméra", |ui| place(app, ui, t));
     }
-    section(ui, "Mise au point", |ui| sharp(app, ui, lt));
+    section(ui, "Mise au point", |ui| sharp(app, ui, t));
     section(ui, "Vue de dessus", |ui| {
-        above(app, ui, lt);
+        above(app, ui, t);
         ui.label(weak("Monte ou descends un calque pour l'éloigner ou le rapprocher.").size(12.0));
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 6.0) / 2.0;
@@ -118,7 +121,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(4.0);
     if ui.add(Button::new("Retirer la caméra").min_size(vec2(ui.available_width(), 30.0))).clicked() {
-        app.doc.unfilm();
+        app.doc.delete(t);
     }
     // Un réglage se voit mieux en mouvement : on le montre quand le geste est fini.
     let same = |a: &Camera, b: &Camera| a.make == b.make && a.shake == b.shake;
@@ -129,23 +132,24 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
     let down = ui.input(|i| i.pointer.any_down()) || ui.memory(|m| m.focused().is_some());
     if !down && ui.data_mut(|d| d.remove_temp::<bool>(key)).is_some() && app.play.is_none() {
-        app.preview(0.0, app.doc.scene().duration.min(6.0));
+        let (from, long) = app.doc.reel();
+        app.preview(from, from + long.min(6.0));
     }
 }
 
 /// Pose de la caméra libre à l'instant affiché. Chaque changement pose une image clé.
-fn place(app: &mut App, ui: &mut Ui, lt: f64) {
-    let frame = app.frame_len();
-    let old = app.doc.pose(lt);
-    let here = app.doc.pose_key(lt, frame);
+fn place(app: &mut App, ui: &mut Ui, t: f64) {
+    let (frame, from) = (app.frame_len(), app.doc.reel().0);
+    let old = app.doc.pose(t);
+    let here = app.doc.pose_key(t, frame);
     let n = app.doc.camera().map_or(0, |c| c.path.keys.len());
     ui.horizontal(|ui| {
         if key_button(ui, n > 0, here.is_some())
-            && let Some(c) = &mut app.doc.scene_mut().camera
+            && let Some(c) = app.doc.eye_mut()
         {
             match here {
                 Some(i) => c.path.remove_key(i),
-                None => c.path.put_key(lt, old),
+                None => c.path.put_key(t - from, old),
             }
         }
         let s = match (n, here) {
@@ -167,38 +171,39 @@ fn place(app: &mut App, ui: &mut Ui, lt: f64) {
     num(ui, "Zoom", &mut p.zoom, 40.0..=300.0, 100.0, " %");
     p.y = 0.0 - up;
     if p != old {
-        app.doc.put_pose(lt, p);
+        app.doc.put_pose(t, p);
     }
-    if let Some(i) = app.doc.pose_key(lt, frame) {
+    if let Some(i) = app.doc.pose_key(t, frame) {
         let now = app.doc.camera().and_then(|c| c.path.keys.get(i)).map(|k| k.ease);
         if i + 1 < app.doc.camera().map_or(0, |c| c.path.keys.len()) {
             ui.label(weak("Allure jusqu'à la suivante").size(12.0));
             if let Some(e) = ease_grid(ui, now)
-                && let Some(c) = &mut app.doc.scene_mut().camera
+                && let Some(c) = app.doc.eye_mut()
             {
                 c.path.keys[i].ease = e;
             }
         }
     }
     if ui.add(Button::new("Revenir face à l'image").min_size(vec2(ui.available_width(), 28.0))).clicked() {
-        app.doc.put_pose(lt, Pose::default());
+        app.doc.put_pose(t, Pose::default());
     }
 }
 
 /// Ce qu'on peut rendre net : tout ce qui bouge avec la caméra, du plus proche au plus lointain.
 fn subjects(app: &App) -> Vec<(u64, String)> {
-    let s = app.doc.scene();
-    s.layers.iter().rev().filter(|l| l.visible && s.away_of(l).is_some()).map(|l| (l.id, title(l))).collect()
+    let (s, id) = (app.doc.scene(), app.doc.filming().map_or(0, |l| l.id));
+    let all = app.doc.below(id).into_iter().rev().map(|i| &s.layers[i]);
+    all.filter(|l| l.visible && !l.still).map(|l| (l.id, title(l))).collect()
 }
 
 fn title(l: &Layer) -> String {
     l.name.lines().next().unwrap_or_default().to_string()
 }
 
-fn sharp(app: &mut App, ui: &mut Ui, lt: f64) {
+fn sharp(app: &mut App, ui: &mut Ui, t: f64) {
     let all = subjects(app);
-    let long = app.doc.scene().duration;
-    let Some(c) = &mut app.doc.scene_mut().camera else { return };
+    let (from, long) = app.doc.reel();
+    let Some(c) = app.doc.eye_mut() else { return };
     num(ui, "Flou autour", &mut c.blur, 0.0..=100.0, 100.0, " %");
     c.blur = c.blur.clamp(0.0, 1.0);
     let mut gone = None;
@@ -208,8 +213,11 @@ fn sharp(app: &mut App, ui: &mut Ui, lt: f64) {
             if i == 0 {
                 ui.add_sized([62.0, 24.0], Label::new(weak("Net sur").size(12.5)));
             } else {
-                let d = DragValue::new(&mut f.t).speed(0.02).range(0.05..=long).max_decimals(1).min_decimals(1).prefix("puis ").suffix(" s");
-                ui.add_sized([62.0, 24.0], d).on_hover_text("Instant où la mise au point passe à ce calque");
+                let mut at = from + f.t;
+                let d = DragValue::new(&mut at).speed(0.02).range(from + 0.05..=from + long).max_decimals(1).min_decimals(1).prefix("puis ").suffix(" s");
+                if ui.add_sized([62.0, 24.0], d).on_hover_text("Instant où la mise au point passe à ce calque").changed() {
+                    f.t = at - from;
+                }
             }
             let now = all.iter().find(|x| x.0 == f.on).map_or("Calque retiré", |x| &x.1);
             let w = ui.available_width() - 32.0;
@@ -237,7 +245,7 @@ fn sharp(app: &mut App, ui: &mut Ui, lt: f64) {
     Popup::menu(&r).show(|ui| {
         for (id, name) in all.iter().filter(|x| Some(x.0) != last) {
             if ui.button(name).clicked() {
-                app.doc.focus(*id, lt);
+                app.doc.focus(*id, t);
                 ui.close();
             }
         }
@@ -262,22 +270,23 @@ impl Plan {
     }
 }
 
-/// La scène vue du dessus : la caméra en bas, les calques devant elle. On les éloigne et on les rapproche à la souris.
-fn above(app: &mut App, ui: &mut Ui, lt: f64) {
+/// Ce qu'elle filme, vu du dessus : la caméra en bas, les calques devant elle. On les éloigne et on les rapproche à la souris.
+fn above(app: &mut App, ui: &mut Ui, t: f64) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
     let p = ui.painter_at(r);
     p.rect_filled(r, 8, ui.visuals().extreme_bg_color);
     let (w, h) = (app.doc.project.width as f32, app.doc.project.height as f32);
     let (unit, half) = (focal(w, h), w / 2.0 / focal(w, h));
     let s = app.doc.scene();
-    let Some(c) = &s.camera else { return };
-    let long = s.duration;
+    let Some((c, id)) = app.doc.eye().zip(app.doc.filming().map(|l| l.id)) else { return };
+    let (from, long) = app.doc.reel();
+    let lt = (t - from).within(0.0, long);
     let path: Vec<Pose> = (0..=48).map(|i| c.steady(long * i as f64 / 48.0, long)).collect();
     let pose = c.steady(lt, long);
 
     // Chaque calque : son numéro, son nom, sa distance, et ce qu'il occupe en largeur.
     let mut bars: Vec<(u64, String, f32, Rangef, Color32)> = Vec::new();
-    for l in s.layers.iter().filter(|l| l.visible && !l.still && l.follow.is_none()) {
+    for l in app.doc.below(id).into_iter().map(|i| &s.layers[i]).filter(|l| l.visible && !l.still && l.follow.is_none()) {
         let (t, far) = (l.rest_time() - l.start, 1.0 + l.away);
         let b = content_area(l, t).mapped(&layer_proj(&app.doc.project, l, t));
         let x = |v: f32| ((v - w / 2.0) / unit).within(-half * 1.08, half * 1.08) * far;
@@ -407,144 +416,76 @@ pub fn depth(ui: &mut Ui, l: &mut Layer) {
 pub fn menu(app: &mut App, ui: &mut Ui) {
     ui.set_min_width(170.0);
     let ctx = ui.ctx().clone();
-    let free = app.doc.camera().is_some_and(|c| c.make.is_none());
+    let id = app.doc.sel.unwrap_or_default();
+    let (free, eye) = app.doc.camera().map_or((false, false), |c| (c.make.is_none(), true));
+    let (t, locked) = (app.time, app.doc.layer().is_some_and(|l| l.locked));
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
             ui.close();
         }
     };
-    if !free {
+    if eye && !free {
         item("Rendre libre", &mut |a| a.film(None));
     }
-    item("Copier la caméra", &mut |a| a.copy(&ctx));
-    item("Étager les calques", &mut |a| a.doc.stage_layers());
-    item("Retirer la caméra", &mut |a| a.doc.unfilm());
-}
-
-/// Les caméras des autres scènes : un clic y mène.
-fn others(app: &mut App, ui: &mut Ui, zone: Rect, film: Axis) {
-    let q = ui.painter_at(zone.intersect(ui.clip_rect()));
-    for i in (0..app.doc.project.scenes.len()).filter(|i| *i != app.doc.scene) {
-        let s = &app.doc.project.scenes[i];
-        let Some(c) = &s.camera else { continue };
-        let (id, from) = (s.id, app.doc.project.scene_start(i));
-        let bar = Rect::from_x_y_ranges(film.x(from)..=film.x(from + s.duration), zone.y_range().shrink(3.0));
-        let seen = bar.intersect(zone);
-        if !seen.is_positive() {
-            continue;
-        }
-        let b = ui.interact(seen, ui.scope_id().with(("caméra", id)), Sense::click());
-        q.rect_filled(bar, 6, CAMERA.gamma_multiply(if b.hovered() { 0.75 } else { 0.45 }));
-        let text = q.with_clip_rect(seen.shrink2(vec2(6.0, 0.0)));
-        text.text(pos2(seen.left() + 14.0, zone.center().y), Align2::LEFT_CENTER, name(c), FontId::proportional(11.5), Color32::WHITE);
-        b.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Caméra de la scène {}", i + 1)));
-        if let Some(m) = b.interact_pointer_pos().filter(|_| b.clicked()) {
-            app.seek(film.t(m.x));
-            app.doc.sel = Some(CHOSEN);
-            return;
-        }
+    if eye {
+        item("Étager les calques", &mut |a| a.doc.stage_layers());
     }
+    item(&crate::keys::say("Dupliquer (Ctrl+D)"), &mut |a| a.doc.duplicate());
+    item("Copier", &mut |a| a.copy(&ctx));
+    item("Coller", &mut |a| a.paste());
+    item(&crate::keys::say("Couper à la tête de lecture (Ctrl+K)"), &mut |a| a.split());
+    item(if locked { "Déverrouiller" } else { "Verrouiller" }, &mut |a| a.doc.layer_mut().into_iter().for_each(|l| l.locked = !locked));
+    item("Supprimer", &mut |a| {
+        a.doc.choose_only(id);
+        a.doc.delete(t);
+    });
 }
 
-/// Ligne de la caméra, sous les pistes : une barre par scène filmée.
-pub(super) fn row(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, film: Axis) {
-    let p = ui.painter().clone();
-    p.rect_filled(r, 0, Color32::from_rgb(0x16, 0x16, 0x19));
-    p.hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
-    let here = app.shown();
-    let home = std::mem::replace(&mut app.doc.scene, here);
-    line(app, ui, r, track, film);
-    app.doc.scene = home;
-    if app.doc.sel == Some(CHOSEN) {
-        app.land();
-    }
-}
-
-fn line(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, film: Axis) {
-    let p = ui.painter().clone();
-    let zone = Rect::from_min_max(pos2(track.left() - 3.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
-    others(app, ui, zone, film);
-    let ax = film.since(app.doc.project.scene_start(app.doc.scene));
-    let mid = r.center().y;
-    let left = r.left();
-    let pic = Rect::from_center_size(pos2(left + 75.0, mid), Vec2::splat(16.0));
-    let Some(c) = app.doc.scene().camera.clone() else {
-        // Une invitation discrète : c'est ici qu'on la cherche.
-        let r = Rect::from_min_max(r.min, pos2(track.left() - 4.0, r.bottom()));
-        let resp = ui.interact(r, ui.scope_id().with("ajouter une caméra"), Sense::click());
-        let col = if resp.hovered() { CAMERA_LIGHT } else { Color32::from_gray(105) };
-        if resp.hovered() {
-            p.rect_filled(r.shrink2(vec2(4.0, 1.0)), 6, CARD);
-        }
-        icon(&p, pic, Icon::Film, col);
-        p.text(pos2(left + 90.0, mid), Align2::LEFT_CENTER, "Ajouter une caméra", FontId::proportional(12.5), col);
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Ajouter une caméra"));
-        if resp.on_hover_text("Elle filme la scène affichée : elle s'approche, tourne ou glisse devant tes calques, rangés en profondeur").clicked() {
-            app.film(Some(Move::Forward));
-        }
+/// Sur le clip d'une caméra, dans la timeline : ses images clés, et les passages de sa mise au point. `ax` : la règle
+/// de toute la vidéo.
+pub(super) fn keys(app: &mut App, ui: &mut Ui, id: u64, bar: Rect, zone: Rect, ax: Axis) {
+    let Some(l) = app.doc.scene().layer(id) else { return };
+    let Kind::Camera(Rig { camera: Some(c), travel, .. }) = &l.kind else { return };
+    if *travel > 0.0 {
         return;
-    };
-    let on = app.doc.sel == Some(CHOSEN);
-    if on {
-        p.rect_filled(Rect::from_min_max(r.min + vec2(4.0, 1.0), pos2(track.right() + 6.0, r.bottom() - 1.0)), 6, Color32::from_rgb(0x1F, 0x2E, 0x33));
     }
-    let head = Rect::from_min_max(r.min, pos2(left + NAMES - 4.0, r.bottom()));
-    let nr = ui.interact(head, ui.scope_id().with("nom de la caméra"), Sense::click());
-    if nr.hovered() && !on {
-        p.rect_filled(head.with_min_x(left + 62.0).shrink2(vec2(0.0, 1.0)), 6, CARD);
-    }
-    icon(&p, pic, Icon::Film, CAMERA_LIGHT);
-    p.text(pos2(left + 90.0, mid), Align2::LEFT_CENTER, "Caméra", FontId::proportional(12.5), if on { Color32::WHITE } else { TEXT });
-    nr.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Caméra"));
-
-    let long = app.doc.scene().duration;
+    let (c, from, long) = (c.clone(), l.start, l.len());
+    let on = app.doc.sel == Some(id);
     let q = ui.painter_at(zone.intersect(ui.clip_rect()));
-    let bar = Rect::from_min_max(pos2(ax.x(0.0), r.top() + 3.0), pos2(ax.x(long), r.bottom() - 3.0));
-    q.rect_filled(bar, 6, CAMERA.gamma_multiply(if on { 1.0 } else { 0.75 }));
-    let tx = bar.left().max(zone.left()) + 14.0;
-    q.text(pos2(tx, mid), Align2::LEFT_CENTER, format!("Caméra   ({})", name(&c)), FontId::new(11.5, bold()), Color32::WHITE);
-    if on {
-        q.rect_stroke(bar, 6, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
-    }
-    let body = ui.interact(bar.intersect(zone), ui.scope_id().with("barre de la caméra"), Sense::click());
-    let picked = [&nr, &body].into_iter().any(|x| x.clicked() || x.secondary_clicked());
-    nr.context_menu(|ui| menu(app, ui));
-    body.context_menu(|ui| menu(app, ui));
+    let x = |t: f64| ax.x(from + t);
 
     // Ce qui se glisse se cale sur les temps de la musique, sinon sur une grille.
     let free = ui.input(|i| i.modifiers.shift);
-    let from = app.doc.project.scene_start(app.doc.scene);
-    let (marks, head) = (app.timeline.marks.clone(), app.scene_time());
-    let beats = app.timeline.beats.clone();
+    let (marks, beats, head) = (app.timeline.marks.clone(), app.timeline.beats.clone(), app.time);
     let snap = |t: f64| {
-        let beat = beats.near(from + t, ax.px).map(|b| b - from);
-        let mark = || nearest(marks.iter().map(|m| m.0 - from).chain([head]), t, (6.0 / ax.px) as f64);
+        let t = from + t;
+        let mark = || nearest(marks.iter().map(|m| m.0).chain([head]), t, (6.0 / ax.px) as f64);
         let step = if free { 100.0 } else { 20.0 };
-        beat.or_else(mark).filter(|_| !free).unwrap_or((t * step).round() / step)
+        beats.near(t, ax.px).or_else(mark).filter(|_| !free).unwrap_or((t * step).round() / step) - from
     };
     let hold = |ui: &mut Ui, resp: &Response, t: f64| -> Option<f64> {
         if resp.drag_started() {
             ui.data_mut(|d| d.insert_temp(resp.id, t));
         }
-        let from = ui.data(|d| d.get_temp(resp.id)).unwrap_or(t);
-        resp.dragged().then(|| snap(from + (resp.total_drag_delta().unwrap_or_default().x / ax.px) as f64))
+        let was = ui.data(|d| d.get_temp(resp.id)).unwrap_or(t);
+        resp.dragged().then(|| snap(was + (resp.total_drag_delta().unwrap_or_default().x / ax.px) as f64))
     };
 
     // Passages de la mise au point : de petits ronds, en haut de la barre.
     let mut act: Option<Box<dyn FnOnce(&mut App)>> = None;
     for (i, f) in c.focus.iter().enumerate().skip(1) {
-        let at = pos2(ax.x(f.t), bar.top() + 4.0);
+        let at = pos2(x(f.t), bar.top() + 4.0);
         if !zone.contains(at) {
             continue;
         }
-        let k = ui.interact(Rect::from_center_size(at, vec2(12.0, 10.0)), ui.scope_id().with(("net", i)), Sense::click_and_drag());
+        let k = ui.interact(Rect::from_center_size(at, vec2(12.0, 10.0)), ui.scope_id().with(("net", id, i)), Sense::click_and_drag());
         q.circle(at, if k.hovered() || k.dragged() { 4.5 } else { 3.5 }, LIME, Stroke::new(1.0, DARK));
         if let Some(t) = hold(ui, &k, f.t) {
             let lo = c.focus[i - 1].t + 0.1;
             let hi = c.focus.get(i + 1).map_or(long - 0.05, |n| n.t - 0.1);
             act = Some(Box::new(move |a| {
-                if let Some(f) = a.doc.scene_mut().camera.as_mut().and_then(|c| c.focus.get_mut(i)) {
+                if let Some(f) = a.doc.eye_mut().and_then(|c| c.focus.get_mut(i)) {
                     f.t = t.max(lo).min(hi.max(lo));
                 }
             }));
@@ -554,28 +495,28 @@ fn line(app: &mut App, ui: &mut Ui, r: Rect, track: Rect, film: Axis) {
     }
     // Images clés du mouvement.
     for (i, key) in c.keys(long).iter().enumerate() {
-        let at = pos2(ax.x(key.t), bar.bottom() - 6.0);
+        let at = pos2(x(key.t), bar.bottom() - 6.0);
         if !zone.expand(6.0).contains(at) {
             continue;
         }
         let d = Rect::from_center_size(at, Vec2::splat(13.0));
-        let k = ui.interact(d, ui.scope_id().with(("pose", i)), Sense::click_and_drag());
-        let here = on && (app.scene_time() - key.t).abs() < app.frame_len() * 0.6;
+        let k = ui.interact(d, ui.scope_id().with(("pose", id, i)), Sense::click_and_drag());
+        let here = on && (app.time - from - key.t).abs() < app.frame_len() * 0.6;
         let d = if k.hovered() || k.dragged() { d.expand(1.5) } else { d };
         let q = ui.painter_at(zone.expand2(vec2(6.0, 0.0)).intersect(ui.clip_rect()));
         icon(&q, d, Icon::DiamondFull, if here { LIME } else { Color32::WHITE });
         icon(&q, d, Icon::Diamond, DARK);
         if k.clicked() {
-            let t = key.t;
-            act = Some(Box::new(move |a| a.seek_in_scene(t)));
+            let t = from + key.t;
+            act = Some(Box::new(move |a| a.seek(t)));
         }
         if let Some(t) = hold(ui, &k, key.t) {
             act = Some(Box::new(move |a| a.doc.slide_pose(i, t)));
         }
         k.on_hover_text("Image clé de la caméra : clic pour y aller, glisser pour la décaler");
     }
-    if picked || act.is_some() {
-        app.doc.sel = Some(CHOSEN);
+    if let Some(f) = act {
+        app.doc.choose_only(id);
+        f(app);
     }
-    act.into_iter().for_each(|f| f(app));
 }

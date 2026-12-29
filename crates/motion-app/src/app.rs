@@ -6,17 +6,16 @@ use crate::doc::{Doc, Drag, Effect, Element, Media};
 use crate::keep;
 use crate::engine::{Engine, preview_fps};
 use crate::hear::Listening;
-use crate::join::Joint;
 use crate::keys::say;
 use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, export, ground, help, home, inspector, library, retouch, sounds, stage, timeline, update, voice};
+use crate::ui::{captions, export, help, home, inspector, library, retouch, sounds, stage, timeline, update, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
-use motion_core::{Aspect, Asset, Audio, CutMode, Hook, ImageProps, Kind, Layer, Move, Pose, Project, Scene, Take, TransitionKind, Video, WHOLE, cue};
+use motion_core::{Aspect, Asset, Audio, CutMode, Hook, ImageProps, Kind, Layer, Move, Pose, Project, Scene, Take, TransitionKind, Video, cue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -35,14 +34,11 @@ pub struct Play {
 }
 
 /// Pourquoi une transition n'a nulle part où aller.
-pub const NO_CUT: &str = "Il faut deux plans à relier : ajoute une scène, ou coupe ta vidéo en deux";
+pub const NO_CUT: &str = "Il faut deux clips à relier : mets-en deux l'un après l'autre, ou coupe ta vidéo en deux";
 
 /// Où va une transition, en toutes lettres.
-pub fn joint_name(at: Joint) -> String {
-    match at {
-        Joint::Scenes(i) => format!("entre la scène {} et la scène {}", i + 1, i + 2),
-        Joint::Cut(t) => format!("à {t:.1} s, dans cette scène").replace('.', ","),
-    }
+pub fn joint_name(t: f64) -> String {
+    format!("sur la coupe à {t:.1} s").replace('.', ",")
 }
 
 /// Ce qu'on fait d'un bruitage une fois lu.
@@ -252,7 +248,6 @@ pub struct App {
     /// Demande de placer le curseur dans le champ de texte du calque choisi.
     pub focus_text: bool,
     pub ppp: f32,
-    scene_seen: HashMap<u64, Scene>,
     toast: Option<Toast>,
     /// Champ de texte dont le menu est ouvert.
     pub field: Option<crate::ui::field::Aimed>,
@@ -343,7 +338,7 @@ impl App {
             ctx.options_mut(|o| o.quit_shortcuts.clear());
         }
         let mut app = App {
-            doc: Doc::new(Project::blank(Aspect::Tall), None),
+            doc: Doc::new(Project::fresh(Aspect::Tall), None),
             open: false,
             time: 0.0,
             play: None,
@@ -371,7 +366,6 @@ impl App {
             cut_for: None,
             focus_text: false,
             ppp: 1.0,
-            scene_seen: HashMap::new(),
             toast: None,
             field: None,
             views: Vec::new(),
@@ -417,7 +411,6 @@ impl App {
         (self.listening, self.captions) = (None, Default::default());
         self.doc = Doc::new(p, path);
         self.doc.tidy();
-        self.scene_seen.clear();
         self.thumbs.forget_files();
         self.open = true;
         self.play = None;
@@ -428,7 +421,8 @@ impl App {
         self.export.path = None;
         self.dialog = Dialog::None;
         (self.retouch, self.voice, self.cut_for) = (None, None, None);
-        self.go_scene(opening(&self.doc.project));
+        self.time = 0.0;
+        self.seek(look(&self.doc.project));
         self.prepare_videos();
         if !self.doc.project.lost_videos().is_empty() {
             self.dialog = Dialog::Lost;
@@ -437,7 +431,6 @@ impl App {
 
     /// Oublie ce qu'on sait de l'image affichée : elle vient de changer du tout au tout.
     pub fn forget_seen(&mut self) {
-        self.scene_seen.clear();
         self.cut_for = None;
     }
 
@@ -722,22 +715,23 @@ impl App {
         });
     }
 
-    /// Verse des photos et des vidéos dans la traversée de la scène.
+    /// Verse des photos et des vidéos dans la traversée.
     fn pour(&mut self, list: Vec<Media>, bad: Vec<String>, extra: usize) {
         if !list.is_empty() {
-            self.land();
-            let new = self.doc.pour(list, self.scene_time());
+            self.seek(self.time);
+            let new = self.doc.pour(list, self.time);
             self.prepare_videos();
             match new[..] {
                 // Une seule : on va la voir de près.
                 [id] => {
                     let s = self.doc.scene();
-                    let t = s.layer(id).and_then(|l| l.depth).map_or(0.0, |d| s.reached(d));
-                    self.seek_in_scene(t);
+                    let l = s.layer(id);
+                    let t = l.and_then(|l| Some(s.camera_over(l, l.start)?.filming()?.reached(l.depth?))).unwrap_or(self.time);
+                    self.seek(t);
                     self.say("Ajoutée à la traversée, sans déplacer les autres");
                 }
                 _ => {
-                    self.seek_in_scene(0.0);
+                    self.seek(self.doc.reel().0);
                     self.say(match extra {
                         0 => format!("{} cartes placées. Lance la lecture pour les traverser.", new.len()),
                         _ => format!("Les {} premières sont placées : au-delà, elles se cacheraient.", new.len()),
@@ -772,7 +766,6 @@ impl App {
             }
         }
         self.prepare_videos();
-        self.scene_seen.clear();
         match self.doc.project.lost_videos().len() {
             0 => {
                 self.say("Tout est retrouvé.");
@@ -785,34 +778,42 @@ impl App {
         }
     }
 
-    /// Pose une image ou une vidéo dans la scène.
-    pub(crate) fn add(&mut self, m: Media, on: Option<u64>, at: Option<motion_core::Vec2>) {
-        match on {
-            Some(_) => self.doc.choose(on),
-            None => self.land(),
+    /// Instant où se pose ce qu'on ajoute d'un clic : la tête de lecture, ou la suite du film quand elle est au bout.
+    fn drop_time(&self) -> f64 {
+        let end = self.doc.project.duration();
+        if self.doc.bare() {
+            0.0
+        } else if self.time >= end - self.frame_len() * 1.5 {
+            end
+        } else {
+            self.time
         }
-        let empty = self.doc.scene().layers.is_empty();
-        let length = if let Media::Video(v) = &m { Some(v.duration) } else { None };
-        if on.is_none() && at.is_none() && length.is_some() && self.doc.backed_by_video() {
-            // Une vidéo après l'autre : la nouvelle se met à la suite de celle qu'on regarde.
-            let start = if self.doc.chain(&m).is_some() {
-                self.doc.extent().map_or(self.time, |e| e.0)
-            } else {
-                let next = self.shown() + 1;
-                self.doc.add_plan(m, next);
-                self.doc.project.scene_start(next)
-            };
+    }
+
+    /// Pose une image ou une vidéo, ou la met à la place de celle du calque `on`.
+    pub(crate) fn add(&mut self, m: Media, on: Option<u64>, at: Option<motion_core::Vec2>) {
+        if on.is_some() {
+            self.doc.choose(on);
+        }
+        let film = matches!(m, Media::Video(_));
+        if on.is_none() && at.is_none() && film && self.doc.chain(&m).is_some() {
+            // Une vidéo après l'autre : la nouvelle se met à la suite de la dernière.
             self.prepare_videos();
+            let start = self.doc.extent().map_or(self.time, |e| e.0);
+            self.doc.tidy();
             self.seek(start);
             self.say("Ajoutée à la suite. Pour la voir par-dessus une autre, glisse-la sur une piste plus haute.");
             return;
         }
-        let id = self.doc.import(m, on, at, if on.is_some() { self.scene_time() } else { 0.0 });
-        if on.is_none() && (!empty || length.is_none()) {
-            self.doc.settle_new(id, self.time);
-        }
-        if on.is_none() && at.is_some() {
-            self.doc.keep_seen(id, self.scene_time());
+        let t = self.drop_time();
+        let id = self.doc.import(m, on, at, if on.is_some() { self.time } else { 0.0 });
+        if on.is_none() {
+            self.doc.settle_new(id, t);
+            if at.is_some() {
+                self.doc.keep_seen(id, self.time);
+            }
+            self.doc.tidy();
+            self.show_at(t);
         }
         if self.doc.fits.iter().any(|f| f.of(id)) {
             self.say("Ta photo se détoure toute seule. Encore un instant…");
@@ -822,61 +823,34 @@ impl App {
             self.say("Ce fond est sombre : les parties noires de ton logo sont passées en blanc. « Logo en clair » les remet comme avant.");
         }
         self.prepare_videos();
-        if let Some(d) = length {
-            // La scène a pu changer de durée : on reste dedans.
-            self.seek(self.time);
-            let scene = self.doc.scene().duration;
-            let len = self.doc.layer().map_or(d, |l| l.len());
-            if empty && scene > len + 0.05 {
-                self.say("Le projet garde la longueur de ton son. La prochaine vidéo se mettra à la suite.");
-            } else if empty {
-                self.say(format!("La scène dure maintenant {scene:.1} s, comme la vidéo"));
-            } else if d > len + 0.5 {
-                self.say(format!("Vidéo de {d:.1} s dans une scène de {scene:.1} s : « Adapter la scène » la montre en entier"));
-            }
-        }
     }
 
     /// Range des photos et des vidéos là où on les a lâchées dans la timeline, l'une après l'autre.
     fn place(&mut self, list: Vec<Result<Media, String>>, spot: Spot) {
         let mut bad = Vec::new();
-        let (mut spot, mut seen) = (spot, None);
+        let (mut t, mut row) = match spot {
+            Spot::Track(t, row) => (t, row),
+            Spot::Sound(t) => (t, None),
+        };
+        // Les premières images du film en sont le début.
+        if self.doc.bare() {
+            t = 0.0;
+        }
+        let mut seen = None;
         for m in list {
-            let m = match m {
-                Ok(m) => m,
-                Err(e) => {
-                    bad.push(e);
-                    continue;
-                }
-            };
-            if self.doc.bare() {
-                self.add(m, None, None);
-                // Sous un son plus long, le reste se range à la suite, sur la même piste.
-                let end = self.doc.extent().map_or(0.0, |e| e.1);
-                let row = self.doc.sel.and_then(|id| crate::track::places(&self.doc.project).iter().find(|p| p.id == id).map(|p| p.row));
-                let room = end + 0.05 < self.doc.project.duration();
-                spot = if room { Spot::Track(end, row) } else { Spot::Between(1) };
-                continue;
-            }
-            match spot {
-                Spot::Between(k) => {
-                    self.doc.add_plan(m, k);
-                    seen = seen.or(Some(self.doc.project.scene_start(k)));
-                    spot = Spot::Between(k + 1);
-                }
-                Spot::Track(t, _) | Spot::Sound(t) => {
-                    let row = if let Spot::Track(_, r) = spot { r } else { None };
-                    self.doc.scene = self.doc.project.locate(t).map_or(self.doc.project.scenes.len() - 1, |l| l.0);
-                    // Dans une scène vide, une vidéo la règle sur sa durée.
-                    let fits = self.doc.scene().layers.is_empty() && matches!(m, Media::Video(_));
+            match m {
+                Ok(m) => {
                     let id = self.doc.import(m, None, None, 0.0);
-                    if !fits {
-                        self.doc.lay_clip(id, t, row);
-                    }
+                    self.doc.fit_frame(id);
+                    self.doc.lay_clip(id, t, row);
+                    self.doc.tidy();
                     let (a, b) = self.doc.extent().unwrap_or((t, t));
                     seen = seen.or(Some(a));
-                    spot = Spot::Track(b, row);
+                    // La suivante se range à la suite, sur la même piste.
+                    t = b;
+                    row = crate::track::places(&self.doc.project).iter().find(|p| p.id == id).map(|p| p.row);
                 }
+                Err(e) => bad.push(e),
             }
         }
         self.prepare_videos();
@@ -900,9 +874,9 @@ impl App {
 
     /// Pose un élément à un instant de la vidéo, sur une piste.
     pub fn insert_at(&mut self, e: Element, t: f64, row: Option<usize>) {
-        self.doc.scene = self.doc.project.locate(t).map_or(self.doc.project.scenes.len() - 1, |l| l.0);
-        let id = self.doc.insert(e, None, 0.0);
+        let id = self.doc.insert(e, None, t);
         self.doc.lay_clip(id, t, row);
+        self.doc.tidy();
         self.show_at(t);
         self.write_name(id);
         if e == Element::Label {
@@ -910,31 +884,36 @@ impl App {
         }
     }
 
-    /// Ajoute un modèle à cet instant : posé sur la vidéo qui passe là, ou au changement de scène le plus proche.
+    /// Pose un modèle à cet instant : ses calques vont sur les pistes, au-dessus de ce qui s'y trouve déjà.
     pub fn template_at(&mut self, i: usize, t: f64) {
         let t = t + self.outside();
-        self.seek(t);
-        self.land();
-        if self.doc.lands(i, self.scene_time()) {
-            self.use_item(Drag::Template(i));
-        } else {
-            let k = ground::slot(&self.doc.project, t);
-            self.doc.add_template(i, k);
-            self.go_scene(k);
+        let first = self.doc.bare();
+        let from = if first { 0.0 } else { t.max(0.0) };
+        let on_film = motion_core::templates::ALL[i].group == motion_core::templates::ON_FILM;
+        let over = on_film && self.doc.project.on_film(from);
+        let to = self.doc.lay_template(i, from);
+        self.doc.tidy();
+        self.seek(from + look_of(&self.doc.project, from, to));
+        if !first {
+            self.preview_span(from, to);
         }
+        self.say(match (over, on_film) {
+            (true, _) => "Posé sur ta vidéo, qui continue dessous. Double-clique sur un texte pour le changer.",
+            (_, true) => "Posé sur les pistes. Il n'y a pas ici de vidéo qui remplit l'image : glisse la tienne sur la photo.",
+            _ => "Posé sur les pistes. Ses calques bougent ensemble ; clic droit dessus, « Délier », pour les séparer.",
+        });
     }
 
     /// Le système n'annonce « coller » que si son presse-papiers est rempli : on y met le nom.
     pub fn copy(&mut self, ctx: &egui::Context) {
-        if let Some(name) = self.doc.copy(self.scene_time()) {
+        if let Some(name) = self.doc.copy(self.time) {
             ctx.copy_text(if name.is_empty() { "Hetsika".into() } else { name });
         }
     }
 
-    /// Colle dans la scène affichée, à la tête de lecture.
+    /// Colle à la tête de lecture.
     pub fn paste(&mut self) {
-        self.land();
-        self.doc.paste(self.scene_time());
+        self.doc.paste(self.time);
     }
 
     /// Choisit un son à ajouter, ou à mettre à la place du son `on`.
@@ -1036,12 +1015,7 @@ impl App {
         1.0 / preview_fps(&self.doc.project) as f64
     }
 
-    /// Instant dans la scène affichée.
-    pub fn scene_time(&self) -> f64 {
-        self.time - self.doc.project.scene_start(self.doc.scene)
-    }
-
-    /// Place la tête de lecture, calée sur une image, et affiche la scène correspondante.
+    /// Place la tête de lecture, calée sur une image.
     pub fn seek(&mut self, t: f64) {
         self.play = None;
         let f = self.frame_len();
@@ -1050,46 +1024,9 @@ impl App {
         self.follow();
     }
 
-    /// Place la tête de lecture dans la scène affichée, sans jamais en sortir.
-    pub fn seek_in_scene(&mut self, lt: f64) {
-        let i = self.doc.scene;
-        let s = self.doc.project.scene_start(i);
-        let d = self.doc.scene().duration;
-        self.seek(s + lt.within(0.0, (d - self.frame_len()).max(0.0)));
-        // Arrondie à l'image d'avant, elle montrerait la scène précédente.
-        if self.time < s - 1e-9 {
-            self.time += self.frame_len();
-        }
-        self.doc.scene = i;
-    }
-
+    /// Ce qu'on règle concerne l'instant affiché.
     fn follow(&mut self) {
-        // Ce qui est choisi le reste où qu'on aille dans la vidéo.
-        if self.doc.layer().is_none() {
-            self.land();
-        }
-    }
-
-    /// Rang de la scène affichée.
-    pub fn shown(&self) -> usize {
-        self.doc.project.locate(self.time).map_or(0, |l| l.0)
-    }
-
-    /// Revient à la scène affichée. Ce qu'on ajoute va là, même quand un calque de tout le film est choisi.
-    pub fn land(&mut self) {
-        if let Some((i, _)) = self.doc.project.locate(self.time) {
-            self.doc.scene = i;
-        }
-    }
-
-    /// Affiche une scène au moment où tout est en place.
-    pub fn go_scene(&mut self, i: usize) {
-        self.doc.scene = if i == WHOLE { i } else { i.min(self.doc.project.scenes.len() - 1) };
-        if self.doc.layer().is_none() && self.doc.sel.is_some_and(|id| self.doc.project.part_of(id).is_some()) {
-            self.doc.sel = None;
-        }
-        let t = pose(self.doc.scene());
-        self.seek_in_scene(t);
+        self.doc.now = self.time;
     }
 
     /// Vrai pendant la lecture de la vidéo, faux pendant un court extrait.
@@ -1117,7 +1054,7 @@ impl App {
         match self.doc.project.sync(id) {
             Ok(true) => {
                 self.play = None;
-                self.go_scene(self.doc.scene);
+                self.seek(self.time);
                 let (bpm, after) = (sounds::tempo(b), self.doc.project.duration());
                 self.say(format!("Vidéo calée sur {bpm} temps par minute : {before:.1} s → {after:.1} s"));
             }
@@ -1126,18 +1063,16 @@ impl App {
         }
     }
 
-    /// Joue un extrait de la scène affichée puis revient à l'image de départ.
+    /// Joue un extrait, sans le son, puis revient à l'image de départ.
     pub fn preview(&mut self, a: f64, b: f64) {
-        let s = self.doc.project.scene_start(self.doc.scene);
-        let d = self.doc.scene().duration;
-        let (a, b) = (s + a.within(0.0, d), s + b.within(0.0, d - 0.001));
+        let d = self.doc.project.duration();
+        let (a, b) = (a.within(0.0, d), b.within(0.0, d - 0.001));
         let back = self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time);
         self.play = Some(Play { since: Instant::now(), from: a, range: (a, b), back: Some(back), loud: false });
     }
 
     /// Fait entendre le passage de la vidéo qui entoure un mot, puis revient à l'image de départ.
-    pub fn preview_word(&mut self, lt: f64) {
-        let t = self.doc.project.scene_start(self.doc.scene) + lt;
+    pub fn preview_word(&mut self, t: f64) {
         self.preview_span((t - 0.7).max(0.0), t + 0.6);
     }
 
@@ -1151,23 +1086,15 @@ impl App {
 
     /// Joue une transition avec le son, et un peu de ce qu'elle relie, puis revient à l'image de départ.
     pub fn show_join(&mut self, on: Hook) {
-        let p = &self.doc.project;
-        let span = p.parts().find_map(|(i, s)| {
-            let from = p.scene_start(i);
-            match on {
-                Hook::Scene(id) if id == s.id => Some((from + (s.duration - s.transition.dur as f64 - 0.4).max(0.0), from + s.duration - 0.01)),
-                Hook::Enter(id) => s.layer(id).map(|l| (from + (l.start - 0.4).max(0.0), from + (l.end + 0.4).min(s.duration - 0.01))),
-                _ => None,
-            }
-        });
-        let Some((a, b)) = span else { return };
+        let Hook::Enter(id) = on else { return };
+        let Some((a, b)) = self.doc.span_of(id).map(|(a, b)| ((a - 0.4).max(0.0), b + 0.4)) else { return };
         let back = self.play.as_ref().and_then(|p| p.back).unwrap_or(self.time);
         self.preview_span(a, b);
         self.play.iter_mut().for_each(|p| p.back = Some(back));
     }
 
     /// Pose une transition et la montre.
-    pub fn join(&mut self, kind: TransitionKind, at: Joint) {
+    pub fn join(&mut self, kind: TransitionKind, at: f64) {
         let on = self.doc.join(kind, at, self.library.noisy);
         self.say(format!("« {} » : {}", kind.label(), joint_name(at)));
         self.show_join(on);
@@ -1209,12 +1136,10 @@ impl App {
             Drag::Effect(Effect::Ramp(_)) => {
                 let Some((t, total)) = l.take().cloned().zip(self.doc.video().map(|v| v.duration)) else { return };
                 let Some(r) = t.ramp else { return };
-                let (at, scene) = (start + t.when(r.at, total), self.doc.scene().duration);
+                let at = start + t.when(r.at, total);
                 self.show_film(r.at);
                 let (a, b) = (at - t.between(r.at - r.size, r.at) - 0.3, at + t.between(r.at, r.at + r.size) + 0.3);
-                if at < scene {
-                    self.preview(a.max(start), b.min(end));
-                }
+                self.preview(a.max(start), b.min(end));
             }
             Drag::Effect(e) if e.speed().is_some() => self.preview(rest, rest + 2.5),
             Drag::Effect(Effect::Steady) => {
@@ -1229,12 +1154,12 @@ impl App {
         }
     }
 
-    /// Affiche l'instant `u` de la vidéo choisie, ou l'image la plus proche que la scène montre.
+    /// Affiche l'instant `u` de la vidéo choisie, ou l'image la plus proche que son clip montre.
     pub fn show_film(&mut self, u: f64) {
         let Some((l, v)) = self.doc.layer().zip(self.doc.video()) else { return };
         let Some(t) = l.take() else { return };
         let x = l.start + t.when(u, v.duration).within(0.0, (l.len() - self.frame_len()).max(0.0));
-        self.seek_in_scene(x);
+        self.seek(x);
     }
 
     fn advance(&mut self) {
@@ -1272,7 +1197,7 @@ impl App {
         if item == Drag::Effect(Effect::Wipe) {
             return self.open_wipe(id);
         }
-        match self.doc.apply(id, item, self.scene_time()) {
+        match self.doc.apply(id, item, self.time) {
             None => self.preview_drag(item),
             Some(why) => self.fail(why),
         }
@@ -1282,8 +1207,8 @@ impl App {
     fn drop_on_all(&mut self, item: Drag) {
         let (now, mut done, mut why) = (self.time, 0, None);
         self.doc.each(&self.doc.flock(), |d| {
-            let (Some(id), t) = (d.sel, now - d.project.scene_start(d.scene)) else { return };
-            match d.apply(id, item, t) {
+            let Some(id) = d.sel else { return };
+            match d.apply(id, item, now) {
                 None => done += 1,
                 bad => why = bad,
             }
@@ -1337,7 +1262,8 @@ impl App {
             true => self.say("Écris ton titre à droite : il passe derrière le sujet."),
             false => self.say("Le sujet est devant, le décor derrière : choisis un autre mouvement de caméra à droite si tu veux."),
         }
-        self.preview(0.0, self.doc.scene().duration.min(6.0));
+        let (from, long) = self.doc.reel();
+        self.preview(from, from + long.min(6.0));
     }
 
     /// Lit un bruitage hors de l'interface, puis l'écoute, le pose ou le met à la place d'un autre.
@@ -1375,8 +1301,7 @@ impl App {
                 let on = on.filter(|h| self.doc.project.moment(*h).is_some());
                 if on.is_none() && a.duration() > motion_core::audio::MUSIC {
                     // Un long fichier posé librement est une musique, avec sa ligne et son rythme.
-                    let id = self.doc.add_sound(a, None, at);
-                    self.doc.make_room_for(id);
+                    self.doc.add_sound(a, None, at);
                     return;
                 }
                 let name = a.name.clone();
@@ -1409,10 +1334,7 @@ impl App {
             }
             Hook::Enter(id) => format!("à l'arrivée de « {} »", layer(id)),
             Hook::Exit(id) => format!("au départ de « {} »", layer(id)),
-            Hook::Scene(id) => {
-                let i = self.doc.project.scenes.iter().position(|s| s.id == id).unwrap_or(0) + 1;
-                format!("au passage de la scène {i} à la scène {}", i + 1)
-            }
+            Hook::Scene(_) => "avec la transition".into(),
         }
     }
 
@@ -1489,19 +1411,17 @@ impl App {
     /// Pose un élément. Une étiquette lâchée sur une vidéo suit aussitôt ce qui est sous elle ;
     /// posée d'un clic, elle demande quoi suivre.
     pub fn insert(&mut self, e: Element, at: Option<motion_core::Vec2>) {
-        self.land();
-        // Un nom arrive à l'instant affiché. Le reste dure toute la scène si elle est courte ; un décor, toujours.
-        let named = matches!(e, Element::Banner(_));
-        let id = self.doc.insert(e, at, if named { self.scene_time() } else { 0.0 });
-        if !named && !matches!(e, Element::Decor(_)) {
-            self.doc.settle_new(id, self.time);
-        }
+        let t = if matches!(e, Element::Label | Element::Ground | Element::Banner(_) | Element::Decor(_)) { self.time } else { self.drop_time() };
+        let id = self.doc.insert(e, at, t);
+        self.doc.settle_new(id, t);
         if at.is_some() {
-            self.doc.keep_seen(id, self.scene_time());
+            self.doc.keep_seen(id, self.time);
         }
+        self.doc.tidy();
+        self.show_at(t);
         self.write_name(id);
         if e == Element::Label {
-            let now = self.scene_time();
+            let now = self.time;
             match at {
                 Some(p) if self.doc.ground(id, (p.x, p.y), now).is_some() => self.tie(id, (p.x, p.y)),
                 Some(_) => {}
@@ -1514,8 +1434,8 @@ impl App {
     pub fn write_name(&mut self, id: u64) {
         let Some(l) = self.doc.scene().layer(id).filter(|l| matches!(l.kind, Kind::Banner(_))) else { return };
         let (from, rest) = (l.start, l.rest_time());
-        if self.play.is_none() && (from - 0.05..rest).contains(&self.scene_time()) {
-            self.seek_in_scene(rest);
+        if self.play.is_none() && (from - 0.05..rest).contains(&self.time) {
+            self.seek(rest);
         }
         self.focus_text = true;
     }
@@ -1537,8 +1457,8 @@ impl App {
             self.seek(self.time);
         }
         let Some((from, to)) = self.doc.scene().layer(id).map(|l| (l.start, l.end)) else { return };
-        if !(from..to).contains(&self.scene_time()) {
-            self.seek_in_scene(from);
+        if !(from..to).contains(&self.time) {
+            self.seek(from);
         }
         self.stage.star = Some((id, fix));
     }
@@ -1552,23 +1472,39 @@ impl App {
 
     /// Accroche un calque à l'objet qui est sous ce point, et commence à le suivre.
     pub fn tie(&mut self, id: u64, at: (f32, f32)) {
-        let now = self.scene_time();
+        let now = self.time;
         if let Err(why) = self.doc.attach(id, at, now) {
             return self.fail(why);
         }
         // Encore en train de se dessiner, l'étiquette ne se verrait pas : on avance jusqu'à la voir entière.
         if let Some(rest) = self.doc.scene().layer(id).map(|l| l.rest_time()).filter(|t| *t > now) {
-            self.seek_in_scene(rest);
+            self.seek(rest);
         }
     }
 
-    /// Pose une caméra dans la scène, ou change son mouvement, et le montre.
+    /// Pose une caméra à la tête de lecture, ou change le mouvement de celle qui y est, et le montre.
     pub fn film(&mut self, kind: Option<Move>) {
         self.outside();
-        self.land();
-        match self.doc.film(kind) {
+        let r = self.doc.film(kind);
+        self.filmed(r, kind);
+    }
+
+    /// La même, à l'instant `t` et sur cette piste.
+    pub fn film_at(&mut self, kind: Option<Move>, t: f64, row: Option<usize>) {
+        let t = t + self.outside();
+        let r = self.doc.film_at(t, row).and_then(|id| self.doc.film_with(id, kind));
+        if r.is_ok() {
+            self.doc.tidy();
+            self.show_at(self.doc.reel().0);
+        }
+        self.filmed(r, kind);
+    }
+
+    fn filmed(&mut self, r: Result<(), &'static str>, kind: Option<Move>) {
+        let (from, long) = self.doc.reel();
+        match r {
             Err(why) => self.fail(why),
-            Ok(()) if kind.is_some() => self.preview(0.0, self.doc.scene().duration.min(6.0)),
+            Ok(()) if kind.is_some() => self.preview(from, from + long.min(6.0)),
             Ok(()) => self.say("Place la tête de lecture, puis déplace la caméra sur l'image : une image clé se pose toute seule."),
         }
     }
@@ -1576,7 +1512,7 @@ impl App {
     /// Met la caméra dans cette pose, à l'instant affiché.
     pub fn steer(&mut self, to: Pose) {
         let ready = self.doc.camera().and_then(|c| c.make);
-        self.doc.put_pose(self.scene_time(), to);
+        self.doc.put_pose(self.time, to);
         // Une suite de crans de molette compte pour une seule étape d'annulation.
         self.typed = Some(Instant::now());
         if let Some(m) = ready {
@@ -1589,18 +1525,12 @@ impl App {
         if matches!(item, Drag::Template(_) | Drag::Camera(_)) {
             self.outside();
         }
-        if !item.targets_layer() && !item.is_sound() {
-            self.land();
-        }
         match item {
             Drag::Camera(m) => self.film(m),
-            Drag::Pass(k) => {
-                self.doc.aim_pass(k, self.time);
-                match self.doc.near_joint(k, self.scene_time()) {
-                    Some(at) => self.join(k, at),
-                    None => self.fail(NO_CUT),
-                }
-            }
+            Drag::Pass(k) => match self.doc.near_cut(self.time) {
+                Some(at) => self.join(k, at),
+                None => self.fail(NO_CUT),
+            },
             // Un second clic arrête un son long ; un bruitage repart du début.
             Drag::Sfx(_) | Drag::Mine(_) => match self.mine.ear.take() {
                 Some((d, since, secs)) if d == item && secs > 4.0 && since.elapsed().as_secs_f64() < secs => self.player.hush(),
@@ -1609,44 +1539,11 @@ impl App {
             Drag::Element(e) => {
                 self.insert(e, None);
             }
-            Drag::Template(i) if self.doc.lay_template(i, self.scene_time()) => {
-                self.go_scene(self.doc.scene);
-                let a = self.doc.project.scene_start(self.doc.scene);
-                self.preview_span(a, a + self.doc.scene().duration);
-                self.say("Posé sur ta vidéo, qui continue dessous. Double-clique sur un texte pour le changer.");
-            }
-            Drag::Template(i) => {
-                let at = self.doc.scene + 1;
-                self.doc.add_template(i, at);
-                self.go_scene(at);
-                if motion_core::templates::ALL[i].group == motion_core::templates::ON_FILM {
-                    self.say("Ajouté après la scène : il n'y a pas ici de vidéo assez longue qui remplit l'image. Glisse la tienne sur la photo.");
-                }
-            }
+            Drag::Template(i) => self.template_at(i, self.drop_time()),
             _ => match self.doc.sel.filter(|_| self.doc.layer().is_some()) {
                 Some(id) => self.drop_on(id, item),
                 None => self.fail("Choisis d'abord un calque, ou glisse l'effet dessus"),
             },
-        }
-    }
-
-    // ------------------------------------------------------------ vignettes de scènes
-
-    pub fn scene_thumb(&mut self, i: usize) -> Option<TextureHandle> {
-        let s = &self.doc.project.scenes[i];
-        self.thumbs.peek(&format!("scene:{}", s.id)).cloned()
-    }
-
-    fn refresh_scene_thumbs(&mut self) {
-        let p = &self.doc.project;
-        for s in &p.scenes {
-            if self.scene_seen.get(&s.id) == Some(s) {
-                continue;
-            }
-            let one = Project { scenes: vec![s.clone()], whole: None, captions: None, ..p.clone() };
-            let w = (150.0 * p.width as f32 / p.width.max(p.height) as f32 * self.ppp) as u32;
-            self.engine.thumb(format!("scene:{}", s.id), Arc::new(one), pose(s), w);
-            self.scene_seen.insert(s.id, s.clone());
         }
     }
 
@@ -1657,9 +1554,9 @@ impl App {
             self.outside();
             self.play = None;
             self.doc.commit();
-            // Une scène sans fond est faite pour être posée sur autre chose.
-            self.export.settings.transparent =
-                self.doc.project.scenes.iter().any(|s| s.background.mode == motion_core::FillMode::None);
+            // Un film où rien ne remplit l'image est fait pour être posé sur autre chose.
+            let p = &self.doc.project;
+            self.export.settings.transparent = !p.scenes[0].layers.iter().any(|l| l.visible && crate::track::fills(p, l));
             self.dialog = Dialog::Export;
         }
     }
@@ -1737,9 +1634,8 @@ impl App {
                     if let Some(t) = at {
                         self.doc.lay_sound(id, t);
                     }
-                    let grown = on.is_none() && self.doc.make_room_for(id);
-                    let long = if grown { "Le projet dure maintenant autant que ce son." } else { "" };
-                    let text = beat.unwrap_or_default() + long;
+                    self.doc.tidy();
+                    let text = beat.unwrap_or_default();
                     if !text.is_empty() {
                         self.say(text.trim_end().trim_end_matches('.').to_string());
                     }
@@ -1777,7 +1673,7 @@ impl App {
             }
         }
         let spot = file_pos(ctx);
-        if let Some(on) = spot.filter(|_| self.open).and_then(|m| self.timeline.spot(&self.doc.project, m)) {
+        if let Some(on) = spot.filter(|_| self.open).and_then(|m| self.timeline.spot(m)) {
             let list: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
             if !list.iter().any(|p| is_project(p)) {
                 return self.drop_files(list, on);
@@ -1824,10 +1720,7 @@ impl App {
     /// Fichiers lâchés sur la timeline : les images vont où on les lâche, les sons sur leurs pistes. Lâchée sur les
     /// sons, une vidéo ne donne que le sien.
     fn drop_files(&mut self, list: Vec<PathBuf>, on: Spot) {
-        let t = match on {
-            Spot::Track(t, _) | Spot::Sound(t) => t,
-            Spot::Between(k) => self.doc.project.scene_start(k),
-        };
+        let (Spot::Track(t, _) | Spot::Sound(t)) = on;
         let (sounds, seen): (Vec<PathBuf>, Vec<PathBuf>) = list.into_iter().partition(|p| is_sound(p) || matches!(on, Spot::Sound(_)) && is_video(p));
         for p in sounds {
             self.in_background(move |tx| _ = tx.send(FileMsg::Sound(mine::read(&p), None, Some(t))));
@@ -1899,8 +1792,7 @@ impl App {
                         let (w, h) = a.size();
                         self.outside();
                         self.doc.project.set_size(w, h);
-                        self.scene_seen.clear();
-                        ui.close();
+                                        ui.close();
                     }
                 }
             });
@@ -2010,7 +1902,7 @@ impl App {
     }
 }
 
-/// Moment où une scène est la plus représentative : entrées finies, transition pas commencée.
+/// Moment où une partie d'un modèle est la plus représentative : entrées finies, transition pas commencée.
 pub fn pose(s: &Scene) -> f64 {
     let end = (s.duration - s.transition.dur as f64 - 0.05).max(s.duration * 0.5);
     // Une forme qui s'efface dès le début est un rideau : on attend qu'il soit levé.
@@ -2020,15 +1912,36 @@ pub fn pose(s: &Scene) -> f64 {
     t.min(end)
 }
 
-/// Première scène qui dit quelque chose : un modèle peut commencer dans le noir, ou par des gros plans muets.
+/// Première partie qui dit quelque chose : un modèle peut commencer dans le noir, ou par des gros plans muets.
 fn opening(p: &Project) -> usize {
     let says = |s: &Scene| s.layers.iter().any(|l| matches!(l.kind, Kind::Text(_) | Kind::Banner(_)));
     let told = |s: &Scene| s.layers.iter().any(|l| !matches!(l.kind, Kind::Shape(_)));
     p.scenes.iter().position(says).or_else(|| p.scenes.iter().position(told)).unwrap_or(0)
 }
 
+/// Premier moment du film où quelque chose est en place.
+pub fn look(p: &Project) -> f64 {
+    look_of(p, 0.0, p.duration())
+}
+
+/// La même chose entre ces deux instants, compté depuis le premier : quand le premier texte est là, sinon le premier
+/// calque qui montre quelque chose.
+fn look_of(p: &Project, from: f64, to: f64) -> f64 {
+    let own = |l: &&Layer| l.visible && l.start >= from - 1e-6 && l.start < to - 0.05;
+    let first = |ok: &dyn Fn(&Layer) -> bool| {
+        let all = p.scenes[0].layers.iter().filter(own).filter(|l| ok(l));
+        all.min_by(|a, b| a.start.total_cmp(&b.start)).map(|l| l.rest_time().min(l.end - 0.05))
+    };
+    let says = first(&|l| matches!(l.kind, Kind::Text(_) | Kind::Banner(_)));
+    let shows = || first(&|l| !l.is_whole() && !matches!(l.kind, Kind::Shape(_)));
+    (says.or_else(shows).unwrap_or(from) - from).within(0.0, (to - from - 0.05).max(0.0))
+}
+
 /// Moment qui résume un modèle, pour sa vignette.
 pub fn cover(p: &Project) -> f64 {
+    if p.is_unrolled() {
+        return look(p);
+    }
     let i = opening(p);
     let (s, start) = (&p.scenes[i], p.scene_start(i));
     // Un modèle bâti sur une transition se reconnaît à elle, un peu avant son milieu.
@@ -2224,7 +2137,6 @@ impl App {
         (self.play, self.rec, self.show, self.dialog) = (None, false, None, Dialog::None);
         (self.retouch, self.voice, self.listening, self.captions) = (None, None, None, Default::default());
         self.doc.sel = None;
-        self.land();
         match self.falls.0 {
             1 => self.say("Hetsika a rencontré une erreur et l'a évitée. Ton travail est intact."),
             2..=6 => self.doc.undo(),
@@ -2332,12 +2244,12 @@ impl App {
             }
             if !down && !typing && self.dialog != Dialog::Retouch {
                 self.doc.commit();
-                self.refresh_scene_thumbs();
             }
             let calm = !down && !typing && self.play.is_none();
-            let i = self.shown();
-            let s = self.doc.project.scene_start(i);
-            let range = s..s + self.doc.project.scenes[i].duration;
+            // Ce qu'on prépare d'avance : les secondes autour de la tête de lecture.
+            const NEAR: f64 = 10.0;
+            let k = (self.time / NEAR).floor() * NEAR;
+            let range = k..(k + NEAR).min(self.doc.project.duration());
             let playing = self.play.is_some();
             // Une copie légère avance : ses images remplacent peu à peu les provisoires.
             if self.doc.project.videos.values().any(|v| v.progress().is_some()) {
@@ -2437,7 +2349,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_is_shown_once_everything_is_in_place() {
+    fn a_part_is_shown_once_everything_is_in_place() {
         for t in templates::ALL {
             for s in &(t.build)(Aspect::Tall).scenes {
                 let p = pose(s);

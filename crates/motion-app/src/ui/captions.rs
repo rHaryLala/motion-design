@@ -134,7 +134,7 @@ impl App {
 
     /// Coupe ce qui est choisi à la tête de lecture.
     pub fn split(&mut self) {
-        let t = self.scene_time();
+        let t = self.time;
         if !self.doc.split(t) {
             self.fail("Place la tête de lecture entre deux mots de ce sous-titre, puis recommence");
         }
@@ -441,7 +441,6 @@ fn drag(app: &mut App, ui: &Ui, resp: &Response, zone: Rect, ax: Axis) {
         app.timeline.pulled = true;
         let p = &mut app.doc.project;
         let mut marks = vec![0.0, app.time, p.duration()];
-        marks.extend((0..p.scenes.len()).map(|i| p.scene_start(i)));
         let own = |s: &Shown| s.id == h.id && s.piece == h.piece;
         marks.extend(h.list.iter().filter(|s| !own(s)).flat_map(|s| [s.start, s.end]));
         marks.extend(h.list.iter().flat_map(|s| s.said.iter().flatten().copied()));

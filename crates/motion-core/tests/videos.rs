@@ -517,29 +517,16 @@ fn a_changing_speed_survives_trimming_splitting_and_looping() {
 }
 
 #[test]
-fn the_still_end_and_the_scene_follow_the_speed() {
+fn the_still_end_follows_the_speed() {
     let raw = Take { smooth: false, ..Take::default() };
     let mut p = project(&file("images-b.mp4"), 3.0);
     // 2 s de vidéo dans une barre de 3 s : la seconde d'image fixe reste une seconde.
     p.scenes[0].layers.push(clip(2, 50, 0.0, 3.0, raw.clone()));
-    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((2, 2.0)));
     p.scenes[0].set_speed(2, 0.5, 2.0);
     assert_eq!((p.scenes[0].layers[0].end, p.scenes[0].duration), (5.0, 3.0));
-    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((2, 4.0)));
     assert_eq!((seen(&p, 2.0), seen(&p, 2.9)), (30, 43));
     p.scenes[0].set_speed(2, 1.0, 2.0);
     assert_eq!(p.scenes[0].layers[0].end, 3.0);
-
-    // Coupée par la fin de la scène, la vidéo peut se voir en entier ; un passage choisi reste choisi.
-    p.scenes[0].layers = vec![clip(2, 50, 0.0, 1.0, raw.clone())];
-    p.scenes[0].duration = 1.0;
-    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((2, 2.0)));
-    p.scenes[0].set_speed(2, 0.5, 2.0);
-    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((2, 2.0)));
-    // En plusieurs morceaux, c'est le dernier qui compte.
-    p.scenes[0].layers[0].end = 1.0;
-    p.scenes[0].layers.push(clip(3, 50, 1.0, 1.4, Take { from: 0.5, ..raw.clone() }));
-    assert_eq!(p.scenes[0].film_end(2, 2.0), Some((3, 1.4)));
 }
 
 #[test]
@@ -584,7 +571,7 @@ fn projects_of_the_previous_version_still_open() {
     let p = Project::blank(motion_core::Aspect::Tall);
     let s = p.to_json().unwrap().replace(&format!("\"version\":{}", motion_core::FORMAT_VERSION), "\"version\":2").replace("\"videos\":{},", "");
     assert!(s.contains("\"version\":2") && !s.contains("videos"));
-    assert_eq!(Project::from_json(&s).unwrap(), p);
+    assert_eq!(Project::from_json(&s).unwrap(), p.unrolled());
 
     // Avant les vitesses, une vidéo tournait à la sienne. Une vitesse absurde ne passe pas.
     let mut p = project(&file("images-b.mp4"), 2.0);

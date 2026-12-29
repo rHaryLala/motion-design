@@ -212,7 +212,7 @@ impl App {
             self.copy(ctx);
         }
         if cut {
-            self.doc.delete(self.scene_time());
+            self.doc.delete(self.time);
         }
         if paste {
             self.paste();
@@ -246,7 +246,7 @@ impl App {
                 self.seek(self.time);
             }
             Do::Duplicate => self.doc.duplicate(),
-            Do::Delete => self.doc.delete(self.scene_time()),
+            Do::Delete => self.doc.delete(self.time),
             Do::Leave => {
                 let blade = std::mem::take(&mut self.timeline.blade) | std::mem::take(&mut self.timeline.after);
                 let star = self.stage.star.take().map(|s| s.0);
@@ -297,7 +297,7 @@ impl App {
             }
             Do::Show(names) => self.on_choice(|a| a.show = Some(names)),
             Do::Soften => {
-                let t = self.scene_time();
+                let t = self.time;
                 if !self.doc.soften(t, frame) {
                     self.fail("Place la tête de lecture sur une image clé du calque choisi");
                 }
@@ -318,7 +318,7 @@ impl App {
     }
 
     fn arrow(&mut self, x: f32, y: f32) {
-        let (t, rec) = (self.scene_time(), self.rec);
+        let (t, rec) = (self.time, self.rec);
         if self.doc.layer().is_some() || self.doc.crowd() {
             for (id, p) in self.doc.followers_of_hand(self.time) {
                 self.doc.place(id, motion_core::vec2(p.x + x, p.y + y), self.time, rec);

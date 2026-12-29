@@ -76,7 +76,7 @@ fn hold(app: &mut App, ui: &Ui, id: u64) {
     let at = ui.input(|i| i.pointer.press_origin()).or(ui.ctx().pointer_latest_pos()).unwrap_or_default();
     let ids = app.doc.chosen();
     let spans = [app.doc.span_of(id), app.doc.span(&ids)].into_iter().flatten().collect();
-    let row = app.doc.project.part_of(id).map(|_| z.row(at.y));
+    let row = app.doc.project.layer(id).map(|_| z.row(at.y));
     app.timeline.crowd = Some(Crowd { from: z.time(at.x), row, spans, marks: app.doc.edges(&ids), ids });
 }
 
@@ -218,7 +218,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     item(&say("Couper à la tête de lecture (Ctrl+K)"), &mut |a| a.split());
     item("Afficher ou masquer", &mut |a| show_or_hide(a));
     item("Verrouiller", &mut |a| lock(a));
-    item("Supprimer", &mut |a| a.doc.delete(a.scene_time()));
+    item("Supprimer", &mut |a| a.doc.delete(a.time));
 }
 
 fn show_or_hide(app: &mut App) {
@@ -363,7 +363,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             lock(app);
         }
         if wide_button(ui, "Supprimer") {
-            app.doc.delete(app.scene_time());
+            app.doc.delete(app.time);
         }
     });
     section(ui, "Déplacer", |ui| {

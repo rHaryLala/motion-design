@@ -1,4 +1,4 @@
-//! Réglages d'une transition, les mêmes entre deux scènes et en calque sur une coupe.
+//! Réglages d'une transition, posée sur la coupe entre deux clips.
 
 use super::inspector::color_row;
 use crate::app::App;
@@ -6,16 +6,10 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::{Dir, Hook, PASSAGE, Transition, TransitionKind};
 
-/// Le choix du style, par famille. `layer` : seulement ceux qui vont en calque.
-fn styles(ui: &mut Ui, kind: &mut TransitionKind, layer: bool) -> bool {
+/// Le choix du style, par famille.
+fn styles(ui: &mut Ui, kind: &mut TransitionKind) -> bool {
     let mut changed = false;
-    if !layer {
-        changed |= segmented(ui, kind, &[(TransitionKind::Cut, "Aucune : coupe franche")]);
-    }
     for (name, list) in TransitionKind::GROUPS {
-        if layer && !list[0].is_pass() {
-            continue;
-        }
         ui.label(weak(name).size(11.5));
         for row in list.chunks(if list.len() > 5 { 4 } else { 5 }) {
             let row: Vec<(TransitionKind, &str)> = row.iter().map(|k| (*k, k.label())).collect();
@@ -27,12 +21,11 @@ fn styles(ui: &mut Ui, kind: &mut TransitionKind, layer: bool) -> bool {
 
 /// Tous les réglages. Renvoie vrai après un changement net, qu'il vaut la peine de rejouer.
 pub fn controls(app: &mut App, ui: &mut Ui, t: &mut Transition, on: Hook) -> bool {
-    let layer = matches!(on, Hook::Enter(_));
     let was = t.kind;
-    let mut changed = styles(ui, &mut t.kind, layer);
+    let mut changed = styles(ui, &mut t.kind);
     if t.kind != was {
         // Chaque style a sa durée et son sens ; la couleur choisie reste.
-        *t = Transition { color: t.color, ..Transition::of(t.kind) };
+        *t = Transition { color: t.color, late: t.late, ..Transition::of(t.kind) };
         app.doc.dress(on, Some(was), t.kind, was == TransitionKind::Cut && app.library.noisy);
     }
     if t.kind == TransitionKind::Cut {

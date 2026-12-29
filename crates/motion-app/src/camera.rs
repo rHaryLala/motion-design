@@ -1,15 +1,13 @@
-//! La caméra d'une scène, vue de l'éditeur : la poser, l'enlever, la conduire à la main, et ranger les calques en
-//! profondeur devant elle.
+//! La caméra vue de l'éditeur : un clip qu'on pose à n'importe quelle seconde, qu'on conduit à la main, et devant
+//! lequel les calques se rangent en profondeur. Elle filme ce qui est plus bas qu'elle, le temps de son clip.
 
 use motion_core::Within;
 use crate::doc::Doc;
+use crate::track::STAY;
 use motion_core::camera::AWAY;
 use motion_core::geom::Box2;
 use motion_core::scene::{content_area, covers, layer_proj};
 use motion_core::*;
-
-/// Ce que `Doc::sel` vaut quand c'est la caméra de la scène qu'on règle.
-pub const CAMERA: u64 = u64::MAX;
 
 /// Profondeur du décor du fond, du calque le plus loin, et du plus proche.
 const BACK: f32 = 1.5;
@@ -33,30 +31,82 @@ impl Tool {
     }
 }
 
+/// Une caméra plus courte ne montrerait rien.
+const SHORT: f64 = 1.0;
+
+fn rig(l: &Layer) -> Option<&Rig> {
+    if let Kind::Camera(r) = &l.kind { Some(r) } else { None }
+}
+
 impl Doc {
+    /// La caméra dont on parle : le clip choisi si c'en est une, sinon celle qui filme à la tête de lecture.
+    pub fn filming(&self) -> Option<&Layer> {
+        let own = self.layer().filter(|l| rig(l).is_some());
+        own.or_else(|| self.scene().camera_at(self.now))
+    }
+
+    fn rig_mut(&mut self) -> Option<&mut Rig> {
+        let id = self.filming()?.id;
+        match &mut self.scene_mut().layer_mut(id)?.kind {
+            Kind::Camera(r) => Some(r),
+            _ => None,
+        }
+    }
+
     /// La caméra, si c'est elle qu'on règle.
     pub fn camera(&self) -> Option<&Camera> {
-        self.scene().camera.as_ref().filter(|_| self.sel == Some(CAMERA))
+        let r = self.layer().and_then(rig)?;
+        r.camera.as_ref().filter(|_| r.travel <= 0.0)
     }
 
-    /// Vrai si une caméra montre cette scène.
-    pub fn filmed(&self) -> bool {
-        self.scene().eye().is_some()
+    /// Celle qui filme maintenant, même si on règle autre chose.
+    pub fn eye(&self) -> Option<&Camera> {
+        let r = self.filming().and_then(rig)?;
+        r.camera.as_ref().filter(|_| r.travel <= 0.0)
     }
 
-    /// Pose une caméra, ou change son mouvement. `None` : on la conduira soi-même.
+    /// Pour la régler.
+    pub fn eye_mut(&mut self) -> Option<&mut Camera> {
+        self.eye()?;
+        self.rig_mut()?.camera.as_mut()
+    }
+
+    /// Début et durée de son clip.
+    pub fn reel(&self) -> (f64, f64) {
+        self.filming().map_or((0.0, 1.0), |l| (l.start, l.len()))
+    }
+
+    /// Vrai si la caméra traverse un nuage de photos.
+    pub fn travels(&self) -> bool {
+        self.filming().and_then(rig).is_some_and(|r| r.travel > 0.0)
+    }
+
+    /// Clip de la traversée, et la longueur de son chemin.
+    pub fn travel_mut(&mut self) -> Option<&mut f32> {
+        self.rig_mut().map(|r| &mut r.travel)
+    }
+
+    /// Pose une caméra à la tête de lecture, ou change le mouvement de celle qui y est. `None` : on la conduira
+    /// soi-même.
     pub fn film(&mut self, kind: Option<Move>) -> Result<(), &'static str> {
-        if self.inside() {
-            return Err("La caméra filme la vidéo entière : reviens-y d'abord");
+        let id = match self.filming() {
+            Some(l) => l.id,
+            None => self.film_at(self.now, None)?,
+        };
+        self.film_with(id, kind)
+    }
+
+    /// Change le mouvement de ce clip de caméra.
+    pub fn film_with(&mut self, id: u64, kind: Option<Move>) -> Result<(), &'static str> {
+        let Some(l) = self.scene_mut().layer_mut(id).filter(|l| !l.locked) else { return Err("Cette caméra est verrouillée") };
+        let long = l.len();
+        let Kind::Camera(r) = &mut l.kind else { return Err("Ce clip n'est pas une caméra") };
+        if r.travel > 0.0 {
+            return Err("La traversée est déjà le mouvement de cette caméra. Arrête-la d'abord, à droite.");
         }
-        if self.travels() {
-            return Err("La traversée est déjà le mouvement de caméra de cette scène. Arrête-la d'abord, à droite.");
-        }
-        let long = self.scene().duration;
-        if self.scene().camera.is_none() && self.scene().layers.iter().all(|l| l.away == 0.0 && !l.still || matches!(l.kind, Kind::Pass(_))) {
-            self.stage_layers();
-        }
-        let c = self.scene_mut().camera.get_or_insert_default();
+        let fresh = r.camera.is_none();
+        r.drift = 0.0;
+        let c = r.camera.get_or_insert_default();
         match kind {
             Some(k) => {
                 let old = c.make.unwrap_or(Make::new(k));
@@ -66,51 +116,64 @@ impl Doc {
             }
             None => c.free(long),
         }
-        self.sel = Some(CAMERA);
+        self.choose_only(id);
+        if fresh && self.below(id).iter().all(|i| self.scene().layers[*i].away == 0.0) {
+            self.stage_layers();
+        }
         Ok(())
     }
 
-    /// Donne à cette scène la caméra d'une autre. La mise au point ne garde que les calques qui sont ici.
-    pub(crate) fn film_like(&mut self, mut c: Camera) {
-        if self.film(None).is_err() {
-            return;
+    /// Un clip de caméra tout neuf à l'instant `t`, sur cette piste, ou au-dessus de tout ce qu'on voit.
+    pub fn film_at(&mut self, t: f64, row: Option<usize>) -> Result<u64, &'static str> {
+        if self.inside() {
+            return Err("La caméra filme la vidéo entière : reviens-y d'abord");
         }
-        c.focus.retain(|f| self.scene().layer(f.on).is_some());
-        self.scene_mut().camera = Some(c);
+        let end = self.project.duration();
+        let t = t.within(0.0, (end - SHORT).max(0.0));
+        // Près de la fin, elle va jusqu'au bout plutôt que de laisser un petit reste.
+        let long = if end - t < STAY * 1.3 { end - t } else { STAY };
+        let id = self.project.new_id();
+        let mut l = Layer::new(id, "Caméra", Kind::Camera(Rig::default()), t, t + long);
+        l.still = true;
+        self.scene_mut().layers.push(l);
+        let row = row.or_else(|| self.over(id, t, long, false));
+        self.put_clip(id, t, row);
+        Ok(id)
     }
 
-    /// Enlève la caméra. Les calques gardent leur profondeur : ils la retrouveront avec la suivante.
-    pub fn unfilm(&mut self) {
-        self.scene_mut().camera = None;
-        if self.sel == Some(CAMERA) {
-            self.sel = None;
-        }
-    }
-
-    /// Où est la caméra à cet instant de la scène, sans son tremblement.
-    pub fn pose(&self, lt: f64) -> Pose {
+    /// Rangs des calques que filme cette caméra, du plus bas au plus haut.
+    pub(crate) fn below(&self, id: u64) -> Vec<usize> {
         let s = self.scene();
-        s.camera.as_ref().map_or(Pose::default(), |c| c.steady(lt, s.duration))
+        let Some(i) = s.index_of(id) else { return Vec::new() };
+        let c = &s.layers[i];
+        let met = |l: &Layer| !l.is_whole() && l.start < c.end - 1e-3 && l.end > c.start + 1e-3;
+        s.layers[..i].iter().enumerate().filter(|(_, l)| met(l)).map(|(i, _)| i).collect()
     }
 
-    /// Met la caméra ici, à cet instant : une image clé s'y pose, et son mouvement devient libre.
-    pub fn put_pose(&mut self, lt: f64, p: Pose) {
-        let long = self.scene().duration;
-        let Some(c) = &mut self.scene_mut().camera else { return };
+    /// Où est la caméra à cet instant de la vidéo, sans son tremblement.
+    pub fn pose(&self, t: f64) -> Pose {
+        let (from, long) = self.reel();
+        self.eye().map_or(Pose::default(), |c| c.steady(t - from, long))
+    }
+
+    /// Met la caméra ici, à cet instant de la vidéo : une image clé s'y pose, et son mouvement devient libre.
+    pub fn put_pose(&mut self, t: f64, p: Pose) {
+        let (from, long) = self.reel();
+        let Some(c) = self.eye_mut() else { return };
         c.free(long);
-        c.path.set(lt.within(0.0, long), p.sane(), true);
+        c.path.set((t - from).within(0.0, long), p.sane(), true);
     }
 
-    /// Image clé de la caméra à cet instant, à un demi-pas d'image près.
-    pub fn pose_key(&self, lt: f64, frame: f64) -> Option<usize> {
-        let s = self.scene();
-        s.camera.as_ref()?.keys(s.duration).iter().position(|k| (k.t - lt).abs() < frame * 0.6)
+    /// Image clé de la caméra à cet instant de la vidéo, à un demi-pas d'image près.
+    pub fn pose_key(&self, t: f64, frame: f64) -> Option<usize> {
+        let (from, long) = self.reel();
+        self.eye()?.keys(long).iter().position(|k| (from + k.t - t).abs() < frame * 0.6)
     }
 
-    /// Déplace l'image clé `i` de la caméra dans le temps, entre ses voisines.
+    /// Déplace l'image clé `i` de la caméra dans son clip, entre ses voisines.
     pub fn slide_pose(&mut self, i: usize, t: f64) {
-        let long = self.scene().duration;
-        let Some(c) = &mut self.scene_mut().camera else { return };
+        let (_, long) = self.reel();
+        let Some(c) = self.eye_mut() else { return };
         c.free(long);
         let k = &mut c.path.keys;
         let Some(old) = k.get(i).map(|k| k.t) else { return };
@@ -121,19 +184,19 @@ impl Doc {
 
     /// Allure du chemin qui mène à l'image clé `i` de la caméra, et de celui qui en part.
     pub fn ease_pose(&mut self, i: usize, e: Ease) {
-        let long = self.scene().duration;
-        let Some(c) = &mut self.scene_mut().camera else { return };
+        let (_, long) = self.reel();
+        let Some(c) = self.eye_mut() else { return };
         c.free(long);
         let end = (i + 1).min(c.path.keys.len());
         c.path.keys[i.saturating_sub(1).min(end)..end].iter_mut().for_each(|k| k.ease = e);
     }
 
-    /// Rend net le calque `on` à partir de cet instant.
-    pub fn focus(&mut self, on: u64, lt: f64) {
-        let long = self.scene().duration;
-        let Some(c) = &mut self.scene_mut().camera else { return };
+    /// Rend net le calque `on` à partir de cet instant de la vidéo.
+    pub fn focus(&mut self, on: u64, t: f64) {
+        let (from, long) = self.reel();
+        let Some(c) = self.eye_mut() else { return };
         // Le premier calque net l'est dès le début.
-        let t = if c.focus.is_empty() { 0.0 } else { lt.within(0.0, (long - 0.1).max(0.0)) };
+        let t = if c.focus.is_empty() { 0.0 } else { (t - from).within(0.0, (long - 0.1).max(0.0)) };
         c.focus.retain(|f| (f.t - t).abs() > 0.05);
         c.focus.push(Focus { t, on });
         c.focus.sort_by(|a, b| a.t.total_cmp(&b.t));
@@ -145,26 +208,22 @@ impl Doc {
     /// Éloigne les fonds, rapproche ce qui passe devant : du plus lointain au plus proche, dans l'ordre des calques.
     /// Un texte reste avec la bande qui le porte ; un logo dans un coin et une ligne qui défile ne bougent pas.
     pub fn stage_layers(&mut self) {
-        let all = places(&self.project, self.scene());
-        for (l, (away, still)) in self.scene_mut().layers.iter_mut().zip(all) {
+        let Some(id) = self.filming().map(|l| l.id) else { return };
+        let own = self.below(id);
+        let seen: Vec<&Layer> = own.iter().map(|i| &self.scene().layers[*i]).collect();
+        let all = places(&self.project, &seen);
+        for (i, (away, still)) in own.into_iter().zip(all) {
+            let l = &mut self.scene_mut().layers[i];
             (l.away, l.still) = (away, still);
         }
     }
 
-    /// Remet tous les calques à la même distance.
+    /// Remet à la même distance tous les calques qu'elle filme.
     pub fn flatten_layers(&mut self) {
-        self.scene_mut().layers.iter_mut().for_each(|l| l.away = 0.0);
-    }
-
-    /// Devant une caméra, un calque qu'on vient de poser passe devant les autres, comme dans la liste.
-    pub(crate) fn come_front(&mut self, id: u64) {
-        if !self.filmed() {
-            return;
+        let Some(id) = self.filming().map(|l| l.id) else { return };
+        for i in self.below(id) {
+            self.scene_mut().layers[i].away = 0.0;
         }
-        let Some(i) = self.scene().index_of(id) else { return };
-        let l = &self.scene().layers[i];
-        let full = covers(&self.project, l, l.rest_time() - l.start);
-        self.settle_away(i, if full { BACK } else { 0.0 });
     }
 
     /// Un calque qu'on vient de lâcher sur l'image se voit là où on l'a lâché, même si la caméra a bougé.
@@ -179,23 +238,22 @@ impl Doc {
         });
     }
 
-    /// Un calque rangé au rang `i` de la liste s'y dessine : sa profondeur se met entre celles de ses voisins.
+    /// Sous une caméra, un calque rangé au rang `i` de la liste s'y dessine : sa profondeur se met entre celles de ses
+    /// voisins.
     pub(crate) fn settle_away(&mut self, i: usize, want: f32) {
-        if !self.filmed() {
-            return;
-        }
-        let ls = &mut self.scene_mut().layers;
-        let deep = |l: &&Layer| !l.still && l.follow.is_none();
+        let ls = &self.scene().layers;
+        let Some(me) = ls.get(i).filter(|l| !l.is_whole()) else { return };
+        let meets = |l: &Layer, o: &Layer| l.start < o.end - 1e-3 && l.end > o.start + 1e-3;
+        let Some(c) = ls[i + 1..].iter().find(|c| rig(c).is_some_and(|r| r.camera.is_some()) && meets(c, me)) else { return };
+        let deep = |l: &&Layer| !l.still && !l.is_whole() && l.follow.is_none() && meets(l, me) && meets(l, c);
         let behind = ls[..i].iter().rev().find(deep).map_or(*AWAY.end(), |l| l.away);
-        let front = ls.get(i + 1..).and_then(|r| r.iter().find(deep)).map_or(*AWAY.start(), |l| l.away);
-        if let Some(l) = ls.get_mut(i) {
-            l.away = want.max(front).min(behind);
-        }
+        let front = ls[i + 1..].iter().take_while(|l| l.id != c.id).find(deep).map_or(*AWAY.start(), |l| l.away);
+        self.scene_mut().layers[i].away = want.max(front).min(behind);
     }
 }
 
 /// Profondeur de chaque calque, et s'il reste fixé à l'image.
-fn places(p: &Project, s: &Scene) -> Vec<(f32, bool)> {
+fn places(p: &Project, layers: &[&Layer]) -> Vec<(f32, bool)> {
     let (w, h) = (p.width as f32, p.height as f32);
     let edge = w.min(h) * 0.03;
     let bounds = |l: &Layer| {
@@ -211,7 +269,7 @@ fn places(p: &Project, s: &Scene) -> Vec<(f32, bool)> {
         still: bool,
     }
     let mut groups: Vec<Group> = Vec::new();
-    for (i, l) in s.layers.iter().enumerate().filter(|(_, l)| l.follow.is_none() && !matches!(l.kind, Kind::Pass(_))) {
+    for (i, l) in layers.iter().copied().enumerate().filter(|(_, l)| l.follow.is_none()) {
         let b = bounds(l);
         let full = covers(p, l, l.rest_time() - l.start);
         // Une ombre ou un voile qui couvre tout laisse voir ce qui est derrière : il reste à son rang.
@@ -248,8 +306,7 @@ fn places(p: &Project, s: &Scene) -> Vec<(f32, bool)> {
             None => groups.push(Group { ids: vec![i], base, back: false, text, still }),
         }
     }
-    // Une transition reste devant la caméra.
-    let mut out: Vec<(f32, bool)> = s.layers.iter().map(|l| (0.0, matches!(l.kind, Kind::Pass(_)))).collect();
+    let mut out: Vec<(f32, bool)> = vec![(0.0, false); layers.len()];
     let n = groups.iter().filter(|g| !g.back && !g.still).count();
     let mut k = 0;
     for g in groups {
@@ -295,7 +352,7 @@ mod tests {
     use crate::doc::{Element, Media};
 
     fn doc() -> Doc {
-        Doc::new(Project::blank(Aspect::Wide), None)
+        Doc::new(Project::fresh(Aspect::Wide), None)
     }
 
     fn band(d: &mut Doc, x: f32, y: f32, w: f32, h: f32) -> u64 {
@@ -309,6 +366,10 @@ mod tests {
         d.scene().layer(id).unwrap().away
     }
 
+    fn order(d: &Doc) -> Vec<usize> {
+        d.scene().order(d.now)
+    }
+
     #[test]
     fn a_first_camera_spreads_the_layers_from_back_to_front() {
         let mut d = doc();
@@ -318,6 +379,7 @@ mod tests {
         let strip = band(&mut d, 960.0, 900.0, 900.0, 160.0);
         let title = d.insert(Element::Text, Some(vec2(960.0, 900.0)), 0.0);
         let name = d.insert(Element::Banner(BannerStyle::ALL[0].0), None, 0.0);
+        d.sel = None;
         d.film(Some(Move::Orbit)).unwrap();
         assert_eq!(d.camera().unwrap().make, Some(Make::new(Move::Orbit)));
         let all = [back, far, photo, strip].map(|id| away(&d, id));
@@ -327,10 +389,40 @@ mod tests {
         assert!(d.scene().layer(name).unwrap().still && !d.scene().layer(title).unwrap().still);
         // Changer de mouvement garde les réglages et l'étagement.
         d.scene_mut().layer_mut(far).unwrap().away = 2.5;
-        d.scene_mut().camera.as_mut().unwrap().make.as_mut().unwrap().force = 0.8;
+        d.eye_mut().unwrap().make.as_mut().unwrap().force = 0.8;
         d.film(Some(Move::Slide)).unwrap();
         assert_eq!(d.camera().unwrap().make, Some(Make { force: 0.8, ..Make::new(Move::Slide) }));
         assert_eq!(away(&d, far), 2.5);
+    }
+
+    #[test]
+    fn a_camera_goes_anywhere_and_there_can_be_several() {
+        let mut d = doc();
+        let a = band(&mut d, 400.0, 300.0, 300.0, 300.0);
+        d.scene_mut().layer_mut(a).unwrap().end = 20.0;
+        d.tidy();
+        (d.sel, d.now) = (None, 6.0);
+        d.film(Some(Move::Forward)).unwrap();
+        let first = d.sel.unwrap();
+        assert_eq!(d.span_of(first), Some((6.0, 11.0)));
+        // Ailleurs, rien ne filme : une seconde se pose.
+        (d.sel, d.now) = (None, 16.0);
+        assert!(d.eye().is_none());
+        d.film(None).unwrap();
+        assert_eq!((d.span_of(d.sel.unwrap()), d.project.duration()), (Some((16.0, 20.0)), 20.0));
+        assert!(d.camera().unwrap().make.is_none());
+        // Un clic là où il y en a déjà une change son mouvement.
+        (d.sel, d.now) = (Some(a), 8.0);
+        d.film(Some(Move::Dive)).unwrap();
+        assert_eq!((d.sel, d.scene().layers.len()), (Some(first), 3));
+        // Un titre posé au-dessus ne bouge pas avec elle ; dessous, si.
+        let title = d.insert(Element::Title, None, 0.0);
+        d.settle_new(title, 8.0);
+        d.absorb();
+        let filmed = |d: &Doc| d.project.lens(d.scene(), d.scene().layer(title).unwrap(), 9.0).is_some_and(|z| z.eye.is_some());
+        assert!(!filmed(&d));
+        d.move_clip(title, 8.0, Some(0));
+        assert!(filmed(&d));
     }
 
     #[test]
@@ -340,60 +432,65 @@ mod tests {
         let strip = band(&mut d, 960.0, 900.0, 900.0, 160.0);
         let photo = band(&mut d, 1500.0, 400.0, 500.0, 500.0);
         let text = d.insert(Element::Text, Some(vec2(960.0, 900.0)), 0.0);
+        d.sel = None;
         d.film(None).unwrap();
-        assert_eq!(d.scene().order(), [0, 1, 2]);
+        assert_eq!(order(&d), [0, 1, 2, 3]);
         assert_eq!([strip, photo, text].map(|i| away(&d, i)), [away(&d, strip); 3]);
         for t in templates::ALL.iter() {
-            let mut d = Doc::new((t.build)(Aspect::Wide), None);
-            for i in 0..d.project.scenes.len() {
-                d.scene = i;
-                if d.travels() || d.filmed() {
-                    continue;
-                }
-                d.film(Some(Move::Forward)).unwrap();
-                let n = d.scene().layers.len();
-                assert_eq!(d.scene().order(), (0..n).collect::<Vec<_>>(), "{} {i}", t.name);
+            let p = (t.build)(Aspect::Wide).unrolled();
+            if p.layers().any(|l| matches!(l.kind, Kind::Camera(_))) {
+                continue;
             }
+            let mut d = Doc::new(p, None);
+            d.film(Some(Move::Forward)).unwrap();
+            let n = d.scene().layers.len();
+            assert_eq!(order(&d), (0..n).collect::<Vec<_>>(), "{}", t.name);
         }
     }
 
     #[test]
-    fn a_new_layer_comes_in_front_and_a_moved_one_goes_where_the_list_says() {
+    fn a_moved_layer_goes_where_the_tracks_say() {
         let mut d = doc();
         let a = band(&mut d, 400.0, 300.0, 300.0, 300.0);
         let b = band(&mut d, 1400.0, 300.0, 300.0, 300.0);
         let c = band(&mut d, 900.0, 800.0, 300.0, 300.0);
+        d.sel = None;
         d.film(Some(Move::Forward)).unwrap();
         let top = d.insert(Element::Title, None, 0.0);
-        assert_eq!(d.scene().order(), [0, 1, 2, 3]);
+        d.put_clip(top, 0.0, Some(2));
+        assert_eq!(order(&d), [0, 1, 2, 3, 4]);
         assert!(away(&d, top) <= away(&d, c));
-        // Du haut de la liste vers le fond, et retour.
-        d.move_layer(top, 4);
-        assert_eq!(d.scene().order(), [0, 1, 2, 3]);
-        assert!(away(&d, top) >= away(&d, a));
+        // Tout au fond, et retour.
+        d.put_clip(top, 0.0, None);
+        assert!(order(&d) == [0, 1, 2, 3, 4] && away(&d, top) >= away(&d, a));
         d.sel = Some(top);
-        d.stack(true, true);
-        assert!(away(&d, top) <= away(&d, c) && away(&d, b) > away(&d, c));
-        assert_eq!(d.scene().order(), [0, 1, 2, 3]);
+        d.stack(true, false);
+        assert!(away(&d, top) <= away(&d, a) && away(&d, top) >= away(&d, b));
+        assert_eq!(order(&d), [0, 1, 2, 3, 4]);
     }
 
     #[test]
     fn driving_a_ready_made_move_makes_it_free() {
         let mut d = doc();
+        band(&mut d, 400.0, 300.0, 300.0, 300.0);
+        d.scene_mut().layers[0].end = 10.0;
+        d.tidy();
+        (d.sel, d.now) = (None, 2.0);
         d.film(Some(Move::Slide)).unwrap();
-        let long = d.scene().duration;
-        assert_eq!(d.pose_key(0.0, 0.03), Some(0));
-        d.put_pose(long / 2.0, Pose { z: 0.4, ..Pose::default() });
+        let (from, long) = d.reel();
+        assert_eq!((from, long, d.pose_key(2.0, 0.03)), (2.0, 5.0, Some(0)));
+        d.put_pose(4.0, Pose { z: 0.4, ..Pose::default() });
         let c = d.camera().unwrap();
         assert!(c.make.is_none() && c.path.keys.len() == 3);
-        assert!((d.pose(long / 2.0).z - 0.4).abs() < 1e-5);
+        assert!((d.pose(4.0).z - 0.4).abs() < 1e-5);
         d.slide_pose(1, 99.0);
         assert!((d.camera().unwrap().path.keys[1].t - (long - 0.02)).abs() < 1e-9);
         d.commit();
-        d.unfilm();
+        d.delete(0.0);
         d.commit();
+        assert!(d.eye().is_none());
         d.undo();
-        assert_eq!(d.scene().camera.as_ref().unwrap().path.keys.len(), 3);
+        assert_eq!(d.eye().unwrap().path.keys.len(), 3);
     }
 
     #[test]
@@ -401,6 +498,7 @@ mod tests {
         let mut d = doc();
         let a = band(&mut d, 400.0, 300.0, 300.0, 300.0);
         let b = band(&mut d, 1400.0, 300.0, 300.0, 300.0);
+        d.sel = None;
         d.film(Some(Move::Forward)).unwrap();
         d.focus(a, 1.2);
         d.focus(b, 1.5);
@@ -408,21 +506,24 @@ mod tests {
         assert_eq!(c.focus, [Focus { t: 0.0, on: a }, Focus { t: 1.5, on: b }]);
         assert!(c.blur > 0.0);
         // Un calque supprimé n'est plus à mettre au point ; supprimer la caméra ne touche pas aux calques.
+        let cam = d.sel;
         d.sel = Some(b);
         d.delete(0.0);
-        assert_eq!(d.scene().camera.as_ref().unwrap().focus.len(), 1);
-        d.sel = Some(CAMERA);
+        assert_eq!(d.eye().unwrap().focus.len(), 1);
+        d.sel = cam;
         d.tidy();
-        assert_eq!(d.sel, Some(CAMERA));
+        assert_eq!(d.sel, cam);
         d.delete(0.0);
-        assert!(d.scene().camera.is_none() && d.sel.is_none() && d.scene().layers.len() == 1);
+        assert!(d.eye().is_none() && d.sel.is_none() && d.scene().layers.len() == 1);
     }
 
     #[test]
     fn a_crossing_keeps_its_own_camera() {
         let mut d = doc();
-        d.scene_mut().travel = 3.0;
-        assert!(d.film(Some(Move::Forward)).is_err());
-        assert!(d.scene().camera.is_none());
+        band(&mut d, 400.0, 300.0, 300.0, 300.0);
+        let id = d.film_at(0.0, None).unwrap();
+        *d.travel_mut().unwrap() = 3.0;
+        assert!(d.film(Some(Move::Forward)).is_err() && d.travels());
+        assert!(d.film_with(id, None).is_err() && d.camera().is_none());
     }
 }

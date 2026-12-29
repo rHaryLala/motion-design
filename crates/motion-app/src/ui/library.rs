@@ -111,7 +111,7 @@ fn hint(ui: &mut Ui, s: &str) {
 }
 
 fn scenes(app: &mut App, ui: &mut Ui) {
-    hint(ui, "Glisse un modèle sur la timeline, ou clique pour l'ajouter après la scène affichée.");
+    hint(ui, "Glisse un modèle sur la timeline, ou clique : ses calques se posent à la tête de lecture, au-dessus du reste.");
     let a = app.doc.aspect();
     let cols = if a == Aspect::Wide { 2 } else { 3 };
     for g in templates::GROUPS {
@@ -160,7 +160,8 @@ fn elements(app: &mut App, ui: &mut Ui) {
     }
     let mut decors: Vec<Drag> = DecorStyle::ALL.iter().map(|d| Drag::Element(Element::Decor(d.0))).collect();
     decors.push(Drag::Element(Element::Globe));
-    group(app, ui, "Décors animés", &decors);
+    decors.insert(0, Drag::Element(Element::Ground));
+    group(app, ui, "Fond et décors animés", &decors);
     let objects: Vec<Drag> = (0..templates::OBJECTS.len()).map(|i| Drag::Element(Element::Object(i))).collect();
     group(app, ui, "Objets détourés", &objects);
 }
@@ -201,7 +202,7 @@ fn imports(app: &mut App, ui: &mut Ui) {
 fn motion(app: &mut App, ui: &mut Ui) {
     let film = app.library.moment == Moment::Camera;
     hint(ui, match film {
-        true => "Clique sur un mouvement, ou glisse-le sur l'image : la caméra filme toute la scène, et les calques prennent de la profondeur.",
+        true => "Clique sur un mouvement, ou glisse-le sur la timeline, à la seconde de ton choix : la caméra filme les calques qui sont dessous.",
         false => "Glisse une animation sur un calque, dans l'image ou dans la timeline.",
     });
     let all = [(Moment::Enter, "Entrée"), (Moment::Loop, "Boucle"), (Moment::Exit, "Sortie"), (Moment::Camera, "Caméra")];
@@ -232,7 +233,7 @@ fn effects(app: &mut App, ui: &mut Ui) {
 }
 
 fn passes(app: &mut App, ui: &mut Ui) {
-    hint(ui, "Clique, ou glisse une transition sur la timeline : entre deux scènes, ou sur une coupe. Elle va toute seule à l'endroit le plus proche.");
+    hint(ui, "Clique, ou glisse une transition sur la timeline : sur la coupe entre deux clips. Elle va toute seule à l'endroit le plus proche.");
     ui.add_space(2.0);
     switch(ui, "Avec son bruitage", &mut app.library.noisy);
     for (name, list) in TransitionKind::GROUPS {
@@ -243,7 +244,7 @@ fn passes(app: &mut App, ui: &mut Ui) {
 
 fn sounds(app: &mut App, ui: &mut Ui) {
     app.open_mine();
-    hint(ui, "Clique pour écouter. Glisse sur un titre ou entre deux scènes : le bruitage tombe au bon moment et le suit.");
+    hint(ui, "Clique pour écouter. Glisse sur un titre ou sur une transition : le bruitage tombe au bon moment et le suit.");
     let n = app.mine.list.len();
     let own = if n > 0 { format!("Mes sons ({n})") } else { "Mes sons".into() };
     segmented(ui, &mut app.library.own, &[(false, "Du logiciel"), (true, &own)]);
@@ -807,6 +808,7 @@ fn demo(item: Drag) -> Project {
     let fixed = matches!(item, Drag::Element(_));
     let l = d.layer_mut().unwrap();
     match &mut l.kind {
+        Kind::Ground | Kind::Camera(_) => {}
         Kind::Text(t) if !fixed => {
             t.text = "Abc".into();
             t.size = 130.0;

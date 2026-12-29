@@ -3,7 +3,7 @@
 
 use motion_core::Within;
 use eframe::egui::{self, ColorImage};
-use motion_core::{Layer, Project};
+use motion_core::{Layer, Project, Scene};
 use motion_core::want::{Want, wanted};
 use motion_core::render::{Options, Quality, render};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -219,41 +219,38 @@ impl State {
     }
 }
 
-/// Périodes dont les images restent valables après une modification.
+/// Périodes dont les images restent valables après une modification : là où ne passe aucun calque qui a changé.
 fn unchanged(a: &Project, b: &Project) -> Vec<Range<f64>> {
-    let same = (a.width, a.height, a.fps, a.grain, a.scenes.len())
-        == (b.width, b.height, b.fps, b.grain, b.scenes.len())
+    let bare = |s: &Scene| Scene { layers: Vec::new(), duration: 0.0, ..s.clone() };
+    let same = (a.width, a.height, a.fps, a.grain, a.scenes.len(), b.scenes.len()) == (b.width, b.height, b.fps, b.grain, 1, 1)
         && b.videos.iter().all(|(id, v)| a.videos.get(id).is_none_or(|w| w == v))
-        && a.scenes.iter().zip(&b.scenes).all(|(x, y)| x.duration == y.duration);
+        && a.whole == b.whole
+        && bare(&a.scenes[0]) == bare(&b.scenes[0]);
     if !same {
         return Vec::new();
     }
-    let eq = |i: usize| a.scenes.get(i) == b.scenes.get(i);
-    let mut same: Vec<Range<f64>> = (0..b.scenes.len())
-        // La transition montre aussi la scène suivante.
-        .filter(|i| eq(*i) && eq(i + 1))
-        .map(|i| b.scene_start(i)..b.scene_start(i) + b.scenes[i].duration)
-        .collect();
-    // Là où passe un calque de tout le film qui a changé, l'image n'est plus la même.
-    for (from, to) in retouched(a, b) {
+    let mut same = vec![0.0..a.duration().min(b.duration())];
+    for (from, to) in retouched(&a.scenes[0].layers, &b.scenes[0].layers) {
         same = same.into_iter().flat_map(|r| [r.start..r.end.min(from), r.start.max(to)..r.end]).filter(|r| r.end > r.start).collect();
     }
     same
 }
 
-/// Passages des calques de tout le film qui ne sont pas les mêmes d'un projet à l'autre.
-fn retouched(a: &Project, b: &Project) -> Vec<(f64, f64)> {
-    let layers = |p: &Project| p.whole.as_ref().map_or(Vec::new(), |s| s.layers.clone());
-    let (x, y) = (layers(a), layers(b));
+/// Passages des calques qui ne sont pas les mêmes d'une version à l'autre.
+fn retouched(x: &[Layer], y: &[Layer]) -> Vec<(f64, f64)> {
     let kept = |of: &[Layer], other: &[Layer]| of.iter().filter(|l| other.contains(l)).map(|l| l.id).collect::<Vec<_>>();
     // Un autre ordre change tout ce qui se recouvre.
-    let mixed = kept(&x, &y) != kept(&y, &x);
+    let mixed = kept(x, y) != kept(y, x);
     let out = |of: &[Layer], other: &[Layer]| {
         let new = of.iter().filter(|l| mixed || !other.contains(l));
         // Une image de marge de chaque côté.
         new.map(|l| (l.start - 0.1, l.end + 0.1)).collect::<Vec<_>>()
     };
-    [out(&x, &y), out(&y, &x)].concat()
+    let mut all = [out(x, y), out(y, x)].concat();
+    // Ce qui suit un calque retouché, ou le montre à son tour, change avec lui.
+    let gone = |id: u64| x.iter().find(|l| l.id == id) != y.iter().find(|l| l.id == id);
+    all.extend(y.iter().filter(|l| l.follow.as_ref().is_some_and(|f| gone(f.on))).map(|l| (l.start - 0.1, l.end + 0.1)));
+    all
 }
 
 struct Shared {
@@ -430,7 +427,7 @@ mod tests {
 
     #[test]
     fn correcting_a_caption_redraws_only_the_time_it_is_shown() {
-        let mut p = motion_core::Project::blank(Aspect::Wide);
+        let mut p = motion_core::Project::fresh(Aspect::Wide);
         p.scenes[0].duration = 12.0;
         let mut s = State::default();
         let mut ids = Vec::new();
@@ -474,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_long_film_left_alone_ends_up_resting() {
-        let mut p = motion_core::Project::blank(Aspect::Wide);
+        let mut p = motion_core::Project::fresh(Aspect::Wide);
         p.scenes[0].duration = 120.0;
         let mut s = State { fast: 960, fine: 960, calm: true, spare: 2, ..Default::default() };
         s.set_project(&p);
@@ -498,26 +495,6 @@ mod tests {
         assert!(work(&mut s) <= 10);
         s.frame = 3590;
         assert!(work(&mut s) > 0);
-    }
-
-    #[test]
-    fn an_edit_only_forgets_the_scenes_it_touches() {
-        let mut s = state();
-        for f in 0..s.count() {
-            s.cache.insert(f, img());
-        }
-        let total = s.cache.len();
-        let mut p = (**s.project.as_ref().unwrap()).clone();
-        p.scenes[2].layers[0].opacity.v = 0.5;
-        s.set_project(&p);
-        let fps = preview_fps(&p) as f64;
-        let gone = |i: usize| !s.cache.contains_key(&((p.scene_start(i) * fps) as u32 + 3));
-        assert!(!gone(0) && gone(1) && gone(2) && !gone(3) && !gone(4));
-        assert!(s.cache.len() < total);
-        // Une durée différente décale tout ce qui suit.
-        p.scenes[0].duration += 1.0;
-        s.set_project(&p);
-        assert!(s.cache.is_empty());
     }
 
     #[test]
@@ -553,7 +530,7 @@ mod tests {
         use motion_core::{ImageProps, Kind, Layer, Take, Video, vec2};
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../motion-core/tests/videos/images-b.mp4");
         let v = Arc::new(Video::open(file.as_ref()).unwrap());
-        let mut p = Project::blank(Aspect::Wide);
+        let mut p = Project::fresh(Aspect::Wide);
         let asset = p.keep_video(v.clone());
         let size = vec2(1920.0, 1152.0);
         let look = Default::default();
@@ -591,20 +568,23 @@ mod tests {
     }
 
     #[test]
-    fn only_the_passage_of_a_changed_film_wide_layer_is_drawn_again() {
-        use motion_core::{Color, Fill, Kind, Scene, ShapeKind, ShapeProps};
-        let mut a = Project::blank(Aspect::Wide);
-        a.scenes[0].duration = 10.0;
-        a.scenes.push(Scene::new(50, "deux", 10.0, Fill::solid(Color::WHITE)));
+    fn only_the_passage_of_a_changed_layer_is_drawn_again() {
+        use motion_core::{Kind, ShapeKind, ShapeProps};
+        let mut a = Project::fresh(Aspect::Wide);
+        a.scenes[0].duration = 20.0;
         let rect = |id, from, to| Layer::new(id, "r", Kind::Shape(ShapeProps::new(ShapeKind::Rect, 10.0, 10.0)), from, to);
-        a.whole_mut().layers = vec![rect(60, 8.0, 12.0), rect(61, 15.0, 16.0)];
-        a.place_whole();
-        assert_eq!(unchanged(&a, &a.clone()), [0.0..10.0, 10.0..20.0]);
+        a.scenes[0].layers = vec![rect(60, 8.0, 12.0), rect(61, 15.0, 16.0)];
+        assert_eq!(unchanged(&a, &a.clone()), [0.0..20.0]);
         let mut b = a.clone();
-        b.whole_mut().layers[0].start = 9.0;
+        b.scenes[0].layers[0].start = 9.0;
         assert_eq!(unchanged(&a, &b), [0.0..7.9, 12.1..20.0]);
         // Retiré, il laisse aussi une image à refaire.
-        b.whole_mut().layers.remove(0);
+        b.scenes[0].layers.remove(0);
         assert_eq!(unchanged(&a, &b), [0.0..7.9, 12.1..20.0]);
+        // Le film s'allonge : ce qui était prêt le reste.
+        let mut b = a.clone();
+        b.scenes[0].layers.push(rect(62, 20.0, 25.0));
+        b.scenes[0].duration = 25.0;
+        assert_eq!(unchanged(&a, &b), [0.0..19.9]);
     }
 }

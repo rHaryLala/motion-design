@@ -1,17 +1,17 @@
-//! En bas : toute la vidéo sur une seule règle de temps. Les sous-titres, les pistes des calques, la caméra,
-//! le fond, et les sons.
+//! En bas : toute la vidéo sur une seule règle de temps. Les sous-titres, les pistes des calques, et les sons.
 
 use motion_core::Within;
-use super::{camera, captions, dropped, film, ground, group, hovering, sounds, stage};
+use super::{camera, captions, dropped, film, group, hovering, sounds, stage};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::doc::Drag;
 use crate::engine::preview_fps;
-use crate::join::{Joint, spread};
+use crate::join::spread;
 use crate::keys::say;
 use crate::theme::*;
 use crate::track::{Place, places, roams};
 use eframe::egui::*;
 use motion_core::captions::Edge;
+use motion_core::templates;
 use motion_core::{Hook, Kind, Layer, Prop, follow};
 use std::sync::Arc;
 
@@ -58,7 +58,7 @@ pub struct State {
     pub zones: Option<Zones>,
 }
 
-/// Où sont les pistes, le fond et les sons.
+/// Où sont les pistes et les sons.
 #[derive(Clone, Copy)]
 pub struct Zones {
     ax: Axis,
@@ -67,7 +67,6 @@ pub struct Zones {
     /// Bas de la première piste.
     foot: f32,
     grid: Grid,
-    ground: Rect,
     sounds: Rect,
 }
 
@@ -90,8 +89,6 @@ impl Grid {
 pub enum Spot {
     /// À cet instant, sur cette piste ; sans numéro, derrière tout.
     Track(f64, Option<usize>),
-    /// Dans la suite des plans, avant celui-ci.
-    Between(usize),
     /// Parmi les sons.
     Sound(f64),
 }
@@ -127,14 +124,13 @@ impl State {
     }
 
     /// Ce que vise un fichier tenu au-dessus de la timeline.
-    pub fn spot(&self, p: &motion_core::Project, at: Pos2) -> Option<Spot> {
+    pub fn spot(&self, at: Pos2) -> Option<Spot> {
         let z = self.zones?;
         let t = if at.x > z.track.left() { z.ax.t(at.x).max(0.0) } else { 0.0 };
         // Bout à bout avec ce qui est tout près.
         let t = nearest(self.marks.iter().map(|m| m.0), t, (8.0 / z.ax.px) as f64).unwrap_or(t);
         match () {
             _ if z.sounds.contains(at) => Some(Spot::Sound(t)),
-            _ if z.ground.contains(at) => Some(Spot::Between(ground::slot(p, t))),
             _ if z.tracks.contains(at) => Some(Spot::Track(t, z.grid.at(z.foot, at.y))),
             _ => None,
         }
@@ -200,24 +196,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // Au-delà de la fin de la vidéo aussi : un plan qu'on allonge doit trouver des temps.
     let beats = music.map_or(Vec::new(), |s| p.beats(s, p.duration() * 2.0 + 10.0));
     let list = places(p);
-    let mut marks: Vec<(f64, u64)> = (0..p.scenes.len()).map(|i| (p.scene_start(i), 0)).collect();
-    marks.push((p.duration(), 0));
+    let mut marks: Vec<(f64, u64)> = vec![(0.0, 0), (p.duration(), 0)];
     marks.extend(list.iter().filter(|o| o.end > o.start).flat_map(|o| [(o.start, o.id), (o.end, o.id)]));
     let st = &mut app.timeline;
     (st.music, st.beats, st.marks) = (music.map(|s| s.id), Arc::new(Beats(beats)), Arc::new(marks));
 
     ruler(app, ui, all, track, ax);
-    // Dans un bloc, ni sous-titres, ni caméra, ni scènes : ils sont ceux de la vidéo.
+    // Dans un bloc, pas de sous-titres : ils sont ceux de la vidéo.
     let inside = app.doc.inside();
-    let (head, lens, ground) = if inside { (group::CRUMBS, 0.0, 0.0) } else { (captions::height(app), ROW, ground::HEIGHT) };
+    let head = if inside { group::CRUMBS } else { captions::height(app) };
     let top = Rect::from_min_size(all.min + vec2(0.0, RULER), vec2(all.width(), head));
-    let room = all.height() - RULER - top.height() - lens - ground;
+    let room = all.height() - RULER - top.height();
     if !down || app.timeline.low <= 0.0 {
         app.timeline.low = sounds::height(app, room);
     }
     let split = all.bottom() - app.timeline.low;
-    let base = Rect::from_min_max(pos2(all.left(), split - ground), pos2(all.right(), split));
-    let body = Rect::from_min_max(pos2(all.left(), top.bottom()), pos2(all.right(), base.top() - lens));
+    let body = Rect::from_min_max(pos2(all.left(), top.bottom()), pos2(all.right(), split));
     if !down {
         // Peu de pistes : elles sont plus hautes. Une piste vide attend au-dessus de la dernière.
         let used = list.iter().map(|o| o.row + 1).max().unwrap_or(0);
@@ -232,14 +226,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         captions::lane(app, ui, top, track, ax);
     }
     let foot = tracks(app, ui, body, track, ax, grid, &list);
-    if !inside {
-        let r = Rect::from_min_max(pos2(all.left(), body.bottom()), pos2(all.right(), base.top()));
-        camera::row(app, ui, r, track, ax);
-        ground::show(app, ui, base, track, ax);
-    }
     let low = Rect::from_min_max(pos2(all.left(), split), all.max);
     sounds::lane(app, ui, low, track, ax);
-    app.timeline.zones = Some(Zones { ax, track, tracks: body, foot, grid, ground: base, sounds: low });
+    app.timeline.zones = Some(Zones { ax, track, tracks: body, foot, grid, sounds: low });
 
     // Tête de lecture.
     let x = ax.x(app.time);
@@ -266,7 +255,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Correspondance entre le temps de la scène et les positions à l'écran.
+/// Correspondance entre le temps et les positions à l'écran.
 #[derive(Clone, Copy)]
 pub(super) struct Axis {
     x0: f32,
@@ -281,13 +270,6 @@ impl Axis {
 
     pub(super) fn t(self, x: f32) -> f64 {
         self.from + ((x - self.x0) / self.px) as f64
-    }
-}
-
-impl Axis {
-    /// La même règle, comptée depuis l'instant `at` de la vidéo.
-    pub(super) fn since(self, at: f64) -> Axis {
-        Axis { from: self.from - at, ..self }
     }
 }
 
@@ -427,7 +409,7 @@ fn blade(app: &mut App, ui: &mut Ui, all: Rect, track: Rect, ax: Axis) {
         if alone {
             app.doc.choose_only(id);
         }
-        if !app.doc.split(t - app.doc.project.scene_start(app.doc.scene)) {
+        if !app.doc.split(t) {
             app.fail("Ce sous-titre se coupe entre deux mots");
         }
     }
@@ -519,7 +501,7 @@ pub(super) fn thinned(beats: &[f64], px: f32) -> impl Iterator<Item = f64> {
 fn tracks(app: &mut App, ui: &mut Ui, body: Rect, track: Rect, ax: Axis, g: Grid, list: &[Place]) -> f32 {
     let Grid { tall, high } = g;
     let mut ui = ui.new_child(UiBuilder::new().max_rect(body));
-    // On voit d'abord la première piste, juste au-dessus du fond.
+    // On voit d'abord la première piste, tout en bas.
     let view = ScrollArea::vertical().id_salt("pistes").auto_shrink([false, false]).stick_to_bottom(true);
     view.show(&mut ui, |ui| {
         let (all, _) = ui.allocate_exact_size(vec2(body.width(), (tall as f32 * high).max(body.height())), Sense::hover());
@@ -605,7 +587,7 @@ fn head(app: &mut App, ui: &mut Ui, row: usize, r: Rect, track: Rect, own: &[Pla
         let (ok, no) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
         if ok || e.clicked_elsewhere() {
             let s = s.trim().to_string();
-            if let Some(l) = app.doc.project.part_mut(o.part).layer_mut(id).filter(|_| !s.is_empty()) {
+            if let Some(l) = app.doc.scene_mut().layer_mut(id).filter(|_| !s.is_empty()) {
                 l.name = s;
             }
             app.timeline.rename = None;
@@ -643,12 +625,10 @@ fn held_file(app: &App, ui: &Ui) {
     let Some(f) = ui.input(|i| i.raw.hovered_files.first().cloned()) else { return };
     let path = f.path.unwrap_or_default();
     let (Some(at), Some(z)) = (file_pos(ui.ctx()).filter(|_| !is_project(&path)), app.timeline.zones) else { return };
-    let Some(spot) = app.timeline.spot(&app.doc.project, at) else { return };
+    let Some(spot) = app.timeline.spot(at) else { return };
     let (t, area, what) = match spot {
         Spot::Sound(t) if is_video(&path) => (t, z.sounds, "Seulement le son de la vidéo".to_string()),
         Spot::Sound(t) | Spot::Track(t, _) if is_sound(&path) => (t, z.sounds, format!("À {}", stage::clock(t))),
-        Spot::Between(k) if is_sound(&path) => (app.doc.project.scene_start(k), z.sounds, "Le son, ici".into()),
-        Spot::Between(k) => (app.doc.project.scene_start(k), z.ground, "Une nouvelle scène, ici".into()),
         Spot::Sound(t) => (t, z.tracks, format!("À {}", stage::clock(t))),
         Spot::Track(t, None) => (t, z.tracks, "Derrière tout le reste".into()),
         Spot::Track(t, Some(row)) => {
@@ -666,8 +646,8 @@ fn held_file(app: &App, ui: &Ui) {
 
 fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, list: &[Place]) {
     let full = ui.clip_rect();
-    let ok = |d: &Drag| !matches!(d, Drag::Scene(_));
-    let Some((item, at)) = hovering(ui, full).filter(|(d, _)| ok(d)) else { return };
+    let ok = |_: &Drag| true;
+    let Some((item, at)) = hovering(ui, full) else { return };
     let held = at.x > track.left();
     let row = g.at(foot, at.y);
     let line = |row: usize| Rect::from_min_max(pos2(full.left() + 4.0, foot - (row + 1) as f32 * g.high), pos2(track.right() + 6.0, foot - row as f32 * g.high));
@@ -700,29 +680,18 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
         return;
     }
     if let Drag::Pass(k) = item {
-        // Une transition vise une coupe du plan sous la souris.
-        app.doc.aim_pass(k, t);
-        let i = app.doc.scene;
-        let start = app.doc.project.scene_start(i);
-        let (ax, dur) = (ax.since(start), app.doc.scene().duration);
-        let t = (t - start).within(0.0, dur);
-        let when = |j: Joint| match j {
-            Joint::Cut(t) => t,
-            Joint::Scenes(k) if k == i => dur,
-            Joint::Scenes(_) => 0.0,
-        };
         // Près d'une coupe, elle s'y met ; loin de toutes, elle va où on la lâche. Posée à côté d'une coupe
-        // qu'elle recouvre, elle ne relierait rien.
+        // qu'elle recouvre, elle ne relierait rien. Un fondu, lui, n'a de sens que sur une coupe.
+        let dur = app.doc.project.duration();
         let reach = (40.0 / ax.px as f64).max(k.length() as f64 / 2.0);
-        let near = app.doc.near_joint(k, t).filter(|j| !held || !k.is_pass() || (when(*j) - t).abs() < reach);
-        let to = near.or((held && k.is_pass() && dur > 0.4).then(|| Joint::Cut(((t * 20.0).round() / 20.0).within(0.2, dur - 0.2))));
-        if let Some(j) = to {
-            let (t, half) = (when(j), k.length() as f64 / 2.0);
-            let (a, b) = if matches!(j, Joint::Cut(_)) { (t - half, t + half) } else if t > 0.0 { (t - half * 2.0, t) } else { (t, t) };
-            let r = Rect::from_x_y_ranges(ax.x(a.max(0.0)).max(track.left())..=ax.x(b.min(dur)).max(track.left()), full.y_range());
+        let near = app.doc.near_cut(t).filter(|c| !held || !k.is_pass() || (c - t).abs() < reach);
+        let to = near.or((held && k.is_pass() && dur > 0.4).then(|| ((t * 20.0).round() / 20.0).within(0.2, dur - 0.2)));
+        if let Some(t) = to {
+            let half = k.length() as f64 / 2.0;
+            let r = Rect::from_x_y_ranges(ax.x((t - half).max(0.0)).max(track.left())..=ax.x((t + half).min(dur)).max(track.left()), full.y_range());
             ui.painter().rect_filled(r, 4, LIME.gamma_multiply(0.18));
             ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
-            let what = if near.is_some() && matches!(j, Joint::Cut(_)) { format!("Sur la coupe, {}", joint_name(j)) } else { joint_name(j) };
+            let what = if near.is_some() { joint_name(t) } else { format!("À {}", stage::clock(t)) };
             say(ax.x(t), &stage::capital(&what));
         }
         if dropped(ui, full, ok).is_some() {
@@ -742,16 +711,14 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
             }
         }
         Drag::Template(i) => {
-            let scene = app.doc.project.locate(t).map_or(0, |l| l.0);
-            app.doc.scene = scene;
-            if app.doc.lands(i, t - app.doc.project.scene_start(scene)) {
-                ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
-                say(ax.x(t), "Poser sur la vidéo");
-            } else {
-                let x = ax.x(app.doc.project.scene_start(ground::slot(&app.doc.project, t)));
-                ui.painter().vline(x.max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
-                say(x, "Insérer ce modèle ici");
-            }
+            let t = if app.doc.bare() { 0.0 } else { t };
+            ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
+            let film = templates::ALL[i].group == templates::ON_FILM && app.doc.project.on_film(t);
+            say(ax.x(t), if film { "Poser sur la vidéo" } else { "Poser ce modèle ici" });
+        }
+        Drag::Camera(_) => {
+            ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
+            say(ax.x(t), &format!("Une caméra à {}, sur ce qui est dessous", stage::clock(t)));
         }
         d if d.targets_layer() => under.iter().for_each(aim),
         _ => {}
@@ -759,10 +726,14 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
     match dropped(ui, full, ok) {
         Some((Drag::Element(e), _)) => app.insert_at(e, (t * 20.0).round() / 20.0, row),
         Some((Drag::Template(i), _)) => app.template_at(i, t),
-        Some((d @ Drag::Camera(_), _)) => {
-            app.seek(t);
-            app.use_item(d);
-        }
+        // Sur un clip de caméra, il en change le mouvement ; ailleurs il en pose un autre.
+        Some((Drag::Camera(m), _)) => match under.filter(|o| app.doc.project.layer(o.id).is_some_and(|l| matches!(l.kind, Kind::Camera(_)))) {
+            Some(o) => {
+                app.doc.choose(Some(o.id));
+                app.film(m);
+            }
+            None => app.film_at(m, (t * 20.0).round() / 20.0, under.is_none().then_some(row).flatten()),
+        },
         Some((d, _)) => match under {
             Some(o) => app.drop_on(o.id, d),
             None => app.fail("Dépose l'effet sur un bloc : un texte, une photo, une vidéo…"),
@@ -774,14 +745,15 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
 /// Choisit un calque ; s'il n'est pas visible à cet instant, on va le voir.
 fn select(app: &mut App, id: u64) {
     app.doc.choose(Some(id));
-    let t = app.scene_time();
+    let t = app.time;
     if let Some(l) = app.doc.layer()
         && l.visible
+        && !l.is_tool()
         && app.play.is_none()
         && (!l.active_at(t) || t < l.rest_time() - 0.05)
     {
         let r = l.rest_time();
-        app.seek_in_scene(r);
+        app.seek(r);
     }
 }
 
@@ -794,27 +766,16 @@ fn clip(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, grid: (f32, Grid), track
     if !tied && (o.end <= o.start || x.max < zone.left() || x.min > zone.right() || !ui.is_rect_visible(r)) {
         return;
     }
-    // Un geste précédent a pu l'emmener dans une autre partie du film.
-    let Some(part) = app.doc.project.part_of(o.id) else { return };
-    let home = std::mem::replace(&mut app.doc.scene, part);
-    let was = app.doc.sel;
     block(app, ui, o, r, grid, zone, film);
-    if app.doc.sel == was && was != Some(o.id) {
-        app.doc.scene = if app.doc.project.part_of(o.id) == Some(part) { home } else { app.doc.scene };
-    }
 }
 
-fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid), zone: Rect, whole: Axis) {
+fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid), zone: Rect, ax: Axis) {
     let id = o.id;
     let Some(l) = app.doc.scene().layer(id).cloned() else { return };
     let l = &l;
-    let from = app.doc.project.scene_start(app.doc.scene);
-    let ax = whole.since(from);
     let (on, col) = (app.doc.has(id), kind_color(&l.kind));
     let p = ui.painter_at(zone.intersect(ui.clip_rect()));
-    // Ce qui dépasse la fin de son plan ne se voit pas.
-    let stop = l.end.min(app.doc.scene().duration).max(l.start);
-    let bar = Rect::from_min_max(pos2(ax.x(l.start), r.top() + 3.0), pos2(ax.x(stop), r.bottom() - 3.0));
+    let bar = Rect::from_min_max(pos2(ax.x(l.start), r.top() + 3.0), pos2(ax.x(l.end), r.bottom() - 3.0));
     let fill = if l.visible { col.gamma_multiply(if on { 1.0 } else { 0.72 }) } else { CARD };
     p.rect_filled(bar, 6, fill);
     let film = l.take().cloned().zip(app.doc.scene().layer(id).and_then(|l| app.doc.video_of(l)).cloned());
@@ -845,18 +806,19 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     }
 
     if !roams(l) {
-        // La coupe est en son milieu.
+        // La coupe est en son milieu, ou à sa fin.
         let b = bar.shrink(4.0);
         p.line_segment([b.left_bottom(), b.right_top()], Stroke::new(1.0, Color32::from_white_alpha(90)));
-        p.vline(bar.center().x, bar.y_range(), Stroke::new(1.5, Color32::from_white_alpha(210)));
+        p.vline(ax.x(l.seam()), bar.y_range(), Stroke::new(1.5, Color32::from_white_alpha(210)));
     }
 
     // Suivi d'un objet : passages où il se cache, et points posés.
     let trace = if l.follow.is_some() { follow::trace(&app.doc.project, l) } else { Default::default() };
     // Dans une traversée : une fois la carte passée derrière la caméra, on ne la voit plus.
     let s = app.doc.scene();
-    let deep = s.depth_of(l).filter(|_| s.travel > 0.0);
-    let past = deep.and_then(|d| s.passed(d)).map(|t| (t - l.start, l.len())).filter(|(a, b)| a < b);
+    let film_of = s.camera_over(l, l.start.max(app.time).min(l.end - 1e-3)).and_then(Layer::filming).filter(|f| f.travel > 0.0);
+    let deep = s.depth_of(l).zip(film_of);
+    let past = deep.and_then(|(d, f)| f.passed(d)).map(|t| (t - l.start, l.len())).filter(|(a, b)| a < b);
     for (a, b) in trace.gaps.into_iter().chain(past) {
         let r = Rect::from_x_y_ranges(ax.x(l.start + a)..=ax.x(l.start + b), bar.y_range()).intersect(bar);
         let q = p.with_clip_rect(r.intersect(p.clip_rect()));
@@ -867,7 +829,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
             x += 7.0;
         }
     }
-    if let Some(t) = deep.filter(|_| l.follow.is_none()).map(|d| s.reached(d)).filter(|t| *t >= l.start && *t < l.end) {
+    if let Some(t) = deep.filter(|_| l.follow.is_none()).map(|(d, f)| f.reached(d)).filter(|t| *t >= l.start && *t < l.end) {
         let x = ax.x(t);
         p.line_segment([pos2(x, bar.top() + 2.0), pos2(x, bar.bottom() - 2.0)], Stroke::new(2.0, Color32::WHITE));
     }
@@ -904,6 +866,9 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     }
     if let Some(m) = &l.exit {
         parts.push(m.preset.label());
+    }
+    if let Kind::Camera(r) = &l.kind {
+        parts.push(camera::name(r));
     }
     let label = if parts.is_empty() { l.name.clone() } else { format!("{}   ({})", l.name, parts.join(", ")) };
     let ink = if l.visible { Color32::WHITE } else { WEAK };
@@ -960,11 +925,10 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         let all = marks.iter().filter(|m| m.1 != id).map(|m| m.0).chain([head]);
         beats.near(t, ax.px).or_else(|| nearest(all, t, (6.0 / ax.px) as f64)).filter(|_| !free)
     };
-    let pull = |t: f64| near(from + t).map(|t| t - from);
     let step = if free { 100.0 } else { 20.0 };
     let grid = |t: f64| (t * step).round() / step;
-    let snap = |t: f64| pull(t).unwrap_or(grid(t));
-    let dur = app.doc.scene().duration;
+    let snap = |t: f64| near(t).unwrap_or(grid(t));
+    let dur = app.doc.project.duration();
     let body = ui.interact(bar.intersect(zone), ui.scope_id().with(("barre", id)), Sense::click_and_drag());
     // Surtout du côté du clip : quand deux clips se touchent, chacun garde son bord.
     let inside = (bar.width() / 6.0).min(3.5);
@@ -1000,29 +964,29 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     if body.drag_started() && roams {
         app.doc.commit();
         let m = press(ui);
-        ui.data_mut(|d| d.insert_temp(body.id, (whole.t(m.x) - o.start, o.row, g.at(foot, m.y))));
+        ui.data_mut(|d| d.insert_temp(body.id, (ax.t(m.x) - o.start, o.row, g.at(foot, m.y))));
     } else if body.drag_started() {
         app.doc.commit();
         let m = press(ui);
         // Vrai dès qu'elle a changé de piste.
-        ui.data_mut(|d| d.insert_temp(body.id, (whole.t(m.x) - o.start, o.row, g.at(foot, m.y), false)));
+        ui.data_mut(|d| d.insert_temp(body.id, (ax.t(m.x) - o.start, o.row, g.at(foot, m.y), false)));
     }
     if body.dragged() && roams {
         app.timeline.pulled = true;
         if body.total_drag_delta().is_some_and(|d| d != Vec2::ZERO)
             && let Some((held, row, pressed)) = ui.data(|d| d.get_temp::<(f64, usize, Option<usize>)>(body.id))
         {
-            let v = whole.t(mouse.x) - held;
+            let v = ax.t(mouse.x) - held;
             let to = stick(v, l.len(), near).unwrap_or(grid(v)).max(0.0);
             let low = app.timeline.zones.map(|z| z.sounds).filter(|r| film.is_some() && r.contains(mouse));
             ui.data_mut(|d| d.insert_temp(body.id, low.map(|_| to)));
             if let Some(low) = low {
                 // Tenue au-dessus des sons, une vidéo reste à sa place : elle n'y laisserait que son son.
                 app.doc.rewind();
-                (app.doc.scene, app.doc.sel) = (app.doc.project.part_of(id).unwrap_or(0), Some(id));
+                app.doc.sel = Some(id);
                 let mute = film.as_ref().is_some_and(|(_, v)| !v.has_sound());
                 let p = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("son à prendre"))).with_clip_rect(low);
-                let x = Rangef::new(whole.x(to), whole.x(to + l.len()));
+                let x = Rangef::new(ax.x(to), ax.x(to + l.len()));
                 let ghost = Rect::from_x_y_ranges(x, mouse.y - 14.0..=mouse.y + 14.0);
                 p.rect(ghost, 6, SOUND.gamma_multiply(0.45), Stroke::new(1.5, if mute { REC } else { Color32::WHITE }), StrokeKind::Inside);
                 note = Some(if mute { "Cette vidéo n'a pas de son".into() } else { "Seulement le son de la vidéo".into() });
@@ -1030,7 +994,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
                 let at = g.at(foot, mouse.y);
                 let row = if at == pressed { Some(row) } else { at };
                 app.doc.move_clip(id, to, row);
-                note = Some(if whole.t(zone.right()) > 60.0 { stage::clock(to) } else { format!("{to:.2} s") });
+                note = Some(if ax.t(zone.right()) > 60.0 { stage::clock(to) } else { format!("{to:.2} s") });
             }
         }
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -1043,16 +1007,17 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     } else if body.dragged() {
         let grip = ui.data(|d| d.get_temp::<(f64, usize, Option<usize>, bool)>(body.id));
         let (held, row, pressed, away) = grip.unwrap_or((0.0, o.row, None, false));
-        let v = if grip.is_some() { whole.t(mouse.x) - held - from } else { l.start };
+        let v = if grip.is_some() { ax.t(mouse.x) - held } else { l.start };
         let len = l.len();
-        // Une transition se met au milieu de la coupe qu'elle recouvre.
-        let cut = || nearest(app.doc.inner_cuts().into_iter(), v + len / 2.0, len / 2.0).filter(|_| !free);
-        let to = cut().or_else(|| pull(v + len / 2.0)).map(|m| m - len / 2.0);
+        // Une transition se met sur la coupe qu'elle recouvre.
+        let seam = l.seam() - l.start;
+        let cut = || nearest(app.doc.inner_cuts().into_iter(), v + seam, len / 2.0).filter(|_| !free);
+        let to = cut().or_else(|| near(v + seam)).map(|m| m - seam);
         let s = to.unwrap_or(grid(v)).within(0.0, (dur - len).max(0.0));
         let at = g.at(foot, mouse.y);
         if grip.is_some() && (away || at != pressed) {
             // Elle passe au-dessus d'un plan, ou en dessous.
-            app.doc.move_clip(id, from + s, if at == pressed { Some(row) } else { at });
+            app.doc.move_clip(id, s, if at == pressed { Some(row) } else { at });
             ui.data_mut(|d| d.insert_temp(body.id, (held, row, pressed, true)));
         } else {
             change = Some(Box::new(move |l| {
@@ -1063,7 +1028,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
     }
     let left = ui.interact(edge(bar.left() + inside), ui.scope_id().with(("debut", id)), sense);
     let right = ui.interact(edge(bar.right() - inside), ui.scope_id().with(("bout", id)), sense);
-    for (side, resp, at) in [(Edge::Start, &left, l.start), (Edge::End, &right, stop)] {
+    for (side, resp, at) in [(Edge::Start, &left, l.start), (Edge::End, &right, l.end)] {
         if resp.drag_started() {
             app.doc.commit();
             // Avec Alt, un bord se tire sans emmener ceux des clips liés.
@@ -1072,20 +1037,20 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
             } else {
                 app.doc.choose(Some(id));
             }
-            let held = whole.t(press(ui).x) - from - at;
+            let held = ax.t(press(ui).x) - at;
             ui.data_mut(|d| d.insert_temp(resp.id, held));
         }
         if !resp.dragged() || resp.total_drag_delta().is_none_or(|d| d.x == 0.0) {
             continue;
         }
         app.timeline.pulled = true;
-        let v = whole.t(mouse.x) - ui.data(|d| d.get_temp::<f64>(resp.id)).unwrap_or_default();
+        let v = ax.t(mouse.x) - ui.data(|d| d.get_temp::<f64>(resp.id)).unwrap_or_default();
         let t = near(v).unwrap_or(grid(v));
         if pass {
             // Les deux côtés d'une transition vont ensemble.
-            let mid = (l.start + l.end) / 2.0;
-            let half = if side == Edge::Start { mid - (t - from) } else { t - from - mid };
-            change = Some(Box::new(move |l| spread(l, half.max(0.0) * 2.0, dur)));
+            let late = matches!(&l.kind, Kind::Pass(p) if p.late);
+            let half = if side == Edge::Start { l.seam() - t } else { t - l.seam() };
+            change = Some(Box::new(move |l| spread(l, half.max(0.0) * if late { 1.0 } else { 2.0 }, dur)));
         } else {
             app.doc.stretch_clip(id, side, t);
             note = app.doc.layer().map(|l| format!("{:.2} s", l.len()));
@@ -1164,13 +1129,13 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         }
         let q = Rect::from_center_size(c, Vec2::splat(13.0));
         let k = ui.interact(q, ui.scope_id().with(("cle", id, i)), sense);
-        let here = on && (app.scene_time() - l.start - t).abs() < app.frame_len() * 0.6;
+        let here = on && (app.time - l.start - t).abs() < app.frame_len() * 0.6;
         let hot = k.hovered() || k.dragged();
         icon(&p, q.expand(if hot { 1.5 } else { 0.0 }), Icon::DiamondFull, if here { LIME } else { Color32::WHITE });
         icon(&p, q.expand(if hot { 1.5 } else { 0.0 }), Icon::Diamond, DARK);
         if k.clicked() {
             app.doc.sel = Some(id);
-            app.seek_in_scene(l.start + t);
+            app.seek(l.start + t);
         }
         if k.dragged() {
             let v = (snap(l.start + origin(ui, &k, t) + moved(&k)) - l.start).within(0.0, l.len());
@@ -1187,6 +1152,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         }
         k.on_hover_text("Image clé : clic pour y aller, glisser pour la décaler");
     }
+    camera::keys(app, ui, id, bar, zone, ax);
     if let Some(f) = change {
         app.doc.sel = Some(id);
         if let Some(l) = app.doc.layer_mut() {

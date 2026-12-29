@@ -166,6 +166,8 @@ impl Scene {
         if !self.layers.iter().any(|c| is(&c)) {
             return None;
         }
+        // Ce qui suit un objet est filmé avec lui.
+        let l = l.follow.as_ref().and_then(|f| self.layer(f.on)).unwrap_or(l);
         self.layers.iter().skip_while(|c| c.id != l.id).skip(1).filter(is).find(|c| by(c) == by(l) && c.active_at(lt))
     }
 

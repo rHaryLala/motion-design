@@ -30,7 +30,7 @@ pub fn dot(p: &Project, l: &Layer, t: f64) -> Option<P> {
 }
 
 impl Doc {
-    /// Comment la caméra de la scène montre un calque. S'il est derrière elle, comme sans caméra.
+    /// Comment la caméra montre un calque. S'il est derrière elle, comme sans caméra.
     fn lens(&self, l: &Layer, now: f64) -> Lens {
         self.project.lens(self.scene(), l, now).unwrap_or(Lens::FLAT)
     }
@@ -49,12 +49,13 @@ impl Doc {
             q.is_none_or(|c| c.alpha() > 25)
         };
         let s = self.scene();
-        s.order().into_iter().rev().map(|i| &s.layers[i]).filter(shown).find(under).map(|l| l.id)
+        s.order(now).into_iter().rev().map(|i| &s.layers[i]).filter(shown).find(under).map(|l| l.id)
     }
 
-    /// Vrai s'il y a quelque chose à suivre dans la scène.
+    /// Vrai s'il y a quelque chose à suivre pendant ce calque.
     pub fn has_ground(&self, id: u64) -> bool {
-        self.scene().layers.iter().any(|l| l.id != id && carries(l))
+        let own = self.span_of(id);
+        self.scene().layers.iter().any(|l| l.id != id && carries(l) && own.is_none_or(|o| l.start < o.1 && l.end > o.0))
     }
 
     /// Vrai si le calque montre une vidéo ou une photo que d'autres suivent.
@@ -62,14 +63,14 @@ impl Doc {
         self.scene().layers.iter().any(|l| l.follow.as_ref().is_some_and(|f| f.on == id))
     }
 
-    /// Point posé sur l'image de `on`, à l'instant `now` de la scène.
+    /// Point posé sur l'image de `on`, à l'instant `now`.
     fn mark(&self, on: &Layer, at: P, now: f64) -> Option<Mark> {
         let t = now - on.start;
         let (x, y) = source_at(&self.project, on, t, at)?;
         Some(Mark { at: follow::moment(&self.project, on, t).t, x, y })
     }
 
-    /// Accroche un calque à ce qui est sous ce point de l'image, à l'instant `now` de la scène.
+    /// Accroche un calque à ce qui est sous ce point de l'image, à l'instant `now`.
     /// Il reste là où il est à l'écran ; d'une étiquette, seul le point va sur l'objet.
     pub fn attach(&mut self, id: u64, at: P, now: f64) -> Result<(), &'static str> {
         let on = self.ground(id, at, now).ok_or(NOTHING)?;
@@ -203,7 +204,7 @@ mod tests {
 
     /// Une vidéo de 240 sur 135 qui remplit l'image.
     fn filmed() -> (Doc, u64) {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         d.scene_mut().layers.clear();
         let film = d.import(Media::Video(video("suivi.mp4")), None, None, 0.0);
         (d, film)
@@ -389,19 +390,18 @@ mod tests {
         d.duplicate();
         let copy = d.sel.unwrap();
         assert!(near(at(&d, copy, 0.3), dot) && !near(texts(&d, copy, 0.3), block));
-        // Collée dans la même scène, elle suit encore ; dans une autre, elle reste où elle était.
+        // Collée tant que l'objet se voit, elle suit encore ; après lui, elle reste où elle était.
         d.sel = Some(id);
         d.copy(0.3);
         d.paste(0.3);
         assert_eq!(d.layer().unwrap().follow.as_ref().unwrap().on, film);
-        d.add_scene(1);
-        d.paste(0.3);
+        let after = d.project.layer(film).unwrap().end + 1.0;
+        d.paste(after);
         let pasted = d.sel.unwrap();
         assert!(d.layer().unwrap().follow.is_none() && near(at(&d, pasted, 0.3), dot) && near(texts(&d, pasted, 0.3), block));
         // Dans un autre projet, le même numéro montre autre chose.
         let (mut e, _) = filmed();
         std::mem::swap(&mut d.project, &mut e.project);
-        d.scene = 0;
         let v = d.project.videos.values_mut().next().unwrap();
         *v = video("images-b.mp4");
         d.paste(0.3);

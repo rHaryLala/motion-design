@@ -2201,16 +2201,6 @@ impl Scene {
         ids
     }
 
-    /// Dernier morceau d'une vidéo longue de `total`, et l'instant où la scène peut finir avec lui.
-    pub fn film_end(&self, id: u64, total: f64) -> Option<(u64, f64)> {
-        let l = self.layer(*self.pieces(id).last()?)?;
-        let t = l.take()?;
-        // Coupée seulement par la fin de la scène, la vidéo peut se voir en entier.
-        let whole = t.looped || (l.end - self.duration).abs() < 0.02;
-        let left = t.left(total);
-        Some((l.id, l.start + if whole { left } else { left.min(l.len()) }))
-    }
-
     pub fn for_each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
         if self.background.mode != FillMode::None {
             self.background.c1.map(&mut *f);

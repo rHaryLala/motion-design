@@ -1,9 +1,8 @@
-//! À droite : les réglages du calque ou du son choisi, ou ceux de la scène si rien n'est choisi.
+//! À droite : les réglages du calque ou du son choisi, ou ceux de toute la vidéo si rien n'est choisi.
 
 use motion_core::Within;
-use super::{group, camera, captions, film, ground, passage, sounds};
+use super::{group, camera, captions, film, passage, sounds};
 use crate::app::{App, Pick};
-use crate::camera::CAMERA;
 use crate::doc::{Drag, Effect, Element};
 use crate::join::spread;
 use crate::keys::say;
@@ -16,7 +15,7 @@ use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
     Align as TextAlign, Anim, Asset, BannerProps, BannerStyle, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, GlobeStyle, Hook, ImageProps, Kind, LabelProps, MountStyle,
-    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, Transition, TransitionKind, cloud, vec2 as v2,
+    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, TextProps, Transition, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -43,7 +42,6 @@ enum Act {
     /// L'aligner de l'autre côté.
     Flip,
     Find,
-    FitScene,
     Speed(f64),
     Ramp(Option<Ramp>),
     Cut(CutMode),
@@ -76,22 +74,26 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ScrollArea::vertical().id_salt(("reglages", id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 12.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            let (at, before) = (app.doc.scene, spoken_text(app));
+            let before = spoken_text(app);
             if app.doc.crowd() {
                 return group::panel(app, ui);
             }
             group::linked_line(app, ui);
+            // Un modèle qu'on vient de poser : ses textes d'abord, tous ensemble.
+            if let Some(l) = app.doc.layer().filter(|l| l.text().is_none()) {
+                let ids = app.doc.project.linked(l.id).to_vec();
+                if ids.len() > 2 {
+                    texts(app, ui, Some(&ids));
+                }
+            }
             match id {
                 Some(_) if app.doc.sound().is_some() => sounds::panel(app, ui),
                 Some(_) if app.doc.layer().is_some() => layer(app, ui),
                 Some(_) if app.doc.caption().is_some() => captions::panel(app, ui),
-                Some(_) if app.doc.camera().is_some() => camera::panel(app, ui),
                 _ if app.doc.inside() => group::inside(app, ui),
-                _ => scene(app, ui),
+                _ => film(app, ui),
             }
-            if at == app.doc.scene {
-                giant(app, ui, before);
-            }
+            giant(app, ui, before);
             ui.add_space(24.0);
         });
     });
@@ -367,7 +369,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
     let sw = app.doc.project.palette();
     let mut l = app.doc.layer().unwrap().clone();
     let before = l.clone();
-    let at = At { t: (app.scene_time() - l.start).max(0.0), rec: app.rec };
+    let at = At { t: (app.time - l.start).max(0.0), rec: app.rec };
     let mut act: Option<Act> = None;
 
     ui.horizontal(|ui| {
@@ -396,13 +398,37 @@ fn layer(app: &mut App, ui: &mut Ui) {
         });
     }
     let free = !before.locked;
+    let shot = matches!(l.kind, Kind::Camera(_));
+    if shot {
+        // Ses réglages changent aussi les calques qu'elle filme : ils agissent directement sur le projet.
+        if l != before {
+            *app.doc.layer_mut().unwrap() = l;
+        }
+        ui.add_enabled_ui(free, |ui| {
+            camera::panel(app, ui);
+            journey(app, ui);
+        });
+        match act {
+            Some(Act::Delete) => app.doc.delete(app.time),
+            Some(Act::Duplicate) => app.doc.duplicate(),
+            _ => {}
+        }
+        return;
+    }
     ui.add_enabled_ui(free, |ui| {
+        if matches!(l.kind, Kind::Ground) {
+            section(ui, "Fond", |ui| {
+                fill(ui, &mut l.fill, at, &sw, "Vide");
+                ui.label(weak("Il remplit l'image derrière ce qui est sur les pistes plus hautes. Sans lui, on voit la vidéo du dessous, ou du noir.").size(12.0));
+            });
+            return;
+        }
         if let Kind::Pass(t) = &l.kind {
             // Sa durée est celle de sa barre.
             let was = Transition { dur: l.len() as f32, ..t.clone() };
             let (mut t, on) = (was.clone(), Hook::Enter(l.id));
             section(ui, "Transition", |ui| {
-                ui.label(weak("Elle passe de ce qu'on voit avant son milieu à ce qu'on voit après.").size(12.0));
+                ui.label(weak("Elle passe de ce qu'on voit avant la coupe à ce qu'on voit après.").size(12.0));
                 let r = passage::controls(app, ui, &mut t, on);
                 if r || ui.button("Voir la transition").clicked() {
                     act = Some(Act::Joined);
@@ -410,7 +436,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             });
             if t != was {
                 if t.dur != was.dur {
-                    spread(&mut l, t.dur as f64, app.doc.scene().duration);
+                    spread(&mut l, t.dur as f64, app.doc.project.duration());
                 }
                 if l.name == was.kind.label() {
                     l.name = t.kind.label().into();
@@ -424,13 +450,12 @@ fn layer(app: &mut App, ui: &mut Ui) {
             None => {}
             Some(film::Ask::Replace) => act = Some(Act::Replace),
             Some(film::Ask::Find) => act = Some(Act::Find),
-            Some(film::Ask::FitScene) => act = Some(Act::FitScene),
             Some(film::Ask::Speed(x)) => act = Some(Act::Speed(x)),
             Some(film::Ask::Ramp(r)) => act = Some(Act::Ramp(r)),
             Some(film::Ask::Apply(d)) => act = Some(Act::Apply(d)),
         }
         match &mut l.kind {
-            Kind::Pass(_) => {}
+            Kind::Pass(_) | Kind::Camera(_) | Kind::Ground => {}
             Kind::Block(b) => {
                 section(ui, "Bloc", |ui| {
                     let n = b.layers.len();
@@ -614,11 +639,12 @@ fn layer(app: &mut App, ui: &mut Ui) {
             motions(ui, &mut l, &mut act);
         });
         section(ui, "Effets", |ui| effects(ui, &mut l, at, &sw, &mut act));
-        if app.doc.travels() && l.follow.is_none() {
-            let now = at.t + l.start;
-            section(ui, "Profondeur", |ui| depth(ui, &mut l, app.doc.scene(), now));
-        }
-        if app.doc.filmed() && l.follow.is_none() {
+        // Ce que fait la caméra qui le filme, s'il y en a une à cet instant.
+        let now = (at.t + l.start).within(l.start, l.end - 1e-3);
+        let over = app.doc.scene().camera_over(&before, now).and_then(Layer::filming).filter(|_| l.follow.is_none());
+        if let Some(f) = over.filter(|f| f.travel > 0.0) {
+            section(ui, "Profondeur", |ui| depth(ui, &mut l, &f, now));
+        } else if over.is_some_and(|f| f.eye().is_some()) {
             section(ui, "Profondeur", |ui| camera::depth(ui, &mut l));
         }
         section(ui, "Position", |ui| place(ui, &mut l, at));
@@ -629,7 +655,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
     }
     match act {
         None => {}
-        Some(Act::Delete) => app.doc.delete(app.scene_time()),
+        Some(Act::Delete) => app.doc.delete(app.time),
         Some(Act::Duplicate) => app.doc.duplicate(),
         Some(Act::Replace) => app.ask_media(app.doc.sel, Pick::Both),
         Some(Act::Restyle(style)) => app.doc.restyle(before.id, style),
@@ -640,7 +666,6 @@ fn layer(app: &mut App, ui: &mut Ui) {
                 app.ask_lost(v);
             }
         }
-        Some(Act::FitScene) => app.doc.fit_scene(),
         Some(Act::Speed(x)) => app.doc.set_speed(before.id, x),
         Some(Act::Ramp(r)) => {
             app.doc.set_ramp(before.id, r);
@@ -649,7 +674,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             }
         }
         Some(Act::Cut(mode)) => {
-            let t = app.scene_time();
+            let t = app.time;
             app.doc.set_cut(before.id, mode, t);
         }
         Some(Act::Mount(style)) => app.doc.set_mount(before.id, style),
@@ -668,7 +693,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
         Some(Act::Open) => app.open_block(before.id),
         Some(Act::Unmerge) => app.unmerge(),
         Some(Act::Chase(c)) => {
-            let (id, now) = (before.id, app.scene_time());
+            let (id, now) = (before.id, app.time);
             match c {
                 Chase::Choose => app.ask_object(id),
                 Chase::Here => {
@@ -678,7 +703,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
                 }
                 Chase::Release => app.doc.release(id, now),
                 Chase::Forget => app.doc.forget_fixes(id),
-                Chase::See(t) => app.seek_in_scene(t),
+                Chase::See(t) => app.seek(t),
                 Chase::Pin(on) => app.doc.pin(id, on, now),
             }
         }
@@ -1596,30 +1621,101 @@ fn ease_tile(ui: &mut Ui, e: Ease, on: bool, w: f32) -> bool {
     resp.on_hover_text(e.label()).clicked()
 }
 
-// ---------------------------------------------------------------- scène
+// ---------------------------------------------------------------- le film
 
-fn scene(app: &mut App, ui: &mut Ui) {
-    // On vient de lâcher un clip de tout le film : c'est la scène affichée qu'on règle.
-    if app.doc.scene == motion_core::WHOLE {
-        app.land();
-    }
+/// Au-delà, on ne montre que ce qui est près de la tête de lecture.
+const MANY: usize = 14;
+const NEAR: f64 = 6.0;
+
+/// Rien n'est choisi : ce qui se règle pour toute la vidéo, et de quoi personnaliser vite un modèle.
+fn film(app: &mut App, ui: &mut Ui) {
     let sw = app.doc.project.palette();
-    let i = app.doc.scene;
-    let n = app.doc.project.scenes.len();
-    let at = At { t: app.scene_time(), rec: app.rec };
-    ui.horizontal(|ui| {
-        let s = app.doc.scene_mut();
-        let e = TextEdit::singleline(&mut s.name)
-            .desired_width(ui.available_width() - 8.0)
-            .font(FontId::new(15.0, bold()))
-            .background_color(PANEL);
-        ui.add(e).on_hover_text("Nom de la scène");
-    });
+    ui.label(strong("Toute la vidéo", 15.0));
+    let now = app.time;
+    let near = |l: &Layer| l.start < now + NEAR && l.end > now - NEAR;
 
+    texts(app, ui, None);
+    if app.doc.scene().phrase().is_some() {
+        section(ui, "Ma voix", |ui| {
+            ui.label(weak("Importe ton enregistrement et écris ta phrase : chaque mot apparaît quand tu le dis.").size(12.0));
+            if wide_button(ui, "Caler les mots sur ma voix…") {
+                app.open_voice(None);
+            }
+        });
+    }
+    let mut photos: Vec<(u64, u64, bool)> = app
+        .doc
+        .scene()
+        .layers
+        .iter()
+        // Un décor rebouché suit la photo de son sujet : c'est elle qu'on remplace.
+        .filter_map(|l| if let Kind::Image(p) = &l.kind && p.back_of.is_none() { Some((l.id, p.asset, p.video.is_some())) } else { None })
+        .collect();
+    if photos.len() > MANY {
+        photos.retain(|p| app.doc.scene().layer(p.0).is_some_and(near));
+    }
+    let here = app.doc.filming().map(|l| l.id);
+    if !app.doc.travels() && !app.doc.scene().layers.is_empty() {
+        section(ui, "Caméra", |ui| {
+            if here.is_none() {
+                ui.label(weak("Choisis un mouvement : une caméra se pose à la tête de lecture, au-dessus des calques qu'elle filme.").size(12.0));
+            }
+            camera::moves(app, ui);
+            if here.is_some() && wide_button(ui, "Régler la caméra") {
+                app.doc.choose(here);
+            }
+        });
+    }
+    journey(app, ui);
+    if !photos.is_empty() {
+        section(ui, "Photos et vidéos", |ui| {
+            ui.label(weak("Clique sur une image pour la remplacer par ta photo ou ta vidéo.").size(12.0));
+            ui.horizontal_wrapped(|ui| {
+                for (id, asset, video) in photos {
+                    photo_tile(app, ui, id, asset, video);
+                }
+            });
+        });
+    }
+    model_colour(app, ui);
+    if !sw.is_empty() {
+        section(ui, "Couleurs du projet", |ui| {
+            ui.label(weak("Changer une couleur ici la change partout.").size(12.0));
+            let mut swap = None;
+            ui.horizontal_wrapped(|ui| {
+                // Les teintes translucides (ombres, voiles) suivent leur couleur pleine.
+                for (c, mut x) in app.doc.colours() {
+                    if color_button(ui, &mut x, &[], vec2(32.0, 32.0)) {
+                        swap = Some((c, x));
+                    }
+                }
+            });
+            if let Some((a, b)) = swap {
+                app.doc.recolour(a, b);
+            }
+        });
+    }
+    section(ui, "Projet", |ui| {
+        num(ui, "Grain papier", &mut app.doc.project.grain, 0.0..=100.0, 100.0, " %");
+        app.doc.project.grain = app.doc.project.grain.clamp(0.0, 1.0);
+        let (w, h) = (app.doc.project.width, app.doc.project.height);
+        ui.label(weak(format!("{w} × {h}, {:.1} s", app.doc.project.duration()).replace('.', ",")));
+    });
+}
+
+/// Les textes à écrire. `of` : seulement ceux de ces calques, sinon ceux de toute la vidéo.
+fn texts(app: &mut App, ui: &mut Ui, of: Option<&[u64]>) {
+    let now = app.time;
+    let near = |l: &Layer| l.start < now + NEAR && l.end > now - NEAR;
+    let ours = |l: &Layer| of.is_none_or(|ids| ids.contains(&l.id));
     // Tous les textes au même endroit : le moyen le plus rapide de personnaliser un modèle.
     // La phrase d'une affiche passe avant ses petites mentions.
-    let mut texts: Vec<&Layer> = app.doc.scene().layers.iter().filter(|l| l.text().is_some() && !l.locked).collect();
-    texts.sort_by_key(|l| l.speech().is_none());
+    let mut texts: Vec<&Layer> = app.doc.scene().layers.iter().filter(|l| l.text().is_some() && !l.locked && ours(l)).collect();
+    let few = texts.len() > MANY;
+    if few {
+        texts.retain(|l| near(l));
+    }
+    texts.sort_by(|a, b| (a.speech().is_none(), a.start).partial_cmp(&(b.speech().is_none(), b.start)).unwrap());
     // Un mot répété s'écrit une seule fois et change partout. La phrase, elle, reste toujours à part.
     let mut groups: Vec<(Vec<u64>, &str)> = Vec::new();
     for l in texts {
@@ -1631,9 +1727,10 @@ fn scene(app: &mut App, ui: &mut Ui) {
         }
     }
     let texts: Vec<Vec<u64>> = groups.into_iter().map(|g| g.0).collect();
-    let people: Vec<u64> = app.doc.scene().layers.iter().filter(|l| matches!(l.kind, Kind::Banner(_)) && !l.locked).map(|l| l.id).collect();
+    let people: Vec<u64> = app.doc.scene().layers.iter().filter(|l| matches!(l.kind, Kind::Banner(_)) && !l.locked && ours(l) && (!few || near(l))).map(|l| l.id).collect();
     if !texts.is_empty() || !people.is_empty() {
-        section(ui, "Textes de la scène", |ui| {
+        let title = if few { "Textes près de la tête de lecture" } else if of.is_some() { "Textes du modèle" } else { "Textes" };
+        section(ui, title, |ui| {
             for ids in texts {
                 let id = ids[0];
                 let l = app.doc.scene_mut().layer_mut(id).unwrap();
@@ -1668,89 +1765,6 @@ fn scene(app: &mut App, ui: &mut Ui) {
             }
         });
     }
-    if app.doc.project.scenes.iter().any(|s| s.phrase().is_some()) {
-        section(ui, "Ma voix", |ui| {
-            ui.label(weak("Importe ton enregistrement et écris ta phrase : chaque mot apparaît quand tu le dis.").size(12.0));
-            if wide_button(ui, "Caler les mots sur ma voix…") {
-                app.open_voice(None);
-            }
-        });
-    }
-    let photos: Vec<(u64, u64, bool)> = app
-        .doc
-        .scene()
-        .layers
-        .iter()
-        // Un décor rebouché suit la photo de son sujet : c'est elle qu'on remplace.
-        .filter_map(|l| if let Kind::Image(p) = &l.kind && p.back_of.is_none() { Some((l.id, p.asset, p.video.is_some())) } else { None })
-        .collect();
-    if !app.doc.travels() && !app.doc.scene().layers.is_empty() {
-        section(ui, "Caméra", |ui| {
-            if !app.doc.filmed() {
-                ui.label(weak("Choisis un mouvement : les calques se rangent en profondeur tout seuls.").size(12.0));
-            }
-            camera::moves(app, ui);
-            if app.doc.filmed() && wide_button(ui, "Régler la caméra") {
-                app.doc.sel = Some(CAMERA);
-            }
-        });
-    }
-    journey(app, ui, &photos);
-    if !photos.is_empty() {
-        section(ui, "Photos et vidéos de la scène", |ui| {
-            ui.label(weak("Clique sur une image pour la remplacer par ta photo ou ta vidéo.").size(12.0));
-            ui.horizontal_wrapped(|ui| {
-                for (id, asset, video) in photos {
-                    photo_tile(app, ui, id, asset, video);
-                }
-            });
-        });
-    }
-    model_colour(app, ui);
-    if !sw.is_empty() {
-        section(ui, "Couleurs du projet", |ui| {
-            ui.label(weak("Changer une couleur ici la change partout.").size(12.0));
-            let mut swap = None;
-            ui.horizontal_wrapped(|ui| {
-                // Les teintes translucides (ombres, voiles) suivent leur couleur pleine.
-                for (c, mut x) in app.doc.colours() {
-                    if color_button(ui, &mut x, &[], vec2(32.0, 32.0)) {
-                        swap = Some((c, x));
-                    }
-                }
-            });
-            if let Some((a, b)) = swap {
-                app.doc.recolour(a, b);
-            }
-        });
-    }
-    section(ui, "Fond", |ui| fill(ui, &mut app.doc.scene_mut().background, at, &sw, "Aucun"));
-    section(ui, "Rythme", |ui| {
-        let mut d = app.doc.scene().duration as f32;
-        // L'échelle suit la durée d'avant le geste : elle ne change pas sous la souris.
-        let was = app.doc.settled_duration() as f32;
-        let most = [15.0, 60.0, 300.0].into_iter().find(|m| was <= *m).unwrap_or(1200.0);
-        if num(ui, "Durée", &mut d, 0.5..=most, 1.0, " s") {
-            app.doc.scene_mut().set_duration(d as f64);
-        }
-        num(ui, "Zoom lent", &mut app.doc.scene_mut().drift, -20.0..=20.0, 100.0, " %");
-    });
-    if i + 1 < n {
-        section(ui, "Transition vers la suivante", |ui| {
-            let r = ground::transition_controls(app, ui, i);
-            let cut = app.doc.scene().transition.kind == TransitionKind::Cut;
-            if r || (!cut && ui.button("Voir la transition").clicked()) {
-                app.show_join(Hook::Scene(app.doc.scene().id));
-            }
-        });
-    }
-    section(ui, "Projet", |ui| {
-        num(ui, "Grain papier", &mut app.doc.project.grain, 0.0..=100.0, 100.0, " %");
-        app.doc.project.grain = app.doc.project.grain.clamp(0.0, 1.0);
-        let (w, h) = (app.doc.project.width, app.doc.project.height);
-        let many = if n > 1 { "s" } else { "" };
-        ui.label(weak(format!("{w} × {h}, {:.1} s, {n} scène{many}", app.doc.project.duration())));
-    });
 }
 
 /// La couleur du modèle entier, en un clic.
@@ -1781,19 +1795,27 @@ fn model_colour(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// La caméra qui traverse les photos de la scène.
-fn journey(app: &mut App, ui: &mut Ui, photos: &[(u64, u64, bool)]) {
+/// La caméra qui avance dans un nuage de photos, et son avancée lente.
+fn journey(app: &mut App, ui: &mut Ui) {
     let on = app.doc.travels();
+    if app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Camera(_))) && !on && app.doc.camera().is_none() {
+        section(ui, "Mouvement", |ui| {
+            camera::moves(app, ui);
+            if let Some(Kind::Camera(r)) = app.doc.layer_mut().map(|l| &mut l.kind) {
+                num(ui, "Zoom lent", &mut r.drift, -20.0..=20.0, 100.0, " %");
+            }
+        });
+    }
     // Une ou deux photos ne font pas un nuage : on ne le propose pas.
-    if !on && (photos.len() < 3 || app.doc.loose().len() < 3) {
+    if !on && app.doc.loose().len() < 3 {
         return;
     }
     section(ui, "Traversée", |ui| {
         if !on {
-            ui.label(weak("La caméra peut avancer à travers les photos de cette scène.").size(12.0));
+            ui.label(weak("La caméra peut avancer à travers les photos qu'on voit maintenant.").size(12.0));
             if wide_button(ui, "Traverser ces photos") {
                 app.doc.spread();
-                app.seek_in_scene(0.0);
+                app.seek(app.doc.reel().0);
             }
             return;
         }
@@ -1802,28 +1824,32 @@ fn journey(app: &mut App, ui: &mut Ui, photos: &[(u64, u64, bool)]) {
         if wide_button(ui, "Ajouter des photos et des vidéos…") {
             app.ask_cards();
         }
-        num(ui, "Avancée", &mut app.doc.scene_mut().travel, 5.0..=100.0, 100.0 / cloud::TRAVELS.end(), " %");
-        let travel = &mut app.doc.scene_mut().travel;
-        *travel = travel.within(0.5, *cloud::TRAVELS.end());
+        let mut stop = false;
+        if let Some(travel) = app.doc.travel_mut() {
+            num(ui, "Avancée", travel, 5.0..=100.0, 100.0 / cloud::TRAVELS.end(), " %");
+            *travel = travel.within(0.5, *cloud::TRAVELS.end());
+        }
         if n > 1 && wide_button(ui, "Replacer les cartes") {
             app.doc.spread();
         }
-        if wide_button(ui, "Arrêter la caméra") {
-            app.doc.scene_mut().travel = 0.0;
+        stop |= wide_button(ui, "Arrêter la caméra");
+        if stop && let Some(id) = app.doc.filming().map(|l| l.id) {
+            app.doc.choose_only(id);
+            app.doc.delete(app.time);
         }
     });
 }
 
 /// Où se trouve un calque sur le chemin de la caméra.
-fn depth(ui: &mut Ui, l: &mut Layer, s: &motion_core::Scene, now: f64) {
+fn depth(ui: &mut Ui, l: &mut Layer, f: &cloud::Filming, now: f64) {
     let mut on = l.depth.is_some();
     if switch(ui, "Dans la traversée", &mut on) {
-        l.depth = on.then(|| s.advance(now));
+        l.depth = on.then(|| f.advance(now));
     }
     if let Some(d) = &mut l.depth {
-        let mut t = s.reached(*d);
-        if slide64(ui, "Atteint à", &mut t, 0.0, s.reached(1.0)) {
-            *d = s.advance(t);
+        let mut t = f.reached(*d);
+        if slide64(ui, "Atteint à", &mut t, f.start, f.reached(1.0)) {
+            *d = f.advance(t);
         }
         ui.label(weak("La caméra l'atteint à cet instant : il a alors sa vraie taille.").size(12.0));
     }

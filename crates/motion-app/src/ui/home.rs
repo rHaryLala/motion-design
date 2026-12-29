@@ -163,7 +163,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 ui.add_space(14.0);
                 if blank_card(ui) {
-                    chosen = Some(Project::blank(app.home.aspect));
+                    chosen = Some(Project::fresh(app.home.aspect));
                 }
             });
 

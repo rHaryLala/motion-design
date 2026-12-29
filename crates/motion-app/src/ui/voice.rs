@@ -194,16 +194,16 @@ impl State {
     }
 }
 
-/// Ce que la phrase changera au nombre de scènes.
+/// Ce que la phrase changera au nombre de plans.
 fn plan(lines: usize, scenes: usize) -> String {
     let s = |n: usize| if n > 1 { "s" } else { "" };
-    let many = |n: usize, one: &str, all: &str| if n > 1 { format!("{n} scènes seront {all}.") } else { format!("Une scène sera {one}.") };
+    let many = |n: usize, one: &str, all: &str| if n > 1 { format!("{n} plans seront {all}.") } else { format!("Un plan sera {one}.") };
     let head = format!("{lines} ligne{}", s(lines));
     match lines {
-        0 => "Une ligne par scène.".into(),
-        n if n > scenes => format!("{head}. {}", many(n - scenes, "ajoutée", "ajoutées")),
-        n if n < scenes => format!("{head}. {}", many(scenes - n, "retirée", "retirées")),
-        _ => format!("{head}, une par scène."),
+        0 => "Une ligne par plan.".into(),
+        n if n > scenes => format!("{head}. {}", many(n - scenes, "ajouté", "ajoutés")),
+        n if n < scenes => format!("{head}. {}", many(scenes - n, "retiré", "retirés")),
+        _ => format!("{head}, une par plan."),
     }
 }
 
@@ -276,7 +276,7 @@ fn prepare(app: &mut App, ui: &mut Ui, s: &mut State) {
     step(ui, 1, "Ton enregistrement");
     recording(app, ui, s);
     ui.add_space(4.0);
-    step(ui, 2, "Ta phrase, une ligne par scène");
+    step(ui, 2, "Ta phrase, une ligne par plan");
     let room = (ui.ctx().content_rect().height() - 480.0).clamp(90.0, 220.0);
     ScrollArea::vertical().max_height(room).show(ui, |ui| {
         let e = TextEdit::multiline(&mut s.text).desired_rows(5).desired_width(f32::INFINITY).font(FontId::proportional(15.0));
@@ -293,7 +293,7 @@ fn prepare(app: &mut App, ui: &mut Ui, s: &mut State) {
         }
         if lines.iter().any(|l| words(l).len() > LONG) {
             let b = ui.button("Couper en lignes courtes");
-            if b.on_hover_text("Une ligne trop longue ne se lit pas en une scène").clicked() {
+            if b.on_hover_text("Une ligne trop longue ne se lit pas en un plan").clicked() {
                 s.text = voice::cut(&s.text);
             }
         }
@@ -631,10 +631,10 @@ mod tests {
 
     #[test]
     fn the_hint_tells_what_will_happen_to_the_scenes() {
-        assert_eq!(plan(0, 6), "Une ligne par scène.");
-        assert_eq!(plan(6, 6), "6 lignes, une par scène.");
-        assert_eq!(plan(1, 1), "1 ligne, une par scène.");
-        assert_eq!(plan(8, 6), "8 lignes. 2 scènes seront ajoutées.");
-        assert_eq!(plan(5, 6), "5 lignes. Une scène sera retirée.");
+        assert_eq!(plan(0, 6), "Une ligne par plan.");
+        assert_eq!(plan(6, 6), "6 lignes, une par plan.");
+        assert_eq!(plan(1, 1), "1 ligne, une par plan.");
+        assert_eq!(plan(8, 6), "8 lignes. 2 plans seront ajoutés.");
+        assert_eq!(plan(5, 6), "5 lignes. Un plan sera retiré.");
     }
 }

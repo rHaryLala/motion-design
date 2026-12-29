@@ -59,7 +59,7 @@ impl Monkey {
     fn open(&mut self) {
         let a = self.dice.one(&[Aspect::Tall, Aspect::Wide, Aspect::Square]);
         let i = self.dice.up_to(templates::ALL.len() + 1);
-        let p = templates::ALL.get(i).map_or_else(|| Project::blank(a), |t| (t.build)(a));
+        let p = templates::ALL.get(i).map_or_else(|| Project::fresh(a), |t| (t.build)(a));
         self.past.push(format!("projet {}", p.name));
         self.app.start(p, None);
         for _ in 0..self.dice.up_to(3) {
@@ -71,20 +71,18 @@ impl Monkey {
         if self.dice.up_to(2) == 0
             && let Some(id) = self.app.doc.sel.filter(|id| self.app.doc.project.layer(*id).is_some())
         {
-            // Une vidéo longue, sous les scènes ou par-dessus.
+            // Une vidéo longue, sous les titres ou par-dessus.
             let to = self.app.doc.project.duration() * self.dice.unit() as f64;
             self.past.push(format!("allongé jusqu'à {to:.1}"));
             self.app.doc.absorb();
             self.app.doc.stretch_clip(id, motion_core::captions::Edge::End, to);
             if self.dice.up_to(2) == 0 {
-                self.app.doc.aim_pass(motion_core::TransitionKind::Roll, to / 2.0);
-                let t = self.app.scene_time();
-                if let Some(j) = self.app.doc.near_joint(motion_core::TransitionKind::Roll, t) {
-                    self.past.push(format!("transition {j:?}"));
-                    self.app.join(motion_core::TransitionKind::Roll, j);
+                if let Some(t) = self.app.doc.near_cut(to / 2.0) {
+                    self.past.push(format!("transition à {t:.2}"));
+                    self.app.join(motion_core::TransitionKind::Roll, t);
                 }
             }
-        }
+            }
         if self.dice.up_to(3) == 0 {
             let long = 1 + self.dice.up_to(12);
             let pcm: Vec<[i16; 2]> = (0..8000 * long).map(|i| [((i as f64 * 0.2).sin() * 9000.0) as i16; 2]).collect();
@@ -214,7 +212,7 @@ fn nothing_a_hand_can_do_closes_the_app() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// Lâcher un clip posé sur tout le film, dans un projet de plusieurs scènes.
+/// Lâcher un clip posé par-dessus un modèle entier.
 #[test]
 fn letting_go_of_a_clip_never_closes_the_app() {
     let none = Modifiers::NONE;
@@ -236,11 +234,8 @@ fn letting_go_of_a_clip_never_closes_the_app() {
         m.app.add(Media::Video(Arc::new(v)), None, None);
         m.show(vec![], none);
         let id = m.app.doc.sel.unwrap();
-        let from = m.app.doc.project.part_of(id).unwrap();
-        m.app.doc.shift_parts(&[id], from, motion_core::WHOLE);
         m.app.doc.choose(Some(id));
         m.show(vec![], none);
-        assert_eq!(m.app.doc.scene, motion_core::WHOLE);
         let held = if name == "annuler" { ctrl } else { none };
         events.into_iter().for_each(|e| m.show(e, held));
         eprintln!("{name} → {} (choisi {:?})", if !m.app.fallen() { "bien" } else { "FERMÉ" }, m.app.doc.sel);
@@ -260,7 +255,7 @@ fn a_missed_select_all_does_not_quit() {
 #[test]
 fn an_error_never_closes_the_app_and_the_work_stays() {
     let mut m = Monkey::new(5);
-    m.app.start(Project::blank(Aspect::Wide), None);
+    m.app.start(Project::fresh(Aspect::Wide), None);
     m.show(vec![], Modifiers::NONE);
     m.app.doc.insert(crate::doc::Element::Title, None, 0.0);
     m.app.doc.commit();

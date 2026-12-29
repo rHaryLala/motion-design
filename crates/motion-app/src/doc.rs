@@ -1,5 +1,7 @@
 //! Le document ouvert et toutes les actions qu'on peut lui appliquer, sans rien d'affiché :
 //! ce qui se passe quand on dépose un effet, qu'on range un calque, qu'on annule…
+//!
+//! Le film est une seule suite de pistes : le projet n'a qu'une « scène », qui les contient toutes.
 
 use motion_core::Within;
 use crate::nest::Outer;
@@ -108,9 +110,11 @@ impl Effect {
     }
 }
 
-/// Éléments qu'on peut poser sur la scène.
+/// Éléments qu'on peut poser dans la vidéo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Element {
+    /// Une couleur unie, ou un dégradé, derrière tout le reste.
+    Ground,
     Title,
     Text,
     Ticker,
@@ -129,6 +133,7 @@ pub enum Element {
 impl Element {
     pub fn label(self) -> &'static str {
         match self {
+            Element::Ground => "Fond",
             Element::Title => "Titre",
             Element::Text => "Texte",
             Element::Ticker => "Bandeau défilant",
@@ -152,11 +157,10 @@ pub enum Drag {
     Effect(Effect),
     Element(Element),
     Template(usize),
-    /// Un mouvement de caméra pour la scène. Rien : la caméra libre.
+    /// Un mouvement de caméra. Rien : la caméra libre.
     Camera(Option<Move>),
-    /// Une transition, entre deux scènes ou sur une coupe.
+    /// Une transition, sur une coupe.
     Pass(TransitionKind),
-    Scene(u64),
     /// Un bruitage du logiciel, ou un de « Mes sons ».
     Sfx(Sfx),
     Mine(u64),
@@ -173,7 +177,6 @@ impl Drag {
             Drag::Template(i) => templates::ALL[*i].name.into(),
             Drag::Camera(m) => format!("Caméra : {}", m.map_or("Libre", Move::label)),
             Drag::Pass(k) => k.label().into(),
-            Drag::Scene(_) => "Scène".into(),
             Drag::Sfx(s) => s.label().into(),
             Drag::Mine(_) => "Mon son".into(),
         }
@@ -202,8 +205,9 @@ fn soft_shadow(u: f32) -> Shadow {
 pub struct Doc {
     pub project: Project,
     pub path: Option<PathBuf>,
-    /// Partie du film où l'on travaille (une scène, ou `WHOLE`), et calque, son ou sous-titre choisi.
-    pub scene: usize,
+    /// Instant affiché.
+    pub now: f64,
+    /// Calque, son ou sous-titre choisi.
     pub sel: Option<u64>,
     /// Les autres clips choisis avec lui : voir `many`.
     pub(crate) with: With,
@@ -272,18 +276,18 @@ enum Clip {
     Layer(Layer, Option<Media>, Vec<(Sound, Arc<Audio>)>, Option<Tie>),
     Sound(Sound, Arc<Audio>),
     Caption(String, Option<Look>),
-    Camera(Camera),
     Many(Box<Bundle>),
 }
 
 impl Doc {
-    pub fn new(project: Project, path: Option<PathBuf>) -> Doc {
+    pub fn new(mut project: Project, path: Option<PathBuf>) -> Doc {
+        project.unroll();
         Doc {
             committed: project.clone(),
             saved: project.clone(),
             project,
             path,
-            scene: 0,
+            now: 0.0,
             sel: None,
             with: With::default(),
             piece: 0,
@@ -301,11 +305,11 @@ impl Doc {
     // ------------------------------------------------------------ accès
 
     pub fn scene(&self) -> &Scene {
-        self.project.part(self.scene)
+        &self.project.scenes[0]
     }
 
     pub fn scene_mut(&mut self) -> &mut Scene {
-        self.project.part_mut(self.scene)
+        &mut self.project.scenes[0]
     }
 
     pub fn layer(&self) -> Option<&Layer> {
@@ -317,42 +321,25 @@ impl Doc {
         self.scene_mut().layer_mut(id)
     }
 
-    /// Remet la scène et la sélection dans les limites après une modification.
+    /// Remet la durée du film et la sélection dans l'ordre après une modification.
     pub fn tidy(&mut self) {
         if self.project.scenes.is_empty() {
-            let id = self.project.new_id();
-            self.project.scenes.push(Scene::new(id, "Scène 1", 3.0, Fill::solid(Color::hex(0xF1E3C6))));
-        }
-        self.project.place_whole();
-        // Ce qui est choisi a pu changer de partie, après une annulation par exemple.
-        if let Some(id) = self.sel.filter(|_| self.layer().is_none()) {
-            self.enter(id);
-        }
-        if self.scene != WHOLE {
-            self.scene = self.scene.min(self.project.scenes.len() - 1);
-        } else if self.project.whole.is_none() {
-            self.scene = 0;
+            self.project.scenes = Project::fresh(self.aspect()).scenes;
         }
         self.keep_joined();
         self.project.fit_blocks();
+        self.project.fit_length();
         self.project.place_cues();
-        if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() && self.camera().is_none() {
+        if self.layer().is_none() && self.sound().is_none() && self.caption().is_none() {
             self.sel = None;
         }
         self.settle_chosen();
     }
 
-    /// Choisit un calque ou un son, dans la partie du film où il se trouve, avec ceux auxquels il est lié.
+    /// Choisit un calque ou un son, avec ceux auxquels il est lié.
     pub fn choose(&mut self, id: Option<u64>) {
         self.sel = id;
         self.choose_many(id.map_or(Vec::new(), |id| self.family(&[id])));
-    }
-
-    /// Va dans la partie du film où se trouve ce calque.
-    pub fn enter(&mut self, id: u64) {
-        if let Some(i) = self.project.part_of(id) {
-            self.scene = i;
-        }
     }
 
     /// Le projet, et tel qu'il était avant le geste en cours.
@@ -364,6 +351,7 @@ impl Doc {
 
     /// Enregistre l'état courant comme une étape annulable. À appeler une fois le geste fini.
     pub fn commit(&mut self) -> bool {
+        self.project.fit_length();
         self.project.place_cues();
         // Un numéro pris pour rien n'est pas un changement.
         let next = std::mem::replace(&mut self.project.next_id, self.committed.next_id);
@@ -391,7 +379,7 @@ impl Doc {
 
     /// Remet le montage comme avant le geste en cours : chaque image du geste se calcule depuis là.
     pub(crate) fn rewind(&mut self) {
-        (self.project.scenes, self.project.whole) = (self.committed.scenes.clone(), self.committed.whole.clone());
+        self.project.scenes.clone_from(&self.committed.scenes);
     }
 
     /// Le projet avant le geste en cours.
@@ -440,11 +428,6 @@ impl Doc {
         }
     }
 
-    /// Durée de la scène affichée avant le geste en cours.
-    pub fn settled_duration(&self) -> f64 {
-        if self.scene == WHOLE { self.committed.duration() } else { self.committed.part(self.scene.min(self.committed.scenes.len() - 1)).duration }
-    }
-
     pub fn dirty(&self) -> bool {
         if self.inside() { self.kept.as_ref() != Some(&self.project) } else { self.project != self.saved }
     }
@@ -480,7 +463,7 @@ impl Doc {
     // ------------------------------------------------------------ dépôts
 
     /// Applique une animation ou un effet à un calque. `None` si cela a marché, sinon l'explication.
-    /// `now` : instant affiché, dans la scène.
+    /// `now` : instant affiché.
     pub fn apply(&mut self, id: u64, item: Drag, now: f64) -> Option<&'static str> {
         let accent = self.accent();
         let Some(l) = self.scene_mut().layer_mut(id) else { return Some("Ce calque n'existe plus") };
@@ -600,7 +583,7 @@ impl Doc {
     /// Le même projet, où ce calque garde son fond.
     pub fn with_background(&self, id: u64) -> Project {
         let mut p = self.project.clone();
-        if let Some(Kind::Image(i)) = p.part_mut(self.scene).layer_mut(id).map(|l| &mut l.kind) {
+        if let Some(Kind::Image(i)) = p.scenes[0].layer_mut(id).map(|l| &mut l.kind) {
             i.cut.mode = CutMode::Keep;
         }
         p
@@ -609,13 +592,13 @@ impl Doc {
     /// Le même projet, où ce calque est caché.
     pub fn without(&self, id: u64) -> Project {
         let mut p = self.project.clone();
-        if let Some(l) = p.part_mut(self.scene).layer_mut(id) {
+        if let Some(l) = p.scenes[0].layer_mut(id) {
             l.visible = false;
         }
         p
     }
 
-    /// Ce que montre un calque à cet instant de la scène, avant toute découpe.
+    /// Ce que montre un calque à cet instant, avant toute découpe.
     fn source(&self, l: &Layer, now: f64) -> Option<Arc<Asset>> {
         let Kind::Image(i) = &l.kind else { return None };
         match &i.video {
@@ -666,7 +649,7 @@ impl Doc {
         Some((v, &i.cut, take.passage(l.end - l.start, v.duration)))
     }
 
-    /// Instant du fichier que montre un calque vidéo à l'instant `t` de la scène.
+    /// Instant du fichier que montre un calque vidéo à l'instant `t` de la vidéo.
     pub fn footage_at(&self, id: u64, t: f64) -> Option<f64> {
         let l = self.scene().layer(id)?;
         let take = l.take()?;
@@ -694,15 +677,17 @@ impl Doc {
         }
     }
 
-    /// Pose un élément sur la scène. `at` : position, ou le centre ; `t` : instant de départ.
+    /// Pose un élément sur l'image. `at` : position, ou le centre ; `t` : instant de départ.
     pub fn insert(&mut self, e: Element, at: Option<Vec2>, t: f64) -> u64 {
         let (w, h) = (self.project.width as f32, self.project.height as f32);
         let u = w.min(h);
-        let ink = contrast(&self.scene().background);
+        // Sans fond, c'est du noir ou une vidéo qu'il y a derrière : le blanc s'y lit.
+        let ink = self.project.ground_at(if t > 0.0 { t } else { self.now }).map_or(Color::hex(0xFBF4E4), |l| contrast(&l.fill));
         let id = self.project.new_id();
         let text = |s: &str, weight, size| Kind::Text(TextProps::new(s, "Inter Tight", weight, size));
         let mut full = false;
         let (kind, fill) = match e {
+            Element::Ground => (Kind::Ground, Fill::solid(self.vivid().map_or(Color::hex(0xF1E3C6), |_| Color::hex(0x17130F)))),
             Element::Title => (text("Ton titre", 700, u * 0.13), Fill::solid(ink)),
             Element::Text => (text("Ton texte", 400, u * 0.06), Fill::solid(ink)),
             Element::Ticker => {
@@ -802,14 +787,8 @@ impl Doc {
                 (Kind::Image(p), Fill::solid(Color::WHITE))
             }
         };
-        let end = self.scene().duration;
-        let mut start = if t > end - 0.3 { 0.0 } else { t.max(0.0) };
-        let mut stop = end;
-        if matches!(e, Element::Banner(_)) {
-            // Un nom reste cinq secondes à l'image, puis repart. Près de la fin, il commence un peu plus tôt.
-            start = t.within(0.0, (end - BANNER / 2.0).max(0.0));
-            stop = (start + BANNER).min(end);
-        }
+        // Un nom reste cinq secondes à l'image, puis repart. Le reste aussi, avant qu'on l'étire.
+        let (start, stop) = (t.max(0.0), t.max(0.0) + if matches!(e, Element::Banner(_)) { BANNER } else { crate::track::STAY });
         // Un texte porte son contenu comme nom, et le suivra quand on l'écrira.
         let name = match &kind {
             Kind::Text(p) if p.ticker == 0.0 => p.text.clone(),
@@ -856,14 +835,14 @@ impl Doc {
             let keep = |v: f32, lo: f32, hi: f32, max: f32| if hi - lo <= max { v.within(-lo, max - hi) } else { v };
             l.pos.v = vec2(keep(l.pos.v.x, a.x0, a.x1, w), keep(l.pos.v.y, a.y0, a.y1, h));
         }
+        l.still = e == Element::Ground;
         // Un décor se range derrière tout le reste, pour ne rien cacher.
-        if full {
+        if full || e == Element::Ground {
             self.scene_mut().layers.insert(0, l);
         } else {
             self.scene_mut().layers.push(l);
         }
         self.sel = Some(id);
-        self.come_front(id);
         id
     }
 
@@ -897,12 +876,6 @@ impl Doc {
     /// Couleur la plus vive du projet.
     pub fn accent(&self) -> Color {
         self.vivid().unwrap_or(Color::hex(0xFF7A1A))
-    }
-
-    /// Vrai si une vidéo remplit déjà l'image de la scène ouverte.
-    pub fn backed_by_video(&self) -> bool {
-        let p = &self.project;
-        self.scene().layers.iter().any(|l| self.video_of(l).is_some() && scene::covers(p, l, l.rest_time() - l.start))
     }
 
     fn vivid(&self) -> Option<Color> {
@@ -961,22 +934,20 @@ impl Doc {
         let size = (w * 0.8 / iw).min(h * 0.8 / ih) * iw.max(ih);
         let kind = self.photo(a, size, PhotoLook::default());
         let id = self.project.new_id();
-        let end = self.scene().duration;
-        let mut l = Layer::new(id, &name, kind, if t > end - 0.3 { 0.0 } else { t }, end);
+        let mut l = Layer::new(id, &name, kind, t, t + crate::track::STAY);
         l.pos = at.unwrap_or(vec2(w / 2.0, h / 2.0)).into();
         self.scene_mut().layers.push(l);
         self.sel = Some(id);
-        self.come_front(id);
         id
     }
 
-    /// Montre le fichier `m`, rangé sous `known`, sur un calque de la scène ouverte, à la place du précédent.
+    /// Montre le fichier `m`, rangé sous `known`, sur un calque, à la place du précédent.
     pub(crate) fn show(&mut self, id: u64, known: u64, m: &Media, t: f64) {
         let was = self.media_of(self.scene().layer(id).unwrap());
         self.fits.retain(|f| !f.of(id));
         // Ce qui suivait un objet de l'ancienne image reste où il est.
         if !was.as_ref().is_some_and(|w| w.same(m)) {
-            self.project.unhook_from(self.scene, &[id], t);
+            self.project.unhook_from(0, &[id], t);
         }
         let l = self.scene_mut().layer_mut(id).unwrap();
         // Le calque porte le nom de son fichier tant qu'on ne l'a pas renommé.
@@ -1021,24 +992,13 @@ impl Doc {
         let look = PhotoLook::default();
         let kind = Kind::Image(ImageProps { look, video: Some(Take::default()), ..ImageProps::new(asset, size) });
         let id = self.project.new_id();
-        let mut end = None;
-        if self.scene().layers.is_empty() {
-            // Une voix ou une musique posée avant garde sa longueur : la vidéo se range dessous.
-            let heard = |s: &Sound| s.cue.is_none() && !s.looped && self.sound_end(s) > length;
-            if self.bare() && self.project.sounds.iter().any(heard) {
-                end = Some(length);
-            } else {
-                self.scene_mut().set_duration(length);
-            }
-        }
-        let mut l = Layer::new(id, name, kind, 0.0, end.unwrap_or(self.scene().duration));
+        let mut l = Layer::new(id, name, kind, 0.0, length);
         l.pos = vec2(w / 2.0, h / 2.0).into();
         let layers = &self.scene().layers;
         let backs = layers.iter().take_while(|l| scene::covers(&self.project, l, l.rest_time() - l.start)).count();
         let at = if full { backs } else { layers.len() };
         self.scene_mut().layers.insert(at, l);
         self.sel = Some(id);
-        self.come_front(id);
         id
     }
 
@@ -1090,22 +1050,6 @@ impl Doc {
         self.set_ramp(id, Some(r));
     }
 
-    /// Dernier morceau de la vidéo choisie, et l'instant où la scène peut finir avec lui.
-    pub fn film_end(&self) -> Option<(u64, f64)> {
-        self.scene().layer(self.sel?).filter(|_| self.scene != WHOLE)?;
-        self.scene().film_end(self.layer()?.id, self.video()?.duration)
-    }
-
-    /// Fait durer la scène jusqu'à la fin de la vidéo choisie.
-    pub fn fit_scene(&mut self) {
-        let Some((last, end)) = self.film_end() else { return };
-        self.scene_mut().set_duration(end);
-        let end = self.scene().duration;
-        if let Some(l) = self.scene_mut().layer_mut(last) {
-            l.end = end.max(l.start + 0.1);
-        }
-    }
-
     /// Le projet, et toutes ses étapes à annuler ou à rétablir ; dans un bloc, celles du film aussi.
     pub(crate) fn steps(&mut self) -> impl Iterator<Item = &mut Project> {
         let left = self.outer.iter_mut().flat_map(Outer::steps);
@@ -1121,40 +1065,37 @@ impl Doc {
 
     // ------------------------------------------------------------ calques
 
-    /// Range un calque devant ou derrière : `to` est sa place dans la liste affichée,
-    /// comptée depuis le haut (le plus proche), avant son retrait.
-    pub fn move_layer(&mut self, id: u64, to: usize) {
-        let ls = &mut self.scene_mut().layers;
-        let Some(i) = ls.iter().position(|l| l.id == id) else { return };
-        // La liste est affichée à l'envers : le premier de la liste est le dernier dessiné.
-        let slot = ls.len() - to.min(ls.len());
-        let l = ls.remove(i);
-        let (to, away) = (if slot > i { slot - 1 } else { slot }, l.away);
-        ls.insert(to, l);
-        self.settle_away(to, away);
-    }
-
-    /// `now` : instant affiché, dans la scène. Ce qui suivait un calque supprimé reste où il est à cet instant.
-    /// Supprime ce qui est choisi. `now` : instant affiché, dans la scène.
+    /// Supprime ce qui est choisi. Ce qui suivait un calque supprimé reste où il est à l'instant affiché, `now`.
+    /// Une vidéo part avec le son qui lui est lié ; d'un modèle, on n'enlève que le calque qu'on tient.
     pub fn delete(&mut self, now: f64) {
         if self.many() {
-            return self.delete_many(self.project.scene_start(self.scene) + now);
+            if !self.crowd() && self.chosen().len() > 2 {
+                let id = self.sel.unwrap_or_default();
+                self.choose_only(id);
+            } else {
+                return self.delete_many(now);
+            }
         }
         if self.caption().is_some() {
             self.project.drop_caption(self.sel.unwrap_or_default(), self.piece);
             self.sel = None;
         }
-        if self.camera().is_some() {
-            return self.unfilm();
-        }
         if let Some(id) = self.sel.take() {
-            if let Some(c) = &mut self.scene_mut().camera {
-                c.focus.retain(|f| f.on != id);
-            }
+            self.forget_focus(&[id]);
             self.keep_rows();
-            self.project.unhook_from(self.scene, &[id], now);
+            self.project.unhook_from(0, &[id], now);
             self.scene_mut().layers.retain(|l| l.id != id);
             self.project.sounds.retain(|s| s.id != id);
+            self.project.tidy_links();
+        }
+    }
+
+    /// Ces calques s'en vont : aucune caméra ne fera plus la mise au point dessus.
+    pub(crate) fn forget_focus(&mut self, ids: &[u64]) {
+        for l in &mut self.scene_mut().layers {
+            if let Kind::Camera(Rig { camera: Some(c), .. }) = &mut l.kind {
+                c.focus.retain(|f| !ids.contains(&f.on));
+            }
         }
     }
 
@@ -1190,26 +1131,24 @@ impl Doc {
     /// Coupe en deux ce qui est choisi, ou tout ce qu'on voit et qu'on entend si rien ne l'est.
     /// Faux si un sous-titre ne peut pas l'être là.
     pub fn split(&mut self, t: f64) -> bool {
-        let at = self.project.scene_start(self.scene) + t;
         if self.sel.is_none() {
-            self.cut_through(at);
+            self.cut_through(t);
             return true;
         }
         let text = self.caption().is_some();
-        self.cut_all(&self.chosen(), at) || !text
+        self.cut_all(&self.chosen(), t) || !text
     }
 
-    /// Coupe un calque ou un son, à cet instant de la scène affichée. Renvoie la seconde moitié.
+    /// Coupe un calque ou un son, à cet instant de la vidéo. Renvoie la seconde moitié.
     pub(crate) fn split_other(&mut self, id: u64, t: f64) -> Option<u64> {
         let new = self.project.new_id();
-        let at = self.project.scene_start(self.scene) + t;
         if let Some(i) = self.project.sounds.iter().position(|s| s.id == id) {
             let total = self.sound_length(&self.project.sounds[i]);
-            let b = self.project.sounds[i].split(at, new, total)?;
+            let b = self.project.sounds[i].split(t, new, total)?;
             self.project.sounds.insert(i + 1, b);
             return Some(new);
         }
-        let late = self.late_cues(id, at);
+        let late = self.late_cues(id, t);
         let s = self.scene_mut();
         let i = s.index_of(id)?;
         let mut b = s.layers[i].split(t, new)?;
@@ -1243,8 +1182,7 @@ impl Doc {
     }
 
     pub(crate) fn trim_one(&mut self, edge: Edge, t: f64) {
-        let at = t - self.project.scene_start(self.scene);
-        let (dur, video) = (self.scene().duration, self.project.duration());
+        let film = self.project.duration();
         if let Some(l) = self.layer_mut() {
             if l.locked {
                 return;
@@ -1255,16 +1193,16 @@ impl Doc {
                 return;
             }
             // Les deux côtés d'une transition vont ensemble.
-            let mid = (l.start + l.end) / 2.0;
-            let half = if edge == Edge::Start { mid - at } else { at - mid };
-            crate::join::spread(l, half.max(0.0) * 2.0, dur);
+            let half = if edge == Edge::Start { l.seam() - t } else { t - l.seam() };
+            let long = if matches!(&l.kind, Kind::Pass(p) if p.late) { half } else { half * 2.0 };
+            crate::join::spread(l, long.max(0.0), film);
         } else if let Some(s) = self.sound().cloned() {
             let Some(a) = self.project.audios.get(&s.audio).cloned() else { return };
             let total = a.duration();
             let mut new = s.clone();
             match edge {
                 Edge::Start => new.trim_start(t, total),
-                Edge::End => new.len = (t - s.start).within(MIN_SOUND, s.max_len(total).min((video - s.start).max(MIN_SOUND))),
+                Edge::End => new.len = (t - s.start).within(MIN_SOUND, s.max_len(total).min((film - s.start).max(MIN_SOUND))),
             }
             new.trimmed();
             new.recut(&a);
@@ -1284,8 +1222,7 @@ impl Doc {
             self.shift(start - a, 0);
             return;
         }
-        let from = self.project.scene_start(self.scene);
-        let (dur, video) = (self.scene().duration, self.project.duration());
+        let video = self.project.duration();
         if let Some(l) = self.layer().filter(|l| crate::track::roams(l)) {
             let (id, locked) = (l.id, l.locked);
             let row = crate::track::places(&self.project).iter().find(|p| p.id == id).map(|p| p.row);
@@ -1295,7 +1232,7 @@ impl Doc {
         } else if let Some(l) = self.layer_mut() {
             if !l.locked {
                 let len = l.len();
-                l.start = (start - from).within(0.0, (dur - len).max(0.0));
+                l.start = start.within(0.0, (video - len).max(0.0));
                 l.end = l.start + len;
             }
         } else if let Some(s) = self.sound().cloned() {
@@ -1313,10 +1250,10 @@ impl Doc {
         self.project.captions.as_ref().is_some_and(|t| t.locked)
     }
 
-    /// Tous les endroits où quelque chose commence ou finit : scènes, calques, sous-titres.
+    /// Tous les endroits où quelque chose commence ou finit : calques, sous-titres.
     pub fn cuts(&self) -> Vec<f64> {
         let p = &self.project;
-        let mut out: Vec<f64> = (0..p.scenes.len()).map(|i| p.scene_start(i)).chain([p.duration()]).collect();
+        let mut out: Vec<f64> = vec![0.0, p.duration()];
         out.extend(crate::track::places(p).iter().filter(|o| o.end > o.start).flat_map(|o| [o.start, o.end]));
         out.extend(p.subtitles().iter().flat_map(|s| [s.start, s.end]));
         out.sort_by(f64::total_cmp);
@@ -1326,14 +1263,14 @@ impl Doc {
 
     fn keys(&self) -> Vec<f64> {
         if let Some(c) = self.camera() {
-            let from = self.project.scene_start(self.scene);
-            return c.keys(self.scene().duration).into_iter().map(|k| from + k.t).collect();
+            let (from, long) = self.reel();
+            return c.keys(long).into_iter().map(|k| from + k.t).collect();
         }
         if let Some(s) = self.sound() {
             return s.volume.keys.iter().map(|k| s.start + k.t).filter(|t| *t <= s.end()).collect();
         }
         let Some(l) = self.layer() else { return Vec::new() };
-        let from = self.project.scene_start(self.scene) + l.start;
+        let from = l.start;
         let mut out: Vec<f64> = Prop::ALL.iter().flat_map(|p| l.key_times(*p)).map(|t| from + t).collect();
         out.sort_by(f64::total_cmp);
         out
@@ -1350,16 +1287,15 @@ impl Doc {
         if after { all.into_iter().find(|k| *k > t + half) } else { all.into_iter().rfind(|k| *k < t - half) }
     }
 
-    /// Adoucit l'arrivée et le départ des images clés à cet instant de la scène. Faux s'il n'y en a pas.
+    /// Adoucit l'arrivée et le départ des images clés à cet instant. Faux s'il n'y en a pas.
     pub fn soften(&mut self, t: f64, frame: f64) -> bool {
         if self.camera().is_some() {
             let Some(i) = self.pose_key(t, frame) else { return false };
             self.ease_pose(i, Ease::Smooth);
             return true;
         }
-        let from = self.project.scene_start(self.scene);
         if let Some(s) = self.sel.and_then(|id| self.sound_mut(id)) {
-            let at = from + t - s.start;
+            let at = t - s.start;
             let Some(i) = s.volume.keys.iter().position(|k| (k.t - at).abs() < frame * 0.6) else { return false };
             s.volume.keys[i.saturating_sub(1)..=i].iter_mut().for_each(|k| k.ease = Ease::Smooth);
             return true;
@@ -1379,42 +1315,28 @@ impl Doc {
 
     /// Avance ou recule les calques choisis, d'un rang ou tout au bout. Entre eux, l'ordre ne change pas.
     pub fn stack(&mut self, up: bool, far: bool) {
-        let mut ids: Vec<u64> = self.project.layers().map(|l| l.id).filter(|id| self.has(*id)).collect();
-        if up != far {
-            ids.reverse();
-        }
-        self.each(&ids, |d| d.stack_one(up, far));
-    }
-
-    fn stack_one(&mut self, up: bool, far: bool) {
-        let Some(id) = self.layer().map(|l| l.id) else { return };
-        if self.project.whole.is_some() {
-            // Il croise des calques d'une autre partie : ce sont les pistes qui comptent.
+        // Ce sont les pistes qui comptent, entre calques qui se croisent. Ceux qu'on tient et qui se croisent passent
+        // ensemble par-dessus, ou par-dessous, ce qu'ils rencontrent.
+        let with = (self.sel, self.with.clone());
+        let mut mine: Vec<_> = crate::track::places(&self.project).into_iter().filter(|o| self.has(o.id)).collect();
+        mine.sort_by_key(|o| if up { o.row as i64 } else { -(o.row as i64) });
+        let ids: Vec<u64> = mine.iter().map(|o| o.id).collect();
+        for (i, me) in mine.iter().enumerate() {
             let all = crate::track::places(&self.project);
-            let Some(me) = all.iter().find(|o| o.id == id) else { return };
-            let met = all.iter().filter(|o| o.id != id && o.meets(me.start, me.end) && (o.row > me.row) == up).map(|o| o.row);
-            let Some(to) = (if up == far { met.max() } else { met.min() }) else { return };
-            let row = if up { Some(to) } else { to.checked_sub(1) };
-            self.put_clips(&[(id, me.start, row)]);
-            self.enter(id);
-            return;
+            let row = |id: u64| all.iter().find(|o| o.id == id).map_or(0, |o| o.row);
+            let meets = |o: &crate::track::Place| mine.iter().any(|m| m.meets(me.start, me.end) && o.meets(m.start, m.end));
+            let met = all.iter().filter(|o| !ids.contains(&o.id) && (o.row > row(me.id)) == up && meets(o)).map(|o| o.row);
+            // Le plus proche, ou le plus loin. Ceux qu'on tient et qui sont déjà passés ne se doublent pas.
+            let to = if up == far { met.max() } else { met.min() };
+            let done = mine[..i].iter().filter(|o| o.meets(me.start, me.end)).map(|o| row(o.id));
+            let mate = if up { done.max().filter(|r| *r > row(me.id)) } else { done.min().filter(|r| *r < row(me.id)) };
+            let Some(to) = to.into_iter().chain(mate).reduce(|a, b| if up { a.max(b) } else { a.min(b) }) else { continue };
+            self.put_clips(&[(me.id, me.start, if up { Some(to) } else { to.checked_sub(1) })]);
         }
-        let ls = &mut self.scene_mut().layers;
-        let Some(i) = ls.iter().position(|l| l.id == id) else { return };
-        let last = ls.len() - 1;
-        let to = match (up, far) {
-            (true, true) => last,
-            (true, false) => (i + 1).min(last),
-            (false, true) => 0,
-            (false, false) => i.saturating_sub(1),
-        };
-        let l = ls.remove(i);
-        let away = l.away;
-        ls.insert(to, l);
-        self.settle_away(to, away);
+        (self.sel, self.with) = with;
     }
 
-    /// Renvoie le nom de ce qui a été copié. `now` : instant affiché, dans la scène.
+    /// Renvoie le nom de ce qui a été copié. `now` : instant affiché.
     pub fn copy(&mut self, now: f64) -> Option<String> {
         let block = self.layer().filter(|l| l.block().is_some()).map(|l| l.name.clone());
         if self.many() || block.is_some() {
@@ -1433,10 +1355,6 @@ impl Doc {
         if let Some((c, s)) = self.caption().zip(self.shown()) {
             self.clipboard = Some(Clip::Caption(s.text.clone(), c.look.clone()));
             return Some(s.text);
-        }
-        if let Some(c) = self.camera() {
-            self.clipboard = Some(Clip::Camera(c.clone()));
-            return Some("Caméra".into());
         }
         let l = self.layer().cloned()?;
         let name = l.name.clone();
@@ -1489,7 +1407,7 @@ impl Doc {
             Some(Clip::Sound(mut s, a)) => {
                 s.id = self.project.new_id();
                 s.audio = self.keep_audio(a);
-                s.start = self.project.scene_start(self.scene) + t;
+                s.start = t;
                 if let Some(c) = &mut s.cue {
                     // Collé, un bruitage est libre, et frappe à la tête de lecture.
                     (c.on, c.nudge) = (None, 0.0);
@@ -1499,11 +1417,10 @@ impl Doc {
                 self.project.sounds.push(s);
                 return;
             }
-            // Les sous-titres et la caméra sont ceux du film, pas d'un bloc.
-            Some(Clip::Caption(..) | Clip::Camera(_)) if self.inside() => return,
+            // Les sous-titres sont ceux du film, pas d'un bloc.
+            Some(Clip::Caption(..)) if self.inside() => return,
             Some(Clip::Caption(text, look)) => {
-                let at = self.project.scene_start(self.scene) + t;
-                if let Some(id) = self.project.add_caption(at) {
+                if let Some(id) = self.project.add_caption(t) {
                     self.project.write_caption(id, 0, &text);
                     if let Some(c) = self.project.captions.as_mut().and_then(|t| t.get_mut(id)) {
                         c.look = look;
@@ -1512,23 +1429,19 @@ impl Doc {
                 }
                 return;
             }
-            Some(Clip::Camera(c)) => return self.film_like(c),
-            Some(Clip::Many(b)) => return self.unpack(*b, self.project.scene_start(self.scene) + t),
+            Some(Clip::Many(b)) => return self.unpack(*b, t),
             None => return,
         };
         self.adopt(&mut l, media);
-        // Ailleurs que dans sa scène, un calque accroché n'a plus rien à suivre : il reste où il était.
+        // Ailleurs que dans son projet, un calque accroché n'a plus rien à suivre, pas plus que là où l'objet ne se voit pas : il reste où il était.
+        let near = l.follow.as_ref().and_then(|f| self.span_of(f.on)).is_some_and(|(a, b)| a < t + l.len() && b > t);
         if let (Some(f), Some(t)) = (&l.follow, tie) {
             let here = self.scene().layer(f.on).and_then(|on| self.media_of(on));
-            if !here.is_some_and(|m| m.same(&t.media)) {
+            if !here.is_some_and(|m| m.same(&t.media)) || !near {
                 l.unhook(t.at);
             }
         }
         l.id = self.project.new_id();
-        let end = self.scene().duration;
-        let len = l.len().min(end);
-        l.start = if l.start < end - 0.1 { l.start } else { t.min(end - 0.1).max(0.0) };
-        l.end = (l.start + len).min(end).max(l.start + 0.1);
         for (mut s, a) in sounds {
             (s.id, s.audio) = (self.project.new_id(), self.keep_audio(a));
             if let Some(c) = &mut s.cue {
@@ -1539,8 +1452,7 @@ impl Doc {
         let id = l.id;
         self.sel = Some(id);
         self.scene_mut().layers.push(l);
-        self.come_front(id);
-        self.settle_pasted(id, self.project.scene_start(self.scene) + t);
+        self.settle_pasted(id, t);
     }
 
     // ------------------------------------------------------------ sous-titres
@@ -1663,24 +1575,16 @@ impl Doc {
             return id;
         }
         let id = self.project.new_id();
-        // Un bruitage posé tout au bout ne s'entendrait pas.
-        let at = at.min(self.project.duration() - MIN_SOUND).max(0.0);
+        // Un son posé tout au bout ne s'entendrait pas. Sans image, c'est lui qui donne sa longueur à la vidéo.
+        let at = if self.bare() { at } else { at.min(self.project.duration() - MIN_SOUND).max(0.0) };
         self.project.sounds.push(Sound::new(id, audio, &a, at));
         self.sel = Some(id);
         id
     }
 
-    /// Posé dans une vidéo encore vide, un son lui donne sa longueur. Faux si elle est déjà assez longue, ou commencée.
-    pub fn make_room_for(&mut self, id: u64) -> bool {
-        let end = self.project.sounds.iter().find(|s| s.id == id && s.cue.is_none() && !s.looped).map(Sound::end);
-        let Some(end) = end.filter(|e| self.bare() && *e > self.project.duration() + 0.05) else { return false };
-        self.project.scenes[0].set_duration(end);
-        true
-    }
-
     /// Pose un son à l'instant où on l'a lâché, même une musique.
     pub fn lay_sound(&mut self, id: u64, t: f64) {
-        let end = self.project.duration();
+        let end = if self.bare() { f64::MAX } else { self.project.duration() };
         if let Some(s) = self.sound_mut(id).filter(|s| s.cue.is_none()) {
             s.start = t.min(end - MIN_SOUND).max(0.0);
         }
@@ -1689,14 +1593,13 @@ impl Doc {
     /// Donne à un clip vidéo un son à part, `a`, entendu à partir de son instant `offset`. Gardé, le clip se tait ;
     /// sinon il s'en va, et le son se pose à l'instant `at` de la vidéo.
     pub fn detach(&mut self, id: u64, a: Arc<Audio>, offset: f64, keep: bool, at: Option<f64>) -> Option<u64> {
-        let part = self.project.part_of(id)?;
-        let (from, long) = (self.project.scene_start(part), self.project.part(part).duration);
+        let long = self.project.duration();
         let l = self.project.layer(id)?;
         let (cut, end, mut volume) = (l.start.max(0.0), l.end.min(long), l.take()?.volume.clone());
         volume.shift_keys(l.start - cut);
         let audio = self.keep_audio(a.clone());
-        let mut s = Sound::new(self.project.new_id(), audio, &a, from + cut);
-        (s.start, s.offset, s.volume) = (from + cut, offset, volume);
+        let mut s = Sound::new(self.project.new_id(), audio, &a, cut);
+        (s.start, s.offset, s.volume) = (cut, offset, volume);
         s.len = (end - cut).min(s.max_len(a.duration())).max(MIN_SOUND);
         // La voix d'une vidéo ne s'éteint pas toute seule.
         s.fade_out = 0.0;
@@ -1705,10 +1608,10 @@ impl Doc {
         let key = s.id;
         self.project.sounds.push(s);
         if keep {
-            let l = self.project.part_mut(part).layer_mut(id);
+            let l = self.scene_mut().layer_mut(id);
             l.and_then(|l| l.take_mut()).into_iter().for_each(|t| t.muted = true);
         } else {
-            (self.scene, self.sel) = (part, Some(id));
+            self.choose_only(id);
             self.delete(0.0);
         }
         self.sel = Some(key);
@@ -1791,19 +1694,7 @@ impl Doc {
         }
     }
 
-    // ------------------------------------------------------------ scènes
-
-    /// Place la scène `id` avant la scène qui occupe la position `to`.
-    pub fn move_scene(&mut self, id: u64, to: usize) {
-        let ss = &mut self.project.scenes;
-        let Some(i) = ss.iter().position(|s| s.id == id) else { return };
-        let to = to.min(ss.len());
-        let s = ss.remove(i);
-        let j = if to > i { to - 1 } else { to };
-        ss.insert(j, s);
-        self.scene = j;
-        self.sel = None;
-    }
+    // ------------------------------------------------------------ modèles
 
     fn template(&self, i: usize) -> Project {
         let mut p = (templates::ALL[i].build)(self.aspect());
@@ -1811,27 +1702,15 @@ impl Doc {
         p
     }
 
-    /// Ajoute les scènes d'un template à la position `at`.
-    pub fn add_template(&mut self, i: usize, at: usize) {
-        let other = self.template(i);
-        self.project.insert_from(other, at);
-        self.scene = at;
+    /// Pose un modèle à l'instant `t`, au-dessus de tout ce qui s'y trouve. Ceux qui sont faits pour laissent voir la
+    /// vidéo qui passe dessous. Rend l'instant où il finit.
+    pub fn lay_template(&mut self, i: usize, t: f64) -> f64 {
+        let film = templates::ALL[i].group == templates::ON_FILM && self.project.on_film(t);
+        let ids = self.project.lay(self.template(i), t, film);
         self.sel = None;
-    }
-
-    /// Vrai si ce modèle est fait pour une vidéo, et qu'il y en a une assez longue autour de l'instant `lt`.
-    pub fn lands(&self, i: usize, lt: f64) -> bool {
-        templates::ALL[i].group == templates::ON_FILM && self.project.lands(self.scene, lt, self.template(i).duration()).is_some()
-    }
-
-    /// Pose un modèle sur la vidéo de la scène affichée, qui continue dessous. Faux, sans rien changer, s'il ne peut pas.
-    pub fn lay_template(&mut self, i: usize, lt: f64) -> bool {
-        if !self.lands(i, lt) {
-            return false;
-        }
-        let Some(at) = self.project.lay(self.template(i), self.scene, lt) else { return false };
-        (self.scene, self.sel) = (at, None);
-        true
+        let end = self.span(&ids).map_or(t, |s| s.1);
+        self.choose_many(ids);
+        end
     }
 
     pub fn aspect(&self) -> Aspect {
@@ -1842,33 +1721,6 @@ impl Doc {
             Aspect::Tall
         } else {
             Aspect::Square
-        }
-    }
-
-    pub fn add_scene(&mut self, at: usize) {
-        let back = self.scene().background.clone();
-        let id = self.project.new_id();
-        let name = format!("Scène {}", self.project.scenes.len() + 1);
-        self.project.scenes.insert(at, Scene::new(id, &name, 3.0, back));
-        self.scene = at;
-        self.sel = None;
-    }
-
-    pub fn duplicate_scene(&mut self, i: usize) {
-        let s = self.project.clone_scene(i);
-        self.project.scenes.insert(i + 1, s);
-        self.scene = i + 1;
-        self.sel = None;
-    }
-
-    pub fn delete_scene(&mut self, i: usize) {
-        if self.project.scenes.len() > 1 {
-            self.project.scenes.remove(i);
-            if self.scene > i {
-                self.scene -= 1;
-            }
-            self.sel = None;
-            self.tidy();
         }
     }
 }
@@ -1986,7 +1838,19 @@ mod tests {
     use motion_core::scene::covers;
 
     fn doc() -> Doc {
-        Doc::new(Project::blank(Aspect::Tall), None)
+        Doc::new(Project::fresh(Aspect::Tall), None)
+    }
+
+    /// Un film de cette taille et de cette durée, avec une forme cachée qui la tient.
+    fn film(w: u32, h: u32, long: f64) -> Doc {
+        let mut p = Project::fresh(Aspect::Wide);
+        p.set_size(w, h);
+        let id = p.new_id();
+        let mut l = Layer::new(id, "durée", Kind::Shape(ShapeProps::new(ShapeKind::Rect, 9.0, 9.0)), 0.0, long);
+        l.visible = false;
+        p.scenes[0].layers.push(l);
+        p.scenes[0].duration = long;
+        Doc::new(p, None)
     }
 
     fn model(name: &str) -> Project {
@@ -2083,27 +1947,14 @@ mod tests {
         let b = d.insert(Element::Text, None, 0.0);
         let c = d.insert(Element::Shape(ShapeKind::Rect), None, 0.0);
         assert_eq!(names(&d), [c, b, a]);
-        d.move_layer(a, 0);
+        (d.sel = Some(a), d.stack(true, true));
         assert_eq!(names(&d), [a, c, b]);
-        d.move_layer(a, 3);
+        (d.sel = Some(a), d.stack(false, true));
         assert_eq!(names(&d), [c, b, a]);
-        d.move_layer(c, 2);
+        (d.sel = Some(c), d.stack(false, false));
         assert_eq!(names(&d), [b, c, a]);
-        d.move_layer(b, 0);
-        d.move_layer(b, 1);
-        assert_eq!(names(&d), [b, c, a], "déposer un calque à sa place ne change rien");
-    }
-
-    #[test]
-    fn scenes_are_reordered_and_the_moved_one_stays_open() {
-        let mut d = Doc::new(reel(), None);
-        let ids: Vec<u64> = d.project.scenes.iter().map(|s| s.id).collect();
-        d.move_scene(ids[0], 3);
-        let now: Vec<u64> = d.project.scenes.iter().map(|s| s.id).collect();
-        assert_eq!(now[..3], [ids[1], ids[2], ids[0]]);
-        assert_eq!(d.scene, 2);
-        d.move_scene(ids[4], 0);
-        assert_eq!(d.project.scenes[0].id, ids[4]);
+        (d.sel = Some(b), d.stack(true, true));
+        assert_eq!(names(&d), [b, c, a], "déjà devant, il y reste");
     }
 
     #[test]
@@ -2271,8 +2122,7 @@ mod tests {
     #[test]
     fn a_name_lands_in_the_corner_for_five_seconds() {
         for (w, h) in [(1920, 1080), (1080, 1920), (1080, 1080)] {
-            let mut d = Doc::new(Project::empty("p", w, h), None);
-            d.project.scenes.push(Scene::new(900, "s", 20.0, Fill::solid(Color::BLACK)));
+            let mut d = film(w, h, 20.0);
             for (style, name) in BannerStyle::ALL {
                 let id = d.insert(Element::Banner(style), None, 3.0);
                 let l = d.scene().layer(id).unwrap();
@@ -2289,16 +2139,15 @@ mod tests {
     }
 
     #[test]
-    fn a_name_dropped_near_an_edge_stays_whole_and_a_late_one_starts_earlier() {
-        let mut d = Doc::new(Project::empty("p", 1920, 1080), None);
-        d.project.scenes.push(Scene::new(900, "s", 6.0, Fill::solid(Color::BLACK)));
+    fn a_name_dropped_near_an_edge_stays_whole_even_at_the_end_of_the_film() {
+        let mut d = film(1920, 1080, 6.0);
         for (x, y) in [(5.0, 1075.0), (1915.0, 1075.0), (1915.0, 4.0), (960.0, 540.0)] {
             let id = d.insert(Element::Banner(BannerStyle::Boxes), Some(vec2(x, y)), 5.9);
             let l = d.scene().layer(id).unwrap();
             let (a, p) = (motion_core::scene::content_area(l, 2.0), l.pos.v);
             assert!(p.x + a.x0 > 20.0 && p.x + a.x1 < 1900.0 && p.y + a.y0 > 20.0 && p.y + a.y1 < 1060.0, "{x} {y} {p:?} {a:?}");
             assert_eq!(banner(&d, id).right, x > 1300.0);
-            assert!(l.len() >= 2.4 && l.end <= 6.0, "{} {}", l.start, l.end);
+            assert!(l.start == 5.9 && (l.len() - 5.0).abs() < 1e-6, "{} {}", l.start, l.end);
         }
         // Retourné, il reste à la même place.
         let id = d.sel.unwrap();
@@ -2314,8 +2163,7 @@ mod tests {
 
     #[test]
     fn an_image_dropped_on_a_name_becomes_its_logo() {
-        let mut d = Doc::new(Project::empty("p", 1920, 1080), None);
-        d.project.scenes.push(Scene::new(900, "s", 6.0, Fill::solid(Color::BLACK)));
+        let mut d = film(1920, 1080, 6.0);
         let id = d.insert(Element::Banner(BannerStyle::Line), None, 0.0);
         assert!(d.scene().layer(id).unwrap().shadow.is_some());
         if let Kind::Banner(b) = &mut d.layer_mut().unwrap().kind {
@@ -2418,9 +2266,7 @@ mod tests {
 
     #[test]
     fn the_sound_of_a_clip_lives_apart_from_its_images() {
-        let mut d = Doc::new(Project::empty("essai", 1920, 1080), None);
-        d.project.scenes.push(Scene::new(1, "Scène", 12.0, Fill::solid(Color::BLACK)));
-        d.project.next_id = 2;
+        let mut d = film(1920, 1080, 12.0);
         let v = video("iphone.mov");
         let id = d.import(Media::Video(v.clone()), None, None, 0.0);
         d.scene_mut().duration = 12.0;
@@ -2455,45 +2301,46 @@ mod tests {
     }
 
     #[test]
-    fn a_model_made_for_a_film_is_laid_on_it_and_undone_at_once() {
-        let mut d = Doc::new(Project::empty("essai", 1920, 1080), None);
-        d.project.scenes.push(Scene::new(1, "Scène", 12.0, Fill::solid(Color::BLACK)));
-        d.project.next_id = 2;
-        let theme = templates::ALL.iter().position(|t| t.name == "Thème de l'année").unwrap();
-        let plain = templates::ALL.iter().position(|t| t.name == "Stop").unwrap();
-        // Sans vidéo, il ne se pose pas.
-        assert!(!d.lands(theme, 3.0) && !d.lay_template(theme, 3.0));
+    fn a_model_is_laid_as_layers_above_what_is_there_and_undone_at_once() {
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
+        let of = |name: &str| templates::ALL.iter().position(|t| t.name == name).unwrap();
+        let (theme, plain) = (of("Thème de l'année"), of("Stop"));
         let id = d.import(Media::Video(video("ecran.mkv")), None, None, 0.0);
         let long = d.project.videos.values().next().unwrap().duration;
-        let l = d.project.scenes[0].layers.iter_mut().find(|l| l.id == id).unwrap();
         // Un film de douze secondes qui remplit l'image.
+        let l = d.layer_mut().unwrap();
         let Kind::Image(i) = &mut l.kind else { panic!() };
         i.size = vec2(1920.0, 1080.0).into();
         i.video.as_mut().unwrap().speed = long / 12.0;
-        (l.start, l.end, d.project.scenes[0].duration) = (0.0, 12.0, 12.0);
+        l.end = 12.0;
+        d.tidy();
         d.commit();
         let before = d.project.clone();
-        assert!(d.lands(theme, 3.0) && !d.lands(plain, 3.0), "seuls les modèles faits pour ça se posent");
-        assert!(d.lay_template(theme, 3.0));
-        assert_eq!((d.project.scenes.len(), d.scene, d.sel), (3, 1, None));
-        assert!((d.project.duration() - 12.0).abs() < 1e-6);
-        assert!(d.scene().layers.iter().any(|l| l.take().is_some()) && !d.project.sounds.is_empty());
-        d.commit();
-        d.undo();
-        assert!(d.project == before);
-        // Trop court pour lui à partir de la fin : il remonte ; trop court tout court : il refuse.
-        assert!(d.lands(theme, 11.5));
-        let s = &mut d.project.scenes[0];
-        (s.duration, s.layers[0].end) = (4.0, 4.0);
-        assert!(!d.lay_template(theme, 1.0) && d.project.scenes.len() == 1);
+        for (i, seen) in [(theme, true), (plain, false)] {
+            let end = d.lay_template(i, 3.0);
+            d.tidy();
+            assert!(end > 3.5 && d.project.scenes.len() == 1 && d.project.duration() == end.max(12.0));
+            // La vidéo n'est ni coupée ni déplacée ; un modèle qui a son fond la cache, un modèle fait pour elle non.
+            assert_eq!(d.span_of(id), Some((0.0, 12.0)));
+            let ground = |l: &&Layer| matches!(l.kind, Kind::Ground) && l.start >= 3.0;
+            assert_eq!(d.scene().layers.iter().find(ground).is_none(), seen);
+            // Ses calques sont choisis ensemble, et liés.
+            let one = d.chosen()[0];
+            assert!(d.many() && !d.crowd() && d.project.linked(one).len() > 1);
+            d.commit();
+            d.undo();
+            assert!(d.project == before);
+        }
     }
 
     #[test]
-    fn a_video_in_an_empty_scene_gives_it_its_duration() {
+    fn a_video_in_an_empty_film_gives_it_its_duration() {
         let mut d = doc();
         assert!(d.scene().layers.is_empty());
         let v = video("ecran.mkv");
         let id = d.import(Media::Video(v.clone()), None, None, 0.0);
+        d.settle_new(id, 0.0);
+        d.tidy();
         let l = d.scene().layer(id).unwrap().clone();
         assert!((d.scene().duration - v.duration).abs() < 1e-6 && (l.end - v.duration).abs() < 1e-6 && l.start == 0.0);
         assert_eq!((l.name.as_str(), d.sel), ("ecran", Some(id)));
@@ -2506,16 +2353,15 @@ mod tests {
 
     #[test]
     fn a_video_shaped_like_the_project_goes_behind_the_titles() {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         let back = d.insert(Element::Shape(ShapeKind::Rect), None, 0.0);
         let Kind::Shape(s) = &mut d.layer_mut().unwrap().kind else { panic!() };
         s.size = vec2(1920.0, 1080.0).into();
         let title = d.insert(Element::Title, None, 0.0);
-        let before = d.scene().duration;
         let id = d.import(Media::Video(video("ecran.mkv")), None, Some(vec2(10.0, 10.0)), 0.0);
         assert_eq!(names(&d), [title, id, back]);
         let l = d.layer().unwrap();
-        assert!(covers(&d.project, l, 0.0) && l.end == before && d.scene().duration == before);
+        assert!(covers(&d.project, l, 0.0));
         // Une vidéo d'un autre format se pose devant.
         let tall = d.import(Media::Video(video("telephone.mp4")), None, None, 0.0);
         assert_eq!(names(&d), [tall, title, id, back]);
@@ -2550,14 +2396,13 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_can_take_the_length_of_what_is_left_of_a_video() {
+    fn a_film_lasts_until_the_end_of_its_last_clip() {
         let mut d = doc();
-        d.insert(Element::Title, None, 0.0);
         let v = video("ecran.mkv");
         let id = d.import(Media::Video(v.clone()), None, None, 0.0);
         let l = d.scene_mut().layer_mut(id).unwrap();
-        (l.start, l.take_mut().unwrap().from) = (0.5, 0.25);
-        d.fit_scene();
+        (l.start, l.end, l.take_mut().unwrap().from) = (0.5, 0.5 + v.duration - 0.25, 0.25);
+        d.tidy();
         let want = 0.5 + v.duration - 0.25;
         assert!((d.scene().duration - want).abs() < 1e-6, "{} {want}", d.scene().duration);
         assert!((d.layer().unwrap().end - want).abs() < 1e-6);
@@ -2580,7 +2425,7 @@ mod tests {
         let b = d.layer_mut().unwrap().split(2.0, 99).unwrap();
         d.scene_mut().layers.push(b);
         d.set_speed(id, 0.25);
-        d.fit_scene();
+        d.tidy();
         let bar = |d: &Doc, id| d.scene().layer(id).map(|l| (l.start, l.end)).unwrap();
         assert_eq!((bar(&d, id), bar(&d, 99), d.scene().duration), ((0.0, 4.0), (4.0, 5.5), 5.5));
         d.undo();
@@ -2616,9 +2461,9 @@ mod tests {
         // Un autre mouvement garde la force, et l'image hors de la barre ne compte pas.
         assert_eq!(d.apply(id, action, 0.1), None);
         assert!((ramp(&d).at - 1.0).abs() < 1e-9 && ramp(&d).force == 0.9);
-        d.fit_scene();
+        d.tidy();
         let l = d.layer().unwrap().clone();
-        assert!((d.scene().duration - l.end).abs() < 1e-6);
+        assert!((d.scene().duration - l.end.max(5.0)).abs() < 1e-6);
         // La vidéo ralentie autrement garde son mouvement, et la barre suit.
         d.set_speed(id, 2.0);
         assert!((d.layer().unwrap().len() * 2.0 - l.len()).abs() < 1e-6);
@@ -2664,28 +2509,15 @@ mod tests {
     }
 
     #[test]
-    fn copy_paste_works_across_scenes() {
+    fn a_pasted_photo_keeps_its_picture() {
         let mut d = Doc::new(reel(), None);
         d.sel = d.scene().layers.iter().find(|l| matches!(l.kind, Kind::Image(_))).map(|l| l.id);
         d.copy(0.0);
-        d.scene = 1;
         let n = d.scene().layers.len();
         d.paste(0.0);
         assert_eq!(d.scene().layers.len(), n + 1);
         let Kind::Image(i) = &d.layer().unwrap().kind else { panic!() };
         assert!(d.project.assets.contains_key(&i.asset));
-    }
-
-    #[test]
-    fn the_last_scene_cannot_be_deleted_and_undo_never_loses_the_selection_bounds() {
-        let mut d = doc();
-        d.delete_scene(0);
-        assert_eq!(d.project.scenes.len(), 1);
-        d.add_scene(1);
-        d.commit();
-        assert_eq!(d.scene, 1);
-        d.undo();
-        assert_eq!((d.scene, d.project.scenes.len()), (0, 1));
     }
 
     #[test]
@@ -2721,16 +2553,15 @@ mod tests {
 
     #[test]
     fn sounds_are_cut_and_pasted_on_the_time_of_the_whole_video() {
-        let mut d = doc();
-        d.add_scene(1);
-        // Musique de 12 s sur une vidéo de 5 + 3 s, coupée une seconde après le début de la scène 2.
+        let mut d = film(1080, 1920, 8.0);
+        // Musique de 12 s sur une vidéo de 8 s.
         d.add_sound(noise(12.0), None, 0.0);
-        d.split(1.0);
+        d.split(6.0);
         let ends: Vec<_> = d.project.sounds.iter().map(|s| (s.start, s.end())).collect();
         assert_eq!(ends, [(0.0, 6.0), (6.0, 12.0)]);
         assert_eq!(d.sound_end(&d.project.sounds[1]), 8.0);
         d.copy(0.0);
-        d.paste(0.5);
+        d.paste(5.5);
         assert_eq!(d.sound().unwrap().start, 5.5);
         // Le fichier n'est rangé qu'une fois dans le projet.
         assert_eq!(d.project.audios.len(), 1);
@@ -2738,9 +2569,10 @@ mod tests {
 
     #[test]
     fn a_voice_laid_first_keeps_its_length_and_films_follow_each_other_under_it() {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
-        let id = d.add_sound(noise(21.0), None, 0.0);
-        assert!(d.make_room_for(id) && (d.project.duration() - 21.0).abs() < 1e-6);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
+        d.add_sound(noise(21.0), None, 0.0);
+        d.tidy();
+        assert!((d.project.duration() - 21.0).abs() < 1e-6);
         // Une vidéo plus courte se range dessous, sans rien retirer à la voix.
         let v = video("ecran.mkv");
         let (long, m) = (v.duration, Media::Video(v));
@@ -2758,23 +2590,28 @@ mod tests {
         }
         let end = d.scene().layers.iter().map(|l| l.end).fold(0.0, f64::max);
         assert!((d.project.duration() - end).abs() < 1e-6 && d.project.scenes.len() == 1);
+        // Sans son, la première vidéo donne sa durée au projet, et la suite l'allonge.
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         assert_eq!(d.chain(&m), None);
-        // Sans son, la première vidéo donne toujours sa durée au projet, et la suite est une autre scène.
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
-        d.import(m.clone(), None, None, 0.0);
-        assert!((d.project.duration() - long).abs() < 1e-6 && d.chain(&m).is_none());
+        let first = d.import(m.clone(), None, None, 0.0);
+        d.settle_new(first, 0.0);
+        d.tidy();
+        assert!((d.project.duration() - long).abs() < 1e-6);
         // Un son ajouté à une vidéo déjà montée ne l'allonge pas.
         let id = d.add_sound(noise(21.0), None, 0.0);
-        assert!(!d.make_room_for(id) && (d.project.duration() - long).abs() < 1e-6);
+        d.tidy();
+        assert!(d.has(id) && (d.project.duration() - long).abs() < 1e-6);
     }
 
     #[test]
     fn a_looped_sound_follows_the_length_of_the_video() {
         let mut d = doc();
+        let l = d.insert(Element::Title, None, 0.0);
         let id = d.add_sound(noise(1.0), None, 0.0);
         d.loop_sound(id, true);
         assert_eq!(d.sound_end(d.sound().unwrap()), 5.0);
-        d.add_scene(1);
+        d.scene_mut().layer_mut(l).unwrap().end = 8.0;
+        d.tidy();
         d.sel = Some(id);
         assert_eq!(d.sound_end(d.sound().unwrap()), 8.0);
         d.loop_sound(id, false);
@@ -2785,7 +2622,6 @@ mod tests {
     fn aligning_on_the_beat_is_undone_in_one_go() {
         let mut d = doc();
         d.insert(Element::Title, None, 1.1);
-        d.add_scene(1);
         let id = d.add_sound(noise(12.0), None, 0.0);
         d.sound_mut(id).unwrap().beat = Some(motion_core::Beat { bpm: 100.0, first: 0.1 });
         d.commit();
@@ -2793,7 +2629,7 @@ mod tests {
         assert!(d.project.sync(id).unwrap());
         d.tidy();
         d.commit();
-        assert!((d.project.scenes[0].duration - 4.9).abs() < 1e-6 && d.project.scenes[0].layers[0].start != 1.1);
+        assert!(d.project.scenes[0].layers[0].start != 1.1);
         d.undo();
         assert!(d.project == before);
     }
@@ -2849,7 +2685,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_of_a_layer_or_a_scene_have_their_own_sound() {
+    fn copies_of_a_layer_have_their_own_sound() {
         let mut d = doc();
         let l = d.insert(Element::Title, None, 1.0);
         cue_on(&mut d, Sfx::Pop, Some(Hook::Enter(l)), 0.0);
@@ -2859,13 +2695,12 @@ mod tests {
         assert_eq!(d.project.sounds.len(), 4);
         d.sel = Some(l);
         d.copy(0.0);
-        d.duplicate_scene(0);
-        assert_eq!(d.project.sounds.len(), 8);
         d.paste(0.0);
-        assert_eq!(d.project.sounds.len(), 10);
+        assert_eq!(d.project.sounds.len(), 6);
         // Chaque fichier n'est rangé qu'une fois.
         assert_eq!(d.project.audios.len(), 2);
-        d.delete_scene(1);
+        d.delete(0.0);
+        d.tidy();
         assert_eq!(d.project.sounds.len(), 4);
         // Collé dans un autre projet, le calque garde ses sons.
         let mut e = doc();
@@ -2881,6 +2716,7 @@ mod tests {
         let l = d.insert(Element::Title, None, 1.0);
         cue_on(&mut d, Sfx::Pop, Some(Hook::Enter(l)), 0.0);
         cue_on(&mut d, Sfx::Whip, Some(Hook::Exit(l)), 0.0);
+        d.tidy();
         let before: Vec<_> = d.project.sounds.iter().map(|s| s.struck().unwrap()).collect();
         d.sel = Some(l);
         d.split(3.0);
@@ -2952,7 +2788,7 @@ mod tests {
 
     #[test]
     fn the_playhead_trims_and_brings_what_is_chosen() {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         d.scene_mut().duration = 10.0;
         let id = d.insert(Element::Title, None, 1.0);
         d.sel = Some(id);
@@ -2999,7 +2835,7 @@ mod tests {
 
     #[test]
     fn key_images_are_visited_and_softened() {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         let id = d.insert(Element::Title, None, 1.0);
         d.sel = Some(id);
         assert!(!d.has_keys() && !d.soften(1.0, 0.04));
@@ -3018,7 +2854,7 @@ mod tests {
 
     #[test]
     fn a_layer_climbs_and_goes_down_the_pile() {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         let ids: Vec<u64> = (0..3).map(|_| d.insert(Element::Title, None, 0.0)).collect();
         let order = |d: &Doc| -> Vec<usize> { d.scene().layers.iter().filter_map(|l| ids.iter().position(|i| *i == l.id)).collect() };
         d.sel = Some(ids[0]);

@@ -15,7 +15,8 @@ use motion_core::follow::{self, resolve};
 use motion_core::geom::{Box2, Proj};
 use motion_core::scene::{content_area, covers, layer_proj};
 use motion_core::video::For;
-use motion_core::{CutMode, FillMode, Hook, Kind, Layer, Pose, Project, Scene, Source, WHOLE, vec2 as v2};
+use motion_core::templates;
+use motion_core::{CutMode, FillMode, Hook, Kind, Layer, Pose, Project, Source, vec2 as v2};
 use std::sync::Arc;
 
 type P = (f32, f32);
@@ -68,7 +69,7 @@ impl State {
 struct Cam {
     canvas: Rect,
     k: f32,
-    /// Grossissement dû à l'avancée lente de la caméra de la scène.
+    /// Grossissement dû à l'avancée lente de la caméra.
     drift: f32,
     /// Du plan d'un calque à l'image, et retour, quand la caméra se déplace.
     plane: Option<(Proj, Proj)>,
@@ -115,16 +116,9 @@ impl Cam {
         self.plane.is_none_or(|p| pts.iter().all(|q| p.0.faces(q.0, q.1)))
     }
 
-    /// La même, pour la partie du film de rang `i`, à la tête de lecture.
-    fn over(self, p: &Project, time: f64, i: usize) -> Cam {
-        let s = p.part(i);
-        let lt = time - p.scene_start(i);
-        Cam { drift: 1.0 + s.drift * (lt / s.duration.max(0.01)) as f32, ..self }
-    }
-
-    /// La même, pour un calque que la caméra de la scène approche. Rien s'il est derrière elle.
-    fn on(self, p: &Project, l: &Layer, lt: f64) -> Option<Cam> {
-        let z = p.lens(p.part(p.part_of(l.id)?), l, lt)?;
+    /// La même, pour un calque que filme une caméra. Rien s'il est derrière elle.
+    fn on(self, p: &Project, l: &Layer, t: f64) -> Option<Cam> {
+        let z = p.lens(&p.scenes[0], l, t)?;
         if z.eye.is_none() {
             return Some(Cam { drift: self.drift * z.zoom, ..self });
         }
@@ -138,20 +132,6 @@ impl Cam {
     }
 }
 
-/// Une partie du film à l'écran : son rang, l'instant où elle en est et comment on la voit.
-#[derive(Clone, Copy)]
-struct Sheet {
-    part: usize,
-    lt: f64,
-    cam: Cam,
-}
-
-/// Ce que montre la tête de lecture, du plus proche au plus lointain : ce qui passe sur tout le film, puis la scène.
-fn sheets(p: &Project, time: f64, cam: Cam) -> Vec<Sheet> {
-    let all = p.whole.iter().map(|_| WHOLE).chain(p.locate(time).map(|l| l.0));
-    all.map(|part| Sheet { part, lt: time - p.scene_start(part), cam: cam.over(p, time, part) }).collect()
-}
-
 /// Un calque sous la souris, l'endroit de son plan qu'elle vise et le grossissement de ce plan.
 struct Under<'a> {
     l: &'a Layer,
@@ -163,21 +143,12 @@ struct Under<'a> {
 
 /// Calques visibles à cet instant sous un point de l'écran, du plus proche au plus lointain.
 fn beneath(p: &Project, time: f64, cam: Cam, at: Pos2) -> impl Iterator<Item = Under<'_>> {
-    let sheets = sheets(p, time, cam);
-    // Dans l'ordre du dessin : la scène, avec ce que tout le film fait passer sous ses calques, puis le reste du film.
-    let mut all: Vec<(Sheet, &Scene, &Layer)> = Vec::new();
-    let whole = sheets.iter().find(|s| s.part == WHOLE).map(|w| (*w, p.part(WHOLE)));
-    for sheet in sheets.iter().filter(|s| s.part != WHOLE) {
-        let s = p.part(sheet.part);
-        all.extend(s.order().into_iter().map(|i| (*sheet, s, &s.layers[i])));
-        for ((n, at), (w, film)) in p.slots(sheet.part).into_iter().rev().zip(std::iter::repeat(whole).flatten()) {
-            all.insert(at, (w, film, &film.layers[n]));
-        }
-    }
-    all.extend(whole.iter().flat_map(|(w, s)| s.layers.iter().filter(|l| !l.low).map(|l| (*w, *s, l))));
-    all.into_iter().rev().filter_map(move |(Sheet { lt, cam, .. }, s, l)| {
-        let z = p.lens(s, l, lt).filter(|_| l.active_at(lt) && !matches!(l.kind, Kind::Pass(_)))?;
-        Some(Under { l, lt, cam, at: z.under(cam.from_screen(at), p.center()), zoom: z.zoom })
+    let s = &p.scenes[0];
+    // Dans l'ordre du dessin.
+    let all: Vec<&Layer> = s.order(time).into_iter().map(|i| &s.layers[i]).collect();
+    all.into_iter().rev().filter_map(move |l| {
+        let z = p.lens(s, l, time).filter(|_| l.active_at(time) && !l.is_tool())?;
+        Some(Under { l, lt: time, cam, at: z.under(cam.from_screen(at), p.center()), zoom: z.zoom })
     })
 }
 
@@ -375,14 +346,14 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
         }
     }
     p.rect_filled(canvas.expand(1.0), 0, Color32::BLACK);
-    if app.doc.project.scenes[app.shown()].background.mode == FillMode::None {
+    if app.doc.project.scenes[0].background.mode == FillMode::None {
         checker(&p, canvas, 12.0);
     }
     if let Some(t) = &app.stage.tex {
         p.image(t.id(), canvas, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
 
-    let cam = Cam { canvas, k, drift: 1.0, plane: None, mag: 1.0, w, h }.over(&app.doc.project, app.time, app.doc.scene);
+    let cam = Cam { canvas, k, drift: 1.0, plane: None, mag: 1.0, w, h };
     app.stage.view = Some(cam);
 
     waiting(app, cam, &p);
@@ -405,7 +376,7 @@ fn canvas(app: &mut App, ui: &mut Ui, area: Rect) {
 
 /// La caméra est choisie : la souris la conduit. Un clic sur un calque le choisit.
 fn drive(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) {
-    let lt = app.scene_time();
+    let lt = app.time;
     p.rect_stroke(cam.canvas, 0, Stroke::new(1.5, CAMERA_LIGHT), StrokeKind::Outside);
     if resp.drag_started() {
         app.stage.grab = match () {
@@ -479,18 +450,14 @@ fn steer(from: Pose, tool: Tool, d: Vec2, cam: Cam) -> Pose {
 
 /// Avance un peu : un cran de molette.
 fn push(app: &mut App, by: f32) {
-    let p = app.doc.pose(app.scene_time()).pushed(by);
+    let p = app.doc.pose(app.time).pushed(by);
     app.steer(p);
 }
 
 /// Dit sur l'image quels fonds sont en train de partir.
 fn waiting(app: &App, cam: Cam, p: &Painter) {
-    sheets(&app.doc.project, app.time, cam).into_iter().for_each(|s| wait(app, s, p));
-}
-
-fn wait(app: &App, Sheet { part, lt, cam }: Sheet, p: &Painter) {
-    let d = &app.doc.project;
-    let scene = d.part(part);
+    let (d, lt) = (&app.doc.project, app.time);
+    let scene = &d.scenes[0];
     for l in scene.layers.iter().filter(|l| l.active_at(lt)) {
         let Kind::Image(i) = &l.kind else { continue };
         if i.cut.mode != CutMode::Auto {
@@ -583,7 +550,7 @@ fn loupe(app: &App, p: &Painter, cam: Cam, at: Pos2) {
 /// Choix de l'objet à suivre : un clic dessus y pose le point. Vrai tant qu'on choisit.
 fn aiming(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bool {
     let Some(id) = app.stage.aim else { return false };
-    let lt = app.scene_time();
+    let lt = app.time;
     if app.doc.sel != Some(id) || app.play.is_some() || app.doc.layer().is_none_or(|l| !l.active_at(lt)) {
         app.stage.aim = None;
         return false;
@@ -606,7 +573,7 @@ fn aiming(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> boo
 /// Choix du sujet à garder au milieu : l'image se montre en entier, un clic dessus suffit. Vrai tant qu'on choisit.
 fn starring(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bool {
     let Some((id, fix)) = app.stage.star else { return false };
-    let lt = app.scene_time();
+    let lt = app.time;
     if app.doc.sel != Some(id) || app.play.is_some() || app.doc.layer().is_none_or(|l| !l.active_at(lt)) {
         app.stage.star = None;
         return false;
@@ -634,7 +601,7 @@ fn starring(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> b
 /// Pipette : la couleur sous la souris devient celle du fond à retirer. Vrai tant qu'on choisit.
 fn picking(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bool {
     let Some(id) = app.stage.pick else { return false };
-    let lt = app.scene_time();
+    let lt = app.time;
     let key = |l: &&Layer| matches!(&l.kind, Kind::Image(i) if i.cut.mode == CutMode::Key);
     let Some(l) = app.doc.scene().layer(id).filter(key).filter(|l| app.doc.sel == Some(id) && l.active_at(lt)) else {
         app.stage.pick = None;
@@ -669,14 +636,11 @@ fn picking(app: &mut App, ui: &Ui, resp: &Response, cam: Cam, p: &Painter) -> bo
 
 /// Dépôt depuis la bibliothèque. Renvoie vrai tant qu'un objet survole l'image.
 fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
-    let ok = |d: &Drag| !matches!(d, Drag::Scene(_));
-    let Some((item, at)) = hovering(ui, area).filter(|(d, _)| ok(d)) else {
+    let ok = |_: &Drag| true;
+    let Some((item, at)) = hovering(ui, area) else {
         return files(app, ui, cam, p);
     };
-    if !item.targets_layer() && !item.is_sound() {
-        app.land();
-    }
-    let lt = app.scene_time();
+    let lt = app.time;
     let at_p = cam.from_screen(at);
     if item.is_sound() {
         let target = layer_at(app, at);
@@ -698,12 +662,11 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
         }
     } else if matches!(item, Drag::Camera(_)) {
         frame_hint(p, cam.canvas, &item.label());
-    } else if let Drag::Pass(k) = item {
-        app.doc.aim_pass(k, app.time);
-        let to = app.doc.near_joint(k, app.scene_time()).map_or(NO_CUT.into(), |j| capital(&joint_name(j)));
+    } else if let Drag::Pass(_) = item {
+        let to = app.doc.near_cut(app.time).map_or(NO_CUT.into(), |t| capital(&joint_name(t)));
         frame_hint(p, cam.canvas, &to);
     } else if let Drag::Template(i) = item {
-        frame_hint(p, cam.canvas, if app.doc.lands(i, lt) { "Poser sur la vidéo" } else { "Ajouter après cette scène" });
+        frame_hint(p, cam.canvas, if templates::ALL[i].group == templates::ON_FILM && app.doc.project.on_film(lt) { "Poser sur la vidéo" } else { "Poser à la tête de lecture" });
     } else {
         p.rect_stroke(cam.canvas, 0, Stroke::new(2.5, LIME), StrokeKind::Outside);
     }
@@ -730,9 +693,8 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
 /// Montre le calque visé, avec une étiquette.
 fn aim(app: &App, cam: Cam, p: &Painter, l: &Layer, s: &str) {
     let d = &app.doc.project;
-    let Some(part) = d.part_of(l.id) else { return };
-    let lt = app.time - d.scene_start(part);
-    let Some(cam) = cam.over(d, app.time, part).on(d, l, lt) else { return };
+    let lt = app.time;
+    let Some(cam) = cam.on(d, l, lt) else { return };
     let pts = cam.outline(quad(&app.doc.project, l, lt - l.start).pts);
     let Some(top) = pts.iter().copied().min_by(|a, b| a.y.total_cmp(&b.y)) else { return };
     p.add(Shape::convex_polygon(pts, LIME.gamma_multiply(0.18), Stroke::new(2.5, LIME)));
@@ -746,7 +708,7 @@ fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
     let path = f.path.clone().unwrap_or_default();
     // Windows ne dit rien de la souris pendant ce geste : on regarde de nous-mêmes.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
-    let over = file_pos(ui.ctx()).filter(|_| !is_project(&path)).and_then(|at| app.timeline.spot(&app.doc.project, at));
+    let over = file_pos(ui.ctx()).filter(|_| !is_project(&path)).and_then(|at| app.timeline.spot(at));
     if app.over_mine(ui.ctx()) || over.is_some() {
         return true;
     }
@@ -819,7 +781,7 @@ fn along(v: P, axis: P) -> f32 {
 }
 
 fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) {
-    let lt = app.scene_time();
+    let lt = app.time;
     // Tant qu'un geste n'a pas commencé, c'est l'endroit où l'on a appuyé qui compte :
     // une souris rapide a déjà quitté la poignée quand le geste est reconnu.
     let down = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.primary_down()));
@@ -829,15 +791,15 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
 
     // Contour et poignées du calque choisi.
     let whole = cam;
-    let sel = app.doc.layer().filter(|l| l.active_at(lt) && !matches!(l.kind, Kind::Pass(_))).and_then(|l| Some((l.clone(), cam.on(&app.doc.project, l, lt)?)));
+    let sel = app.doc.layer().filter(|l| l.active_at(lt) && !l.is_tool()).and_then(|l| Some((l.clone(), cam.on(&app.doc.project, l, lt)?)));
     // La souris tient un calque dans son plan à lui, même quand la caméra le grossit.
     let cam = sel.as_ref().map_or(whole, |s| s.1);
     let sel = sel.map(|s| s.0);
     for id in app.doc.flock().into_iter().filter(|id| Some(*id) != app.doc.sel) {
         let p_ = &app.doc.project;
-        let Some((i, l)) = p_.part_of(id).zip(p_.layer(id)) else { continue };
-        let at = app.time - p_.scene_start(i);
-        if l.active_at(at) && let Some(own) = whole.over(p_, app.time, i).on(p_, l, at) {
+        let Some(l) = p_.layer(id).filter(|l| !l.is_tool()) else { continue };
+        let at = lt;
+        if l.active_at(at) && let Some(own) = whole.on(p_, l, at) {
             p.add(Shape::closed_line(own.outline(quad(p_, l, at - l.start).pts), Stroke::new(1.5, LIME.gamma_multiply(0.75))));
         }
     }
@@ -974,10 +936,9 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     let under = if on_words { words.as_ref().map(|s| s.id) } else { under };
     if over.is_none()
         && app.stage.grab.is_none()
-        && let Some((i, l)) = under.and_then(|id| Some((app.doc.project.part_of(id)?, app.doc.project.layer(id)?)))
+        && let Some(l) = under.and_then(|id| app.doc.project.layer(id))
         && app.doc.sel != under
-        && let lt = app.time - app.doc.project.scene_start(i)
-        && let Some(own) = whole.over(&app.doc.project, app.time, i).on(&app.doc.project, l, lt)
+        && let Some(own) = whole.on(&app.doc.project, l, lt)
     {
         let c = own.outline(quad(&app.doc.project, l, lt - l.start).pts);
         p.add(Shape::closed_line(c, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.7))));
@@ -1002,7 +963,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
                 Some(id) if app.doc.crowd() && app.doc.has(id) => app.doc.lead(id),
                 other => app.doc.choose(other),
             }
-            let (whole, lt) = (whole.over(&app.doc.project, app.time, app.doc.scene), app.scene_time());
+            let (whole, lt) = (whole, app.time);
             app.doc.layer().and_then(|l| {
                 let own = whole.on(&app.doc.project, l, lt)?;
                 Some(hold(&app.doc.project, l, lt - l.start, own.from_screen(m), own.px(3.0)))
@@ -1019,7 +980,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
         && !place_words(app, still, still.from_screen(m), shift, p)
     {
         // Le calque a pu être choisi par ce geste.
-        let (whole, lt) = (whole.over(&app.doc.project, app.time, app.doc.scene), app.scene_time());
+        let (whole, lt) = (whole, app.time);
         let own = app.doc.layer().and_then(|l| whole.on(&app.doc.project, l, lt)).unwrap_or(whole);
         drag(app, resp, own, own.from_screen(m), lt, shift, p);
     }
@@ -1091,7 +1052,7 @@ fn snap(app: &App, lt: f64, area: Box2, d: P, cam: Cam) -> (P, Vec<(bool, f32)>)
         (xs, ys) = (vec![w / 2.0], vec![h / 2.0]);
     }
     let deep = xs.len() == 1;
-    let flat = |l: &&Layer| !deep && !matches!(l.kind, Kind::Pass(_)) && !(app.doc.travels() && app.doc.scene().depth_of(l).is_some());
+    let flat = |l: &&Layer| !deep && !l.is_whole() && !(app.doc.travels() && app.doc.scene().depth_of(l).is_some());
     for l in app.doc.scene().layers.iter().filter(|l| l.active_at(lt) && Some(l.id) != app.doc.sel).filter(flat) {
         let q = quad(&app.doc.project, l, lt - l.start);
         if !covers(&app.doc.project, l, lt - l.start) {
@@ -1255,15 +1216,16 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     if app.doc.crowd() {
         return group::menu(app, ui);
     }
+    if app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Camera(_))) {
+        return super::camera::menu(app, ui);
+    }
     let link = group::link_act(app);
     ui.set_min_width(170.0);
     let Some(id) = app.doc.sel else { return };
-    let n = app.doc.scene().layers.len();
-    let t = app.scene_time();
+    let t = app.time;
     let ctx = ui.ctx().clone();
     let take = app.doc.layer().and_then(|l| l.take()).cloned();
     let (shown, locked) = app.doc.layer().map_or((true, false), |l| (l.visible, l.locked));
-    let fits = app.doc.film_end().is_some();
     let asset = app.doc.layer().and_then(|l| if let Kind::Image(i) = &l.kind { Some(i.asset) } else { None });
     let better = super::care::offer(app, asset.unwrap_or(0));
     let speaks = app.doc.video().is_some_and(|v| v.has_sound());
@@ -1303,15 +1265,12 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
             item("Séparer le son", &mut |a| a.take_sound(id, true, None));
             item("Garder seulement le son", &mut |a| a.take_sound(id, false, None));
         }
-        if fits {
-            item("Adapter la scène à la vidéo", &mut |a| a.doc.fit_scene());
-        }
     }
     item(&say("Renommer (Entrée)"), &mut |a| a.timeline.rename(&a.doc));
     item(if shown { "Masquer" } else { "Afficher" }, &mut |a| a.doc.layer_mut().into_iter().for_each(|l| l.visible = !shown));
     item(if locked { "Déverrouiller" } else { "Verrouiller" }, &mut |a| a.doc.layer_mut().into_iter().for_each(|l| l.locked = !locked));
-    item("Mettre au premier plan", &mut |a| a.doc.move_layer(id, 0));
-    item("Mettre à l'arrière-plan", &mut |a| a.doc.move_layer(id, n));
+    item("Mettre au premier plan", &mut |a| a.doc.stack(true, true));
+    item("Mettre à l'arrière-plan", &mut |a| a.doc.stack(false, true));
     item("Supprimer", &mut |a| a.doc.delete(t));
 }
 
@@ -1409,7 +1368,7 @@ mod tests {
     fn screen_and_project_positions_are_inverse_of_each_other() {
         let canvas = Rect::from_min_size(pos2(120.0, 40.0), vec2(270.0, 480.0));
         let flat = Cam { canvas, k: 0.25, drift: 1.04, plane: None, mag: 1.0, w: 1080.0, h: 1920.0 };
-        let mut d = Doc::new(Project::blank(Aspect::Tall), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Tall), None);
         d.insert(Element::Title, None, 0.0);
         d.film(None).unwrap();
         d.put_pose(0.0, Pose { x: 0.1, z: 0.2, ..Pose::around(30.0, 10.0) });
@@ -1427,7 +1386,7 @@ mod tests {
     fn what_the_hand_holds_follows_it() {
         let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0));
         let cam = Cam { canvas, k: 0.5, drift: 1.0, plane: None, mag: 1.0, w: 1920.0, h: 1080.0 };
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         let id = d.insert(Element::Title, None, 0.0);
         d.film(None).unwrap();
         d.scene_mut().layer_mut(id).unwrap().away = 0.0;
@@ -1453,48 +1412,29 @@ mod tests {
     }
 
     #[test]
-    fn what_covers_the_whole_film_is_picked_before_the_scene() {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
-        d.scene_mut().layers.clear();
-        d.scene_mut().duration = 2.0;
-        let id = d.project.new_id();
-        d.project.scenes.push(Scene::new(id, "deux", 2.0, motion_core::Fill::solid(motion_core::Color::WHITE)));
+    fn each_layer_is_picked_on_its_own_stretch_of_the_film() {
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         let under = d.insert(Element::Shape(ShapeKind::Rect), Some(v2(960.0, 540.0)), 0.0);
         let logo = d.insert(Element::Shape(ShapeKind::Ellipse), Some(v2(960.0, 540.0)), 0.0);
         d.absorb();
         d.move_clip(logo, 1.0, Some(1));
-        let at = |t: f64| hit(&d.project, t, plain(&d), pos2(960.0, 540.0), 0.0);
-        assert_eq!([0.5, 1.5, 2.5, 3.5].map(at), [Some(under), Some(logo), Some(logo), None]);
-        // Son cadre se compte depuis le début de la vidéo, pas de la scène.
-        assert_eq!(sheets(&d.project, 2.5, plain(&d)).iter().map(|s| (s.part, s.lt)).collect::<Vec<_>>(), [(WHOLE, 2.5), (1, 0.5)]);
-    }
-
-    #[test]
-    fn what_goes_under_the_scenes_is_picked_after_what_covers_it() {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
-        d.scene_mut().layers.clear();
-        d.scene_mut().duration = 2.0;
-        let id = d.project.new_id();
-        d.project.scenes.push(Scene::new(id, "deux", 2.0, motion_core::Fill::solid(motion_core::Color::WHITE)));
-        let long = d.insert(Element::Shape(ShapeKind::Rect), Some(v2(960.0, 540.0)), 0.0);
-        let logo = d.insert(Element::Shape(ShapeKind::Ellipse), Some(v2(960.0, 540.0)), 0.0);
-        d.absorb();
-        d.stretch_clip(long, motion_core::captions::Edge::End, 4.0);
-        let at = |t: f64| hit(&d.project, t, plain(&d), pos2(960.0, 540.0), 0.0);
-        assert_eq!([0.5, 3.0].map(at), [Some(logo), Some(long)]);
-        d.move_clip(logo, 0.0, None);
-        assert_eq!(hit(&d.project, 0.5, plain(&d), pos2(960.0, 540.0), 0.0), Some(long));
+        let at = |d: &Doc, t: f64| hit(&d.project, t, plain(d), pos2(960.0, 540.0), 0.0);
+        assert_eq!([0.5, 1.5, 5.5, 6.5].map(|t| at(&d, t)), [Some(under), Some(logo), Some(logo), None]);
+        d.move_clip(logo, 1.0, None);
+        assert_eq!([0.5, 1.5, 5.5].map(|t| at(&d, t)), [Some(under), Some(under), Some(logo)]);
+        // Une caméra ne s'attrape pas sur l'image.
+        d.film(None).unwrap();
+        assert_eq!(at(&d, 1.5), Some(under));
     }
 
     #[test]
     fn the_front_layer_is_picked_and_backgrounds_come_last() {
-        let mut d = Doc::new(Project::blank(Aspect::Tall), None);
-        d.scene_mut().layers.clear();
+        let mut d = Doc::new(Project::fresh(Aspect::Tall), None);
         let a = d.insert(Element::Shape(ShapeKind::Rect), Some(v2(540.0, 960.0)), 0.0);
         let b = d.insert(Element::Shape(ShapeKind::Ellipse), Some(v2(600.0, 960.0)), 0.0);
         let bg = d.insert(Element::Decor(DecorStyle::Rays), None, 0.0);
         // Même ramené devant, un décor plein écran laisse la priorité à ce qui est dessous.
-        d.move_layer(bg, 0);
+        (d.sel = Some(bg), d.stack(true, true));
         let at = |x: f32, y: f32| hit(&d.project, 0.5, plain(&d), pos2(x, y), 0.0);
         assert_eq!(at(600.0, 960.0), Some(b));
         assert_eq!(at(320.0, 960.0), Some(a));
@@ -1503,12 +1443,13 @@ mod tests {
 
     #[test]
     fn a_card_is_picked_where_the_camera_shows_it() {
-        let mut d = Doc::new(Project::blank(Aspect::Wide), None);
-        d.scene_mut().layers.clear();
+        let mut d = Doc::new(Project::fresh(Aspect::Wide), None);
         let photo = || Media::Image(std::sync::Arc::new(motion_core::Asset::plain(motion_core::tiny_skia::Pixmap::new(300, 200).unwrap())));
         let near = d.import(photo(), None, None, 0.0);
         let far = d.import(photo(), None, None, 0.0);
-        d.scene_mut().travel = 4.0;
+        let cam = d.film_at(0.0, None).unwrap();
+        d.choose(Some(cam));
+        *d.travel_mut().unwrap() = 4.0;
         for (id, x, depth) in [(near, 1160.0, 0.1), (far, 960.0, 0.6)] {
             let l = d.scene_mut().layer_mut(id).unwrap();
             (l.pos, l.depth) = (v2(x, 540.0).into(), Some(depth));
@@ -1517,23 +1458,22 @@ mod tests {
         }
         let at = |d: &Doc, t: f64, x: f32| hit(&d.project, t, plain(d), pos2(x, 540.0), 0.0);
         // La plus proche passe devant, même si l'autre est au-dessus dans la liste.
-        let t = d.scene().reached(0.1);
+        let t = d.filming().unwrap().filming().unwrap().reached(0.1);
         assert_eq!((at(&d, t, 1160.0), at(&d, t, 1020.0)), (Some(near), Some(near)));
         // Elle grossit en s'écartant du milieu : elle répond là où on la voit, plus là où elle était.
         let l = d.scene().layer(near).unwrap();
-        let t = d.scene().reached(0.2);
+        let t = d.filming().unwrap().filming().unwrap().reached(0.2);
         let z = d.project.lens(d.scene(), l, t).unwrap().zoom;
         let edge = 960.0 + (1160.0 + 150.0 - 960.0) * z;
         assert!(z > 1.3 && at(&d, t, edge - 5.0) == Some(near) && at(&d, t, edge + 5.0).is_none());
         // Une fois derrière la caméra, elle ne gêne plus.
-        let t = d.scene().passed(0.1).unwrap() + 0.1;
+        let t = d.filming().unwrap().filming().unwrap().passed(0.1).unwrap() + 0.1;
         assert_eq!((at(&d, t, 1160.0), at(&d, t, 960.0)), (None, Some(far)));
     }
 
     #[test]
     fn an_effect_finds_the_layer_it_suits_under_the_others() {
-        let mut d = Doc::new(Project::blank(Aspect::Tall), None);
-        d.scene_mut().layers.clear();
+        let mut d = Doc::new(Project::fresh(Aspect::Tall), None);
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../motion-core/tests/videos/images-b.mp4");
         let v = std::sync::Arc::new(motion_core::Video::open(std::path::Path::new(file)).unwrap());
         let film = d.import(Media::Video(v), None, None, 0.0);
@@ -1550,8 +1490,7 @@ mod tests {
 
     #[test]
     fn locked_or_hidden_layers_let_clicks_through() {
-        let mut d = Doc::new(Project::blank(Aspect::Tall), None);
-        d.scene_mut().layers.clear();
+        let mut d = Doc::new(Project::fresh(Aspect::Tall), None);
         d.insert(Element::Shape(ShapeKind::Rect), Some(v2(540.0, 960.0)), 0.0);
         d.layer_mut().unwrap().locked = true;
         assert_eq!(hit(&d.project, 0.5, plain(&d), pos2(540.0, 960.0), 0.0), None);

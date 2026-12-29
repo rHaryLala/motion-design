@@ -169,7 +169,7 @@ impl Project {
     fn speak_shots(&mut self, text: &str, taps: &[f64], sound: Option<u64>) -> Result<(), String> {
         let lines = lines(text);
         if lines.is_empty() {
-            return Err("Écris d'abord ta phrase, une ligne par scène.".into());
+            return Err("Écris d'abord ta phrase, une ligne par plan.".into());
         }
         let moments = moments(&lines, taps);
         self.fit_scenes(lines.len());
