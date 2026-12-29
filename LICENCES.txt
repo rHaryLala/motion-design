@@ -26,6 +26,8 @@ Hetsika contient des composants écrits par d'autres, compilés dans le programm
 - Calcul de ces réseaux : rten, Robert Knight, licences MIT et Apache 2.0. Textes plus bas.
 - Mises à jour, connexion protégée : AWS-LC, licences Apache 2.0, ISC, MIT et BSD. Textes plus bas.
   rustls, ureq et winreg, licence MIT. Texte plus bas, avec leurs auteurs.
+- Calcul sur la carte graphique : wgpu et naga, The gfx-rs developers, licence Apache 2.0. Texte plus bas.
+  Accès au système : windows-rs, Microsoft, et objc2, Mads Marquart, licence Apache 2.0. Texte plus bas.
 - Installateur Windows : NSIS, licence zlib/libpng (https://nsis.sourceforge.io/License).
 - Polices : SIL Open Font License 1.1 (https://openfontlicense.org).
 - Contours des terres : Natural Earth, domaine public.

@@ -364,6 +364,17 @@ Pour que la musique baisse toute seule sous la voix : clique sur la musique, pui
 La musique est rangée dans le projet : tu peux déplacer le fichier d'origine.
 Pour publier ta vidéo, utilise une musique dont tu as les droits.
 
+CARTE GRAPHIQUE OU PROCESSEUR
+Avant d'exporter, clique sur « Régler… » à côté de « Calcul ». Le même réglage est derrière le bouton « ? ».
+- « Automatique » prend la carte graphique si elle convient, sinon le processeur. C'est le réglage de départ.
+- « Carte graphique » la prend toujours. S'il y en a deux, choisis laquelle.
+- « Processeur seulement » ne la touche pas.
+« Comparer sur mon ordinateur » fait deux fois le même petit export et te dit lequel est le plus rapide.
+La carte dessine les photos, les vidéos, les flous, les ombres, et encode la vidéo. Le processeur garde le son, les textes
+et quelques effets : il travaille donc toujours un peu.
+Nvidia, AMD, Intel et Mac conviennent, sans rien installer. Garde seulement le pilote de ta carte à jour.
+Les couleurs sont les mêmes des deux façons. Si la carte s'arrête pendant un export, le processeur le finit.
+
 LE RYTHME
 Quand tu ajoutes une musique, le logiciel cherche son tempo et marque les temps en blanc sur l'onde.
 Clique sur la musique, puis sur « Caler sur le rythme » : les coupes et l'arrivée des calques

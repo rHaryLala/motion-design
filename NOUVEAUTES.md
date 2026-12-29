@@ -2,6 +2,13 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.6.0
+
+- La carte graphique dessine l'aperçu et l'export, et encode la vidéo : Nvidia, AMD, Intel et Mac
+- Le choix est à toi : Automatique, Carte graphique ou Processeur seulement, dans la fenêtre d'export
+- « Comparer sur mon ordinateur » te dit lequel est le plus rapide chez toi
+- Si la carte s'arrête pendant un export, le processeur le finit
+
 ## 1.5.0
 
 - Plus de scènes : une seule timeline, avec seulement des calques sur des pistes
