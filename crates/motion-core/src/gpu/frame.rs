@@ -145,11 +145,12 @@ impl Frame {
         let at = self.submit(&mut n, Some((from, &back, bytes)))?;
         drop(n);
         let slice = back.get().slice(..bytes);
-        let ok = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let said = ok.clone();
-        slice.map_async(wgpu::MapMode::Read, move |r| said.store(r.is_ok(), std::sync::atomic::Ordering::Release));
+        let (say, said) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| _ = say.send(r.is_ok()));
         let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(at), timeout: Some(PATIENCE) });
-        if done.is_err() || !ok.load(std::sync::atomic::Ordering::Acquire) || self.gpu.is_dead() {
+        // La réponse peut être passée par un autre fil, qui attendait sa propre image : elle arrive alors un peu après.
+        let ok = done.is_ok() && said.recv_timeout(PATIENCE).unwrap_or(false);
+        if !ok || self.gpu.is_dead() {
             self.gpu.fail("Elle ne répond plus.".into());
             return None;
         }
