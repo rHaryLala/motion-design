@@ -8,7 +8,7 @@ use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
 use crate::sfx::Sfx;
 use crate::camera::{Make, Move};
-use crate::{Anim, CutMode, Ease, Key};
+use crate::{Anim, CutMode, Ease, Key, List, ListItem, ListStyle};
 use std::sync::{Arc, OnceLock};
 
 mod advert;
@@ -197,7 +197,7 @@ pub const ALL: &[Template] = &[
         name: "Chiffres clés",
         about: "Deux nombres montent jusqu'à leur valeur, à côté de la personne",
         group: ON_FILM,
-        build: |a| one("Chiffres clés", a, advert::figures),
+        build: |a| one("Chiffres clés", a, onfilm::numbers),
     },
     Template {
         name: "Thème de l'année",
@@ -671,7 +671,7 @@ fn scene(p: &mut Project, a: Aspect, i: u32, f: impl Fn(&mut Build, u32)) {
     let mut b = Build { p, s, a, w, h, flat: 0 };
     f(&mut b, i);
     // Le temps de lecture ne change pas : un calque ne prend plus de temps que si un autre arrive encore après lui.
-    let last = b.s.layers.iter().map(|l| l.start + l.enter.map_or(0.0, |m| (m.delay + m.dur) as f64)).fold(0.0, f64::max);
+    let last = b.s.layers.iter().flat_map(|l| std::iter::once(l).chain(l.block().into_iter().flat_map(|b| &b.layers))).map(|l| l.start + l.enter.map_or(0.0, |m| (m.delay + m.dur) as f64)).fold(0.0, f64::max);
     b.s.layers.iter_mut().for_each(|l| flow(l, last));
     // Sauf indication contraire, un calque reste jusqu'à la fin de sa scène.
     let end = b.s.duration;
@@ -819,6 +819,16 @@ impl Build<'_> {
     fn hit(&mut self, s: Sfx, volume: f32, late: f64) {
         let id = self.s.layers.last().unwrap().id;
         self.sound(s, volume, Hook::Enter(id), late);
+    }
+
+    /// Une liste qui se met en page toute seule, avec un bruitage à l'arrivée de chaque ligne.
+    fn list(&mut self, name: &str, list: List, sfx: (Sfx, f32), away: f32) {
+        let (id, end) = (self.p.new_id(), self.s.duration);
+        let l = Layer::of_list(id, name, list, away, (0.0, end), (self.w, self.h), &mut || self.p.new_id());
+        let first: Vec<u64> = l.list().unwrap().items.iter().map(|i| i.ids[0]).collect();
+        first.into_iter().for_each(|id| self.sound(sfx.0, sfx.1, Hook::Enter(id), 0.0));
+        self.s.layers.push(l);
+        self.flat = self.s.layers.len();
     }
 
     /// Bruitage au milieu de la transition qui suit la scène.

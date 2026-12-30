@@ -210,7 +210,6 @@ pub fn words(b: &mut Build, _: u32) {
     film(b, "Mots clés", 9.0, Picture::Baobabs);
     let size = b.by(68.0, 84.0, 60.0);
     let flat = b.h > b.w * 0.9;
-    let (l, r) = b.by((110.0, 575.0), (170.0, 1750.0), (95.0, 565.0));
     let (y0, y1) = b.by((1120.0, 1370.0), (330.0, 610.0), (590.0, 800.0));
     if flat {
         shade(b, Side::Below(y0 - size * 1.1 - b.h * 0.25));
@@ -218,24 +217,24 @@ pub fn words(b: &mut Build, _: u32) {
         shade(b, Side::Left);
         shade(b, Side::Right);
     }
-    let right = if flat { Align::Left } else { Align::Right };
-    let list = [
-        ("Nos joies", l, y0, Align::Left, 0.18),
-        ("Nos peines", r, y0, right, -0.12),
-        ("Nos moments\nde gloire", l, y1, Align::Left, -0.12),
-        ("Nos moments\nde détresse", r, y1, right, 0.18),
-    ];
-    for (i, (s, x, y, align, away)) in list.into_iter().enumerate() {
-        let at = 0.35 + 1.7 * i as f32;
-        let long = 70.0 * size / 78.0;
-        let from = if align == Align::Right { x - long } else { x };
-        rule(b, GOLD, long, from, y - size * 0.95, at);
-        // La première ligne reste à la même distance du filet, qu'il y en ait une ou deux.
-        let low = if s.contains('\n') { size * 0.58 } else { 0.0 };
-        title(b, s, size, Color::WHITE, x, y + low, align, at + 0.15);
-        b.hit(if i == 0 { Sfx::LongWhoosh } else { Sfx::Page }, 0.16, 0.0);
-        b.plane(away);
-    }
+    let items = ["Nos joies", "Nos peines", "Nos moments\nde gloire", "Nos moments\nde détresse"].map(|s| ListItem::new("", s));
+    let top = y0 - size * 0.95;
+    let list = List {
+        style: ListStyle::Words,
+        items: items.into(),
+        zone: b.by([110.0, top, 1000.0, 1480.0], [170.0, top, 1750.0, 900.0], [95.0, top, 985.0, 940.0]),
+        scale: size / 84.0,
+        pitch: y1 - y0,
+        free: b.by(34.0, 500.0, 50.0),
+        accent: GOLD,
+        shade: true,
+        deep: true,
+        at: 0.35,
+        step: 1.7,
+        out: 0.8,
+        ..List::default()
+    };
+    b.list("Mots clés", list, (Sfx::Page, 0.16), 0.0);
     travel(b, b.by(18.0, 28.0, 14.0));
 }
 
@@ -249,32 +248,48 @@ pub fn points(b: &mut Build, _: u32) {
     b.plane(0.12);
     title(b, "Nos résolutions", 78.0 * k, Color::WHITE, x, y + 82.0 * k, Align::Left, 0.35);
     b.plane(-0.08);
-    for (i, s) in ["Prendre soin de sa santé", "Manger autrement", "Prier davantage"].into_iter().enumerate() {
-        let (at, y) = (1.3 + 0.95 * i as f32, y + (196.0 + 92.0 * i as f32) * k);
-        rule(b, Color::WHITE.alpha(70), w, x, y - 46.0 * k, at).name = "Séparation".into();
-        let l = b.text(&(i + 1).to_string(), SERIF, 700, 44.0 * k, GOLD, x, y);
-        tune(l, Align::Left, 0.0, 90.0);
-        l.enter = enter(Preset::Fade, 0.6, at + 0.1);
-        b.hit(Sfx::Page, 0.16, 0.0);
-        let l = b.text(s, SANS, 500, 38.0 * k, Color::WHITE, x + 62.0 * k, y);
-        tune(l, Align::Left, 0.0, w - 70.0 * k);
-        l.shadow = soft(110, 2.0, 16.0);
-        l.enter = Some(Motion::new(Preset::Reveal, 0.8).delay(at + 0.15));
-    }
-    b.plane(0.02);
+    let items = ["Prendre soin de sa santé", "Manger autrement", "Prier davantage"].map(|s| ListItem::new("", s));
+    let list = List {
+        items: items.into(),
+        zone: [x, y + 160.0 * k, x + w, b.by(1480.0, 930.0, 945.0)],
+        scale: k,
+        accent: GOLD,
+        shade: true,
+        at: 1.3,
+        step: 0.95,
+        out: 0.8,
+        ..List::default()
+    };
+    b.list("Points clés", list, (Sfx::Page, 0.16), 0.02);
     travel(b, b.by(-18.0, -28.0, -14.0));
 }
 
 /// Deux chiffres, l'un sous l'autre, du côté libre de l'image.
-pub(super) fn numbers(b: &mut Build, put: impl Fn(&mut Build, usize, f32, f32, f32, Align)) {
+pub fn numbers(b: &mut Build, _: u32) {
     film(b, "Chiffres clés", 6.4, Picture::Church);
     shade(b, b.by(Side::Below(620.0), Side::Right, Side::Below(300.0)));
-    let (x, y, step, size) = b.by((110.0, 1000.0, 270.0, 170.0), (1750.0, 330.0, 280.0, 160.0), (95.0, 580.0, 210.0, 130.0));
-    let align = b.by(Align::Left, Align::Right, Align::Left);
-    for i in 0..2 {
-        put(b, i, x, y + step * i as f32, size, align);
-        b.plane([0.12, -0.06][i]);
-    }
+    let items = [("3X", "Ton premier chiffre clé"), ("95 %", "Ton deuxième chiffre clé")].map(|(n, s)| ListItem::new(n, s));
+    let (zone, pitch, size) = b.by(
+        ([110.0, 915.0, 970.0, 1480.0], 270.0, 170.0),
+        ([1070.0, 250.0, 1750.0, 940.0], 280.0, 160.0),
+        ([95.0, 515.0, 985.0, 950.0], 210.0, 130.0),
+    );
+    let list = List {
+        style: ListStyle::Figures,
+        items: items.into(),
+        zone,
+        scale: size / 160.0,
+        pitch,
+        right: b.a == Aspect::Wide,
+        accent: GOLD,
+        shade: true,
+        deep: true,
+        at: 0.6,
+        step: 0.9,
+        out: 0.8,
+        ..List::default()
+    };
+    b.list("Chiffres clés", list, (Sfx::Click, 0.25), 0.0);
     travel(b, b.by(18.0, -28.0, 14.0));
 }
 
@@ -484,7 +499,8 @@ mod tests {
     fn the_texts_keep_a_margin_and_leave_room_for_captions() {
         let mut out = Vec::new();
         for (t, a) in ALL.iter().filter(|t| t.group == ON_FILM).flat_map(|t| Aspect::ALL.map(|a| (t, a.0))) {
-            let p = (t.build)(a);
+            // Les lignes d'une liste comprises.
+            let p = (t.build)(a).flat().into_owned();
             let (w, h) = (p.width as f32, p.height as f32);
             let low = if a == Aspect::Tall { h * 0.785 } else { h * 0.9 };
             let s = &p.scenes[0];

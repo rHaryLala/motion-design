@@ -2,6 +2,15 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.11.0
+
+- Les listes se mettent en page toutes seules : clique sur la liste, ajoute une ligne, retire-la ou glisse-la pour la ranger, et Hetsika recalcule la place, la taille et les colonnes
+- Colle un texte de plusieurs lignes : chaque ligne devient un point, avec son heure ou son chiffre
+- Dans « Programme », « Points clés », « Mots clés », « Chiffres clés » et « L'année en chiffres », dans les trois formats
+- Les numéros, les séparations, le fil du programme et les bruitages suivent, et le modèle dure plus longtemps s'il y a plus à lire
+- Nouvel élément « Liste » à glisser sur n'importe quelle vidéo, en six styles
+- Corrigé : un projet renommé pendant qu'il s'enregistrait gardait son ancien nom de fichier
+
 ## 1.10.0
 
 - « Enlever le grain », dans l'onglet Effets : une vidéo filmée avec peu de lumière devient nette, sans être lissée, et s'étalonne mieux

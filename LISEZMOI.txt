@@ -118,6 +118,21 @@ Onze modèles sobres, pour une vidéo où quelqu'un parle : « Chiffres clés »
 Ta vidéo et la voix continuent dessous. Une caméra 3D fait glisser les textes devant elle.
 Double-clique sur un texte pour le changer. Pour tout enlever : Ctrl+Z.
 
+LISTES ET MOTS CLÉS
+« Programme », « Points clés », « Mots clés », « Chiffres clés » et « L'année en chiffres » contiennent une liste
+qui se met en page toute seule. Clique dessus : ses lignes s'affichent à droite.
+- Double-clique sur une ligne dans l'image pour l'écrire. Entrée passe à la ligne suivante.
+- « + Ajouter une ligne » en ajoute une, ✕ la retire, les six points à gauche la glissent plus haut ou plus bas.
+- Colle un texte de plusieurs lignes : chaque ligne devient un point, avec son heure ou son chiffre.
+- Maj+Entrée va à la ligne sans créer de nouveau point.
+Hetsika calcule la place, la taille et les colonnes ; les numéros, les traits et les bruitages suivent.
+S'il y a plus à lire, le modèle dure plus longtemps, et ce qui vient après se décale.
+S'il y a vraiment trop de lignes, il te conseille de partager la liste en deux.
+« Style de la liste » change la présentation, la police, les couleurs et la place occupée.
+Onglet « Éléments », « Liste » : la même chose à glisser sur n'importe quelle vidéo.
+« Séparer en calques » (Ctrl+Maj+G) rend chaque texte libre ; la mise en page n'est alors plus automatique.
+Un modèle posé avant la version 1.11 garde ses textes séparés : pose-le de nouveau pour avoir la liste.
+
 RÉUSSIR UNE VIDÉO DE VŒUX
 - Les trois premières secondes : une question, pas un logo. « Question d'ouverture » est faite pour ça.
 - Le nom et la fonction de la personne, dès qu'elle parle : onglet « Éléments », « Bandeaux de nom ».

@@ -163,10 +163,3 @@ pub fn podium(b: &mut Build, _: u32) {
     b.film(Make { force: b.by(0.12, 0.2, 0.14), ..Make::new(Move::Orbit) }, 0.0, &[]);
 }
 
-/// Deux chiffres à côté de la personne qui parle.
-pub fn figures(b: &mut Build, _: u32) {
-    onfilm::numbers(b, |b, i, x, y, size, align| {
-        let (n, about) = [("3X", "Ton premier chiffre clé"), ("95 %", "Ton deuxième chiffre clé")][i];
-        figure(b, n, about, (x, y), size, align, 0.6 + 0.9 * i as f32);
-    });
-}

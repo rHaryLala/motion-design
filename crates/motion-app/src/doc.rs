@@ -125,6 +125,8 @@ pub enum Element {
     Adjust,
     Title,
     Text,
+    /// Des lignes qui se mettent en page toutes seules.
+    List,
     Ticker,
     /// Un titre relié par un trait à un point posé sur un objet.
     Label,
@@ -145,6 +147,7 @@ impl Element {
             Element::Adjust => "Calque d'étalonnage",
             Element::Title => "Titre",
             Element::Text => "Texte",
+            Element::List => "Liste",
             Element::Ticker => "Bandeau défilant",
             Element::Label => "Étiquette",
             Element::Banner(b) => BannerStyle::ALL.iter().find(|x| x.0 == b).unwrap().1,
@@ -694,11 +697,16 @@ impl Doc {
         // Sans fond, c'est du noir ou une vidéo qu'il y a derrière : le blanc s'y lit.
         let ink = self.project.ground_at(if t > 0.0 { t } else { self.now }).map_or(Color::hex(0xFBF4E4), |l| contrast(&l.fill));
         let id = self.project.new_id();
+        if e == Element::List {
+            return self.insert_list(id, at, t, ink);
+        }
         let text = |s: &str, weight, size| Kind::Text(TextProps::new(s, "Inter Tight", weight, size));
         let mut full = false;
         let (kind, fill) = match e {
             Element::Adjust => (Kind::Adjust(Default::default()), Fill::none()),
             Element::Ground => (Kind::Ground, Fill::solid(self.vivid().map_or(Color::hex(0xF1E3C6), |_| Color::hex(0x17130F)))),
+            // Posée plus haut.
+            Element::List => unreachable!(),
             Element::Title => (text("Ton titre", 700, u * 0.13), Fill::solid(ink)),
             Element::Text => (text("Ton texte", 400, u * 0.06), Fill::solid(ink)),
             Element::Ticker => {
@@ -853,6 +861,39 @@ impl Doc {
         } else {
             self.scene_mut().layers.push(l);
         }
+        self.sel = Some(id);
+        id
+    }
+
+    /// Pose une liste au milieu de l'image, ou là où on la lâche, sans la laisser sortir.
+    fn insert_list(&mut self, id: u64, at: Option<Vec2>, t: f64, ink: Color) -> u64 {
+        let (w, h) = (self.project.width as f32, self.project.height as f32);
+        let u = w.min(h);
+        let (zw, zh) = if w > h * 1.2 { (w * 0.5, h * 0.6) } else { (w * 0.8, if h > w { h * 0.4 } else { h * 0.6 }) };
+        let c = at.unwrap_or(vec2(w / 2.0, h / 2.0));
+        let (mx, my) = (w * 0.06, h * 0.07);
+        let (x, y) = ((c.x - zw / 2.0).within(mx, w - mx - zw), (c.y - zh / 2.0).within(my, h - my - zh));
+        let list = List {
+            items: ["Premier point", "Deuxième point", "Troisième point"].map(|s| ListItem::new("", s)).into(),
+            zone: [x, y, x + zw, y + zh],
+            scale: u / 1080.0 * 1.35,
+            middle: true,
+            ink,
+            accent: self.vivid().unwrap_or(Color::hex(0xE4BE66)),
+            shade: self.project.on_film(t),
+            ..List::default()
+        };
+        let long = crate::track::STAY.max(list.need().ceil());
+        let mut next = self.project.next_id;
+        let l = Layer::of_list(id, Element::List.label(), list, 0.0, (t.max(0.0), t.max(0.0) + long), (w, h), &mut || {
+            next += 1;
+            next - 1
+        });
+        self.project.next_id = next;
+        let list = l.list().cloned();
+        self.scene_mut().layers.push(l);
+        // Son cadre serre ce qu'elle montre.
+        list.into_iter().for_each(|l| self.project.set_list(id, l));
         self.sel = Some(id);
         id
     }

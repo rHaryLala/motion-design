@@ -158,7 +158,12 @@ impl App {
 
     fn wrote(&mut self, path: PathBuf, old: Option<PathBuf>, whole: Project) {
         self.home.remember(&path, old.as_deref());
-        self.keep.named = ours(&path, &whole.name).then(|| whole.name.clone());
+        if ours(&path, &whole.name) {
+            self.keep.named = Some(whole.name.clone());
+        } else if self.doc.path.as_ref() != Some(&path) {
+            // Rangé ailleurs, sous un nom choisi : il le garde. Sinon, un nouveau nom était en train de s'écrire.
+            self.keep.named = None;
+        }
         (self.keep.since, self.keep.trouble) = (None, None);
         self.doc.mark_written(path, whole);
         forget_recovery();
@@ -389,6 +394,25 @@ mod tests {
         m.app.leave(Next::Home);
         assert!(!m.app.open && m.app.dialog == Dialog::None);
         assert_eq!(Project::load(&g).unwrap().scenes, work);
+    }
+
+    #[test]
+    fn a_name_saved_while_it_is_typed_still_reaches_the_file() {
+        let mut m = named("Brouillon");
+        m.app.doc.insert(Element::Title, None, 0.0);
+        turn(&mut m);
+        let f = m.app.doc.path.clone().unwrap();
+        // On tape, et l'enregistrement tombe au milieu.
+        m.app.focus_text = true;
+        m.show(vec![], Modifiers::NONE);
+        assert!(m.app.ctx.egui_wants_keyboard_input());
+        m.app.doc.project.name = "Soirée".into();
+        turn(&mut m);
+        assert_eq!(m.app.doc.path, Some(f.clone()));
+        // Fini de taper.
+        m.app.ctx.memory_mut(|m| m.stop_text_input());
+        turn(&mut m);
+        assert!(m.app.doc.path.as_ref().unwrap().ends_with("Soirée.motion") && !f.exists());
     }
 
     #[test]

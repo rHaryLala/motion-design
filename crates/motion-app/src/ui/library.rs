@@ -154,7 +154,7 @@ fn elements(app: &mut App, ui: &mut Ui) {
     ui.add_space(2.0);
     imports(app, ui);
     group(app, ui, templates::GROUPS[0], &[Drag::Element(Element::Logo)]);
-    group(app, ui, "Texte", &[Element::Title, Element::Text, Element::Label, Element::Ticker].map(Drag::Element));
+    group(app, ui, "Texte", &[Element::Title, Element::Text, Element::List, Element::Label, Element::Ticker].map(Drag::Element));
     group(app, ui, "Couleurs", &[Drag::Element(Element::Adjust)]);
     let names: Vec<Drag> = BannerStyle::ALL.iter().map(|b| Drag::Element(Element::Banner(b.0))).collect();
     group(app, ui, "Bandeaux de nom", &names);
@@ -966,7 +966,18 @@ fn demo(item: Drag) -> Project {
                 l.fill = Fill::linear(Color::hex(0xFF5A2A), Color::hex(0xD8F20A), 0.0);
             }
         },
-        Kind::Pass(_) | Kind::Block(_) => {}
+        Kind::Block(_) => {
+            // Des lignes assez grandes pour se lire dans une vignette.
+            let mut list = l.list().unwrap().clone();
+            (list.zone, list.scale) = ([w as f32 * 0.16, h as f32 * 0.1, w as f32 * 0.95, h as f32 * 0.9], h as f32 / 330.0);
+            (list.at, list.step) = (0.0, 0.08);
+            list.items.iter_mut().zip(["Accueil", "Culte", "Repas"]).for_each(|(i, s)| i.text = s.into());
+            let area = [(list.zone[0] + list.zone[2]) / 2.0, (list.zone[1] + list.zone[3]) / 2.0];
+            l.pos.v = motion_core::vec2(area[0], area[1]);
+            l.block_mut().unwrap().pivot = l.pos.v;
+            d.project.set_list(id, list);
+        }
+        Kind::Pass(_) => {}
     }
     if !fixed {
         d.apply(id, item, 0.0);

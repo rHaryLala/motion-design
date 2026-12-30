@@ -24,6 +24,9 @@ pub struct Block {
     pub pivot: Vec2,
     /// Étendue de son contenu depuis ce point : gauche, haut, droite, bas.
     pub area: [f32; 4],
+    /// Il fait lui-même la mise en page de ce qu'il contient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<Box<crate::List>>,
 }
 
 /// Ce que le bloc d'un calque laisse voir de lui. N'existe que le temps du dessin.
@@ -57,10 +60,11 @@ impl Block {
         self.from = if self.from.is_finite() { self.from.clamp(0.0, 36_000.0) } else { 0.0 };
         self.pivot = vec2(fine(self.pivot.x), fine(self.pivot.y));
         self.area = self.area.map(fine);
+        self.list.iter_mut().for_each(|l| l.sanitize());
     }
 
     /// Mesure à nouveau la place que prend son contenu. `p` sert à lire les images.
-    fn measure(&mut self, p: &Project) {
+    pub(crate) fn measure(&mut self, p: &Project) {
         let frame = (p.width as f32, p.height as f32);
         let b = spread(p, &self.layers).unwrap_or(Box2::new(0.0, 0.0, frame.0, frame.1));
         self.area = [b.x0 - self.pivot.x, b.y0 - self.pivot.y, b.x1 - self.pivot.x, b.y1 - self.pivot.y];
@@ -126,6 +130,11 @@ impl Layer {
             b.from = 0.0;
         }
         let (old, new) = (b.long(), b.from + len);
+        if b.list.is_some() {
+            // Une liste s'en va toujours à la fin de son clip.
+            b.layers.iter_mut().for_each(|l| l.end = new);
+            return;
+        }
         if new > old + 1e-9 {
             for l in b.layers.iter_mut().filter(|l| l.end > old - EPS && !matches!(l.kind, Kind::Pass(_))) {
                 l.end = new;
@@ -156,6 +165,13 @@ impl Layer {
         self.each_deep(&mut |l| {
             let id = next();
             pairs.push((std::mem::replace(&mut l.id, id), id));
+        });
+        // Une liste retrouve ses calques sous leurs nouveaux numéros.
+        self.each_deep(&mut |l| {
+            let Some(list) = l.block_mut().and_then(|b| b.list.as_mut()) else { return };
+            for id in list.items.iter_mut().flat_map(|i| &mut i.ids).chain(&mut list.ids) {
+                *id = pairs.iter().find(|p| p.0 == *id).map_or_else(&mut *next, |p| p.1);
+            }
         });
         pairs
     }
@@ -281,7 +297,7 @@ impl Project {
             (l.start, l.end, l.track) = (l.start - start, l.end - start, l.track.map(|t| t - low));
             under |= std::mem::take(&mut l.low);
         }
-        let mut b = Block { layers, from: 0.0, pivot, area: [0.0; 4] };
+        let mut b = Block { layers, from: 0.0, pivot, area: [0.0; 4], list: None };
         b.measure(self);
         let n = 1 + self.every().iter().filter_map(|l| l.block().and(l.name.strip_prefix("Bloc ")?.parse::<u32>().ok())).max().unwrap_or(0);
         let id = self.new_id();

@@ -264,6 +264,8 @@ pub struct App {
     cut_for: Option<Project>,
     /// Demande de placer le curseur dans le champ de texte du calque choisi.
     pub focus_text: bool,
+    /// La ligne de la liste à écrire.
+    pub focus_row: Option<usize>,
     pub ppp: f32,
     toast: Option<Toast>,
     /// Champ de texte dont le menu est ouvert.
@@ -399,6 +401,7 @@ impl App {
             voice: None,
             cut_for: None,
             focus_text: false,
+            focus_row: None,
             ppp: 1.0,
             toast: None,
             field: None,
@@ -450,6 +453,7 @@ impl App {
         self.open = true;
         self.play = None;
         self.rec = false;
+        (self.focus_text, self.focus_row) = (false, None);
         self.stage = Default::default();
         self.timeline = Default::default();
         self.views.clear();
@@ -1463,6 +1467,9 @@ impl App {
         self.doc.tidy();
         self.show_at(t);
         self.write_name(id);
+        if e == Element::List {
+            crate::ui::listing::write(self, id, None);
+        }
         if e == Element::Label {
             let now = self.time;
             match at {

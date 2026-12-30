@@ -1006,6 +1006,8 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
         app.edit_caption(&s, None);
     }
     if let Some(id) = app.doc.layer().filter(|l| resp.double_clicked() && l.block().is_some()).map(|l| l.id) {
+        let row = |l: &Layer, m| l.list_row(whole.on(&app.doc.project, l, app.time)?.from_screen(m), app.time - l.start);
+        app.focus_row = mouse.and_then(|m| row(app.doc.layer()?, m));
         return app.open_block(id);
     }
     if resp.double_clicked() && app.doc.layer().is_some_and(|l| matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_))) {
@@ -1238,6 +1240,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     let better = super::care::offer(app, asset.unwrap_or(0));
     let speaks = app.doc.video().is_some_and(|v| v.has_sound());
     let (block, merge) = (app.doc.layer().is_some_and(|l| l.block().is_some()), app.doc.can_merge());
+    let list = app.doc.layer().is_some_and(|l| l.list().is_some());
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
@@ -1245,8 +1248,8 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
         }
     };
     if block {
-        item("Ouvrir le bloc", &mut |a| a.open_block(id));
-        item(&say("Défusionner (Ctrl+Maj+G)"), &mut |a| a.unmerge());
+        item(if list { "Modifier les lignes" } else { "Ouvrir le bloc" }, &mut |a| a.open_block(id));
+        item(&say(if list { "Séparer en calques (Ctrl+Maj+G)" } else { "Défusionner (Ctrl+Maj+G)" }), &mut |a| a.unmerge());
     }
     if merge {
         item(&say("Fusionner en un bloc (Ctrl+G)"), &mut |a| a.merge());

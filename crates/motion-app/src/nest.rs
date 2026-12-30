@@ -233,6 +233,11 @@ impl App {
         if l.locked {
             return self.fail("Ce bloc est verrouillé");
         }
+        // Une liste s'écrit dans les réglages : elle fait elle-même sa mise en page.
+        if l.list().is_some() {
+            let row = self.focus_row.take();
+            return crate::ui::listing::write(self, id, row);
+        }
         let (from, len) = (l.block().map_or(0.0, |b| b.from), l.len());
         self.play = None;
         self.player.hush();

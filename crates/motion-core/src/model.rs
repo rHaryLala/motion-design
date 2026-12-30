@@ -1400,6 +1400,14 @@ impl Layer {
         }
     }
 
+    /// Le calque dure `by` secondes de plus : les images clés posées à sa fin y restent.
+    pub(crate) fn late_keys(&mut self, old: f64, by: f64) {
+        for prop in Prop::ALL {
+            let p = self.props_mut();
+            with_prop!(p, prop, a => a.keys.iter_mut().filter(|k| k.t > old - 0.06).for_each(|k| k.t += by), ())
+        }
+    }
+
     /// Passage de vidéo montré par ce calque.
     pub fn take(&self) -> Option<&Take> {
         match &self.kind {
@@ -1469,6 +1477,13 @@ impl Layer {
         b.enter = None;
         self.end = t;
         self.exit = None;
+        // La première moitié d'une liste reste entière jusqu'à la coupe.
+        if let Some(b) = self.block_mut()
+            && let Some(l) = &mut b.list
+        {
+            l.out = 0.0;
+            b.layers.iter_mut().for_each(|l| l.exit = None);
+        }
         // Une étiquette coupée ne se redessine pas au milieu.
         if let (Kind::Label(first), Kind::Label(second)) = (&mut self.kind, &mut b.kind) {
             (first.draw_out, second.draw_in) = (0.0, 0.0);
@@ -1513,7 +1528,13 @@ impl Layer {
                 f(&mut b.ink);
             }
             Kind::Pass(t) => t.color.iter_mut().for_each(f),
-            Kind::Block(b) => b.layers.iter_mut().for_each(|l| l.for_each_color(f)),
+            Kind::Block(b) => {
+                if let Some(l) = &mut b.list {
+                    f(&mut l.ink);
+                    f(&mut l.accent);
+                }
+                b.layers.iter_mut().for_each(|l| l.for_each_color(f));
+            }
             Kind::Globe(g) => {
                 f(&mut g.ocean);
                 f(&mut g.grid);
@@ -2500,6 +2521,7 @@ fn refit(l: &mut Layer, (ow, oh): (f32, f32), (nw, nh): (f32, f32)) {
         b.layers.iter_mut().for_each(|l| refit(l, (ow, oh), (nw, nh)));
         b.pivot = vec2((b.pivot.x - ow / 2.0) * k + nw / 2.0, (b.pivot.y - oh / 2.0) * k + nh / 2.0);
         b.area = b.area.map(|v| v * k);
+        b.list.iter_mut().for_each(|l| l.refit(k, vec2(ow / 2.0, oh / 2.0), vec2(nw / 2.0, nh / 2.0)));
         return;
     }
     if let Kind::Label(LabelProps { pin: Some(p), .. }) = &mut l.kind {

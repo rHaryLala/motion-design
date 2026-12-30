@@ -84,6 +84,10 @@ impl Monkey {
             }
         }
         if self.dice.up_to(3) == 0 {
+            self.past.push("liste".into());
+            self.app.insert(crate::doc::Element::List, None);
+        }
+        if self.dice.up_to(3) == 0 {
             self.past.push("étalonnage".into());
             self.app.grade_space(true);
         }

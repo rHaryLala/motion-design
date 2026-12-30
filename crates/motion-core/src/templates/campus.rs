@@ -69,25 +69,20 @@ pub fn program(b: &mut Build, _: u32) {
     boxed(b, "SAMEDI 00 MOIS", BOLD, 900, 50.0 * k, (PAPER, BLUE), x + 4.0, y, 560.0 * k, 104.0 * k, 0.5);
     b.plane(0.0);
     let (x, top, step, k) = b.by((92.0, 780.0, 215.0, 1.12), (960.0, 200.0, 170.0, 1.05), (86.0, 450.0, 128.0, 0.8));
-    let long = step * 4.0;
-    // Le fil descend d'une heure à la suivante.
-    let l = b.shape("Fil", ShapeKind::Rect, 6.0 * k, long, BLUE, x, top + long / 2.0);
-    l.enter = Some(Motion::new(Preset::Wipe, 2.6).dir(Dir::Down).delay(0.7));
-    let list = ["Accueil", "Ouverture et prière", "Conférence", "Repas partagé", "Concert de clôture"];
-    for (i, s) in list.into_iter().enumerate() {
-        let (at, y) = (0.75 + 0.5 * i as f32, top + step * i as f32);
-        let l = b.shape("Repère", ShapeKind::Ellipse, 34.0 * k, 34.0 * k, BLUE, x, y);
-        l.stroke = Some(Stroke { color: PAPER, width: 5.0 * k });
-        l.enter = enter(Preset::Pop, 0.45, at);
-        b.hit(Sfx::Click, 0.3, 0.0);
-        let l = b.text("00 H 00", BIG, 400, 88.0 * k, PAPER, x + 62.0 * k, y + 2.0);
-        tune(l, Align::Left, 10.0, 260.0 * k);
-        l.enter = slide(Preset::Reveal, 0.6, Dir::Up, at + 0.05);
-        let l = b.text(s, BOLD, 700, 46.0 * k, PAPER.alpha(225), x + 325.0 * k, y);
-        tune(l, Align::Left, -10.0, w - x - 325.0 * k - w * 0.055);
-        l.enter = Some(Motion::new(Preset::Slide, 0.8).dir(Dir::Left).amount(0.35).delay(at + 0.12));
-    }
-    b.plane(0.04);
+    let items = ["Accueil", "Ouverture et prière", "Conférence", "Repas partagé", "Concert de clôture"].map(|s| ListItem::new("00 H 00", s));
+    let list = List {
+        style: ListStyle::Program,
+        items: items.into(),
+        zone: [x, top - 52.0 * k, w * 0.945, b.by(1800.0, 985.0, 1015.0)],
+        scale: k,
+        pitch: step,
+        ink: PAPER,
+        accent: BLUE,
+        at: 0.75,
+        step: 0.5,
+        ..List::default()
+    };
+    b.list("Programme", list, (Sfx::Click, 0.3), 0.04);
     b.film(Make { force: b.by(0.1, 0.16, 0.12), ..Make::new(Move::Rise) }, 0.0, &[]);
 }
 
@@ -298,7 +293,6 @@ pub fn life(b: &mut Build, i: u32) {
 
 /// Trois nombres montent, chacun avec sa barre.
 pub fn tally(b: &mut Build, _: u32) {
-    let (w, _) = (b.w, b.h);
     b.scene("L'année en chiffres", 6.0, Fill::solid(DEEP), TransitionKind::Panel, Dir::Up);
     b.s.transition.dur = 0.5;
     night_photo(b, Picture::Gate, Color::hex(0x8DA4F0), Fill::linear(DEEP.alpha(110), DEEP.alpha(220), 90.0));
@@ -311,31 +305,21 @@ pub fn tally(b: &mut Build, _: u32) {
     let l = b.shape("Filet", ShapeKind::Rect, 130.0, 6.0, GOLD, x + 65.0, y + gap);
     l.enter = slide(Preset::Wipe, 0.8, Dir::Right, 0.5);
     b.plane(0.25);
-    let list = [("1 200", "Ton premier chiffre clé", 0.92), ("95 %", "Ton deuxième chiffre clé", 0.78), ("40", "Ton troisième chiffre clé", 0.55)];
-    let wide = b.a == Aspect::Wide;
-    let (top, step, size) = b.by((780.0, 370.0, 180.0), (610.0, 580.0, 184.0), (400.0, 232.0, 108.0));
-    for (i, (n, about, part)) in list.into_iter().enumerate() {
-        let at = 0.8 + 0.45 * i as f32;
-        let (x, y) = if wide { (x + step * i as f32, top) } else { (x, top + step * i as f32) };
-        let long = if wide { 480.0 } else { w - 2.0 * x };
-        let l = b.text(n, SERIF, 700, size, Color::WHITE, x, y);
-        tune(l, Align::Left, 0.0, long);
-        if let Kind::Text(t) = &mut l.kind {
-            t.tally = Some(Tally { at, dur: 1.5 });
-        }
-        l.enter = enter(Preset::Fade, 0.6, at);
-        b.hit(Sfx::Click, 0.25, 0.0);
-        let by = y + size * 0.72;
-        for (name, c, k, d) in [("Fond de barre", Color::WHITE.alpha(40), 1.0, 0.0), ("Barre", BLUE.shade(1.25), part, 0.15)] {
-            let l = b.shape(name, ShapeKind::Rect, long * k, 10.0, c, x + long * k / 2.0, by);
-            round(l, 5.0);
-            l.enter = slide(Preset::Wipe, 1.3, Dir::Right, at + d);
-        }
-        let l = b.text(about, BOLD, 500, b.by(38.0, 34.0, 29.0), SOFT, x, by + size * b.by(0.27, 0.27, 0.3));
-        tune(l, Align::Left, 0.0, long);
-        l.enter = Some(Motion::new(Preset::Slide, 0.8).by(Unit::Word, 0.5).dir(Dir::Up).amount(0.4).delay(at + 0.25));
-        b.plane([0.05, 0.0, -0.05][i]);
-    }
+    let items = [("1 200", "Ton premier chiffre clé"), ("95 %", "Ton deuxième chiffre clé"), ("40", "Ton troisième chiffre clé")];
+    let (top, pitch, size, low) = b.by((780.0, 370.0, 180.0, 1790.0), (610.0, 0.0, 180.0, 960.0), (400.0, 232.0, 108.0, 1020.0));
+    let list = List {
+        style: ListStyle::Bars,
+        items: items.map(|(n, s)| ListItem::new(n, s)).into(),
+        zone: [x, top - size * 0.5, b.by(1000.0, 1770.0, 1016.0), low],
+        scale: size / 180.0,
+        pitch,
+        accent: BLUE.shade(1.25),
+        deep: true,
+        at: 0.8,
+        step: 0.45,
+        ..List::default()
+    };
+    b.list("Chiffres", list, (Sfx::Click, 0.25), 0.0);
     b.film(Make { force: b.by(0.1, 0.16, 0.1), ..Make::new(Move::Rise) }, 0.0, &[]);
     b.cut(Sfx::Whoosh, 0.35);
 }

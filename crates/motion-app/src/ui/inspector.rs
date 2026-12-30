@@ -1,7 +1,7 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de toute la vidéo si rien n'est choisi.
 
 use motion_core::Within;
-use super::{group, camera, captions, film, passage, sounds};
+use super::{group, camera, captions, film, listing, passage, sounds};
 use crate::app::{App, Pick};
 use crate::doc::{Drag, Effect, Element};
 use crate::join::spread;
@@ -81,11 +81,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 return group::panel(app, ui);
             }
             group::linked_line(app, ui);
+            // Ses lignes, avant tout le reste.
+            let list = app.doc.layer().filter(|l| l.list().is_some()).map(|l| l.id);
+            if let Some(id) = list {
+                listing::show(app, ui, Some(&[id]));
+            }
             // Un modèle qu'on vient de poser : ses textes d'abord, tous ensemble.
             if let Some(l) = app.doc.layer().filter(|l| l.text().is_none()) {
-                let ids = app.doc.project.linked(l.id).to_vec();
+                let mut ids = app.doc.project.linked(l.id).to_vec();
+                ids.retain(|id| Some(*id) != list);
                 if ids.len() > 2 {
                     texts(app, ui, Some(&ids));
+                    listing::show(app, ui, Some(&ids));
                 }
             }
             match id {
@@ -157,7 +164,7 @@ fn sought(ui: &Ui) -> Option<Sought> {
     ui.data(|d| d.get_temp(Id::unique(SOUGHT)))
 }
 
-fn label(ui: &mut Ui, s: &str, w: f32) {
+pub(super) fn label(ui: &mut Ui, s: &str, w: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
     let p = ui.painter_at(r);
     if let Some((_, since)) = sought(ui).filter(|x| x.0.contains(&s)) {
@@ -173,7 +180,7 @@ fn label(ui: &mut Ui, s: &str, w: f32) {
     p.text(r.left_center(), Align2::LEFT_CENTER, s, FontId::proportional(12.5), Color32::from_rgb(0xC9, 0xC9, 0xD2));
 }
 
-const LABEL: f32 = 92.0;
+pub(super) const LABEL: f32 = 92.0;
 
 pub(super) fn wide_button(ui: &mut Ui, name: &str) -> bool {
     ui.add(Button::new(name).min_size(vec2(ui.available_width(), 30.0))).clicked()
@@ -468,6 +475,13 @@ fn layer(app: &mut App, ui: &mut Ui) {
         }
         match &mut l.kind {
             Kind::Pass(_) | Kind::Camera(_) | Kind::Ground | Kind::Adjust(_) => {}
+            Kind::Block(b) if b.list.is_some() => {
+                ui.add_space(4.0);
+                if wide_button(ui, &say("Séparer en calques (Ctrl+Maj+G)")) {
+                    act = Some(Act::Unmerge);
+                }
+                ui.label(weak("Chaque texte se place alors à la main ; la mise en page n'est plus automatique.").size(12.0));
+            }
             Kind::Block(b) => {
                 section(ui, "Bloc", |ui| {
                     let n = b.layers.len();
@@ -1381,7 +1395,7 @@ fn weight(w: u16) -> &'static str {
     }
 }
 
-fn font_picker(ui: &mut Ui, font: &mut String) {
+pub(super) fn font_picker(ui: &mut Ui, font: &mut String) {
     let known = fonts().has(font);
     let shown = if known { font.clone() } else { format!("{} (absente)", *font) };
     let w = ui.available_width();
@@ -1743,6 +1757,7 @@ fn film(app: &mut App, ui: &mut Ui) {
     let near = |l: &Layer| l.start < now + NEAR && l.end > now - NEAR;
 
     texts(app, ui, None);
+    listing::show(app, ui, None);
     if app.doc.scene().phrase().is_some() {
         section(ui, "Ma voix", |ui| {
             ui.label(weak("Importe ton enregistrement et écris ta phrase : chaque mot apparaît quand tu le dis.").size(12.0));
