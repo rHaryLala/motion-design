@@ -17,6 +17,7 @@ mod filmed;
 mod hooks;
 mod intros;
 mod journey;
+mod news;
 mod onfilm;
 mod passes;
 mod reel;
@@ -395,6 +396,24 @@ pub const ALL: &[Template] = &[
         about: "Une phrase et son auteur",
         group: "Titres",
         build: |a| one("Citation", a, quote),
+    },
+    Template {
+        name: "Intro journal",
+        about: "Photos froides semées de croix, une rubrique par plan, puis le titre rouge et blanc",
+        group: "News",
+        build: |a| project("Intro journal", a, &[news::shot, news::shot, news::shot, news::shot, news::masthead]),
+    },
+    Template {
+        name: "Mosaïque info",
+        about: "La caméra file d'une photo à l'autre, puis recule sur tout le mur et son titre",
+        group: "News",
+        build: |a| one("Mosaïque info", a, news::mosaic),
+    },
+    Template {
+        name: "Journal papier",
+        about: "Photos sur papier clair, lettres rouges géantes, puis le logo et le titre",
+        group: "News",
+        build: |a| project("Journal papier", a, &[news::strip, news::initials, news::seal]),
     },
     Template {
         name: "Journal du matin",
@@ -1498,15 +1517,17 @@ mod tests {
                         if tp.ticker != 0.0 || tp.size > 300.0 || matches!(l.name.as_str(), "Écho" | "Perforations") {
                             continue;
                         }
-                        let t0 = l.len() * 0.5;
-                        let q = crate::scene::layer_proj(&p, l, t0);
-                        let b = crate::scene::content_area(l, t0).mapped(&q);
-                        assert!(
-                            b.x0 > 5.0 && b.x1 < p.width as f32 - 5.0 && b.y1 < p.height as f32,
-                            "{} {a:?} « {} » {b:?}",
-                            t.name,
-                            tp.text
-                        );
+                        let at = |t: f64| crate::scene::content_area(l, t).mapped(&crate::scene::layer_proj(&p, l, t));
+                        let inside = |t: f64| {
+                            let b = at(t);
+                            b.x0 > 5.0 && b.x1 < p.width as f32 - 5.0 && b.y1 < p.height as f32
+                        };
+                        let half = l.len() * 0.5;
+                        // Une légende qui défile avec sa photo sort de l'image : elle doit y tenir entière à un arrêt.
+                        let xs = || l.pos.keys.iter().map(|k| k.v.x);
+                        let travel = xs().fold(f32::MIN, f32::max) - xs().fold(f32::MAX, f32::min);
+                        let scrolls = travel > p.width as f32 * 0.5 && l.pos.keys.iter().any(|k| inside(k.t));
+                        assert!(inside(half) || scrolls, "{} {a:?} « {} » {:?}", t.name, tp.text, at(half));
                     }
                 }
             }

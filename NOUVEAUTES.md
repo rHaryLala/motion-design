@@ -2,6 +2,12 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.9.1
+
+- Trois intros de journal, dans la famille News : « Intro journal », « Mosaïque info » et « Journal papier »
+- Elles s'ouvrent sur tes rubriques et finissent sur « UAZ INFOS » : photos, mots et couleur se changent
+- « Journal du campus » porte lui aussi le titre « UAZ INFOS »
+
 ## 1.9.0
 
 - Douze nouveaux modèles, dans les trois formats

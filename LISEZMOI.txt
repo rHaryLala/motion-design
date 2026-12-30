@@ -101,6 +101,8 @@ La plupart des modèles Zurcher sont filmés par une caméra : « Événement »
 « 2026 → 2027 » brûle l'année qui finit : les années et le message se changent dans « Textes », à droite.
 « Programme », « Conférence », « Compte à rebours » et « Soirée musicale » annoncent un événement ; « Témoignage », « Vie de campus »
 et « L'année en chiffres » présentent l'université. « Écran de fin » laisse deux cadres vides pour les vidéos que YouTube y ajoute.
+Pour ouvrir ton journal, famille News : « Intro journal » (photos sombres et rapides), « Mosaïque info » (la caméra passe d'une
+photo à l'autre) et « Journal papier » (papier clair, lettres rouges). Le titre « UAZ INFOS » se change comme tout texte.
 « Campus en pop-up » : chaque personne surgit, découpée. Remplace les photos par les tiennes.
 Pour enchaîner plusieurs modèles dans une vidéo : onglet « Modèles », glisse-les sur la timeline.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».

@@ -411,17 +411,17 @@ pub fn wall(b: &mut Build, _: u32) {
     }
     b.plane(-0.3);
     // Le titre : un mot sur l'image, l'autre sur la couleur.
-    let (size, x, bw) = b.by((150.0, 64.0, 366.0), (206.0, 220.0, 536.0), (150.0, 64.0, 366.0));
-    let bx = b.by(1020.0, 1700.0, 1020.0) - bw;
-    let y = mid - b.by(24.0, 26.0, 24.0);
-    let l = b.text("CAMPUS", "Inter Tight", 900, size, Color::WHITE, bx - size * 0.13, y);
+    let (size, x, bw) = b.by((190.0, 64.0, 464.0), (240.0, 220.0, 625.0), (190.0, 64.0, 464.0));
+    let bx = b.by(980.0, 1538.0, 980.0) - bw;
+    let y = mid - b.by(34.0, 40.0, 34.0);
+    let l = b.text("UAZ", "Inter Tight", 900, size, Color::WHITE, bx - size * 0.13, y);
     tune(l, Align::Right, -30.0, bx - x);
     let title = l.id;
     l.enter = letters(Preset::Reveal, 0.55, 0.6);
     b.hit(Sfx::Impact, 0.6, 0.0);
     let l = b.shape("Bloc de couleur", ShapeKind::Rect, bw, size * 1.2, BLUE, bx + bw / 2.0, y);
     l.enter = slide(Preset::Wipe, 0.35, Dir::Right, 0.85);
-    let l = b.text("INFO", "Inter Tight", 900, size, Color::WHITE, bx + bw / 2.0, y);
+    let l = b.text("INFOS", "Inter Tight", 900, size, Color::WHITE, bx + bw / 2.0, y);
     tune(l, Align::Center, -30.0, bw * 0.9);
     l.enter = letters(Preset::Reveal, 0.45, 1.0);
     let l = b.text("L'ACTUALITÉ DE LA SEMAINE", BOLD, 700, b.by(34.0, 36.0, 34.0), Color::WHITE, width / 2.0, mid + b.by(122.0, 146.0, 122.0));
@@ -445,8 +445,8 @@ pub fn story(b: &mut Build, _: u32) {
     b.veil(Fill::linear(BLACK.alpha(0), BLACK.alpha(150), 90.0));
     let (x, y, k) = b.by((60.0, 250.0, 1.0), (96.0, 96.0, 1.0), (54.0, 82.0, 0.9));
     let line = "Inter Tight";
-    boxed(b, "CAMPUS", line, 900, 44.0 * k, (Color::WHITE, BLACK), x, y, 220.0 * k, 66.0 * k, 0.0);
-    boxed(b, "INFO", line, 900, 44.0 * k, (Color::WHITE, BLUE), x + 220.0 * k, y, 136.0 * k, 66.0 * k, 0.15);
+    boxed(b, "UAZ", line, 900, 44.0 * k, (Color::WHITE, BLACK), x, y, 136.0 * k, 66.0 * k, 0.0);
+    boxed(b, "INFOS", line, 900, 44.0 * k, (Color::WHITE, BLUE), x + 136.0 * k, y, 174.0 * k, 66.0 * k, 0.15);
     let mut n = BannerProps::fresh(BannerStyle::Live, width, height);
     (n.name, n.role) = ("Le titre de l'information".into(), "Une phrase qui explique, sur une ligne".into());
     (n.tag, n.ink) = ("À la une".into(), BLACK);
