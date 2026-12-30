@@ -15,7 +15,7 @@ pub enum Page {
     Resolve,
 }
 
-const HINTS: [&str; 25] = [
+const HINTS: [&str; 26] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
@@ -30,6 +30,7 @@ const HINTS: [&str; 25] = [
     "Ralentis ou accélère une vidéo à droite. « Mouvement » la fait freiner sur l'action.",
     "« Supprimer le fond » détoure une photo ou une personne filmée. « Retoucher au pinceau » corrige la découpe ; dans une vidéo, ton trait suit le mouvement.",
     "« Étalonnage », en haut : toute la couleur, en grand. Choisis un style tout prêt, ou règle les roues et les courbes ; « Zones » n'agit que sur un visage, un ciel ou l'arrière-plan.",
+    "« Enlever le grain » : une vidéo filmée avec peu de lumière devient nette, prête à étalonner. « Agrandir en qualité » : une photo ou une vidéo HD garde des contours nets en 4K.",
     "« Stabiliser » : une vidéo filmée à la main ne tremble plus. « Plan fixe » la pose comme sur un trépied.",
     "« Garder au centre » : une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran. Une vidéo large posée en vertical suit alors son sujet.",
     "« Effacer au pinceau » : arrête la vidéo, peins une fois sur une ombre ou un objet, et il disparaît du début à la fin. Marche aussi sur une photo.",
@@ -90,6 +91,7 @@ const PREMIERE: &[Row] = &[
     ("Transitions vidéo", "Onglet « Transitions » : glisse-la sur la coupe entre deux clips."),
     ("Vitesse/Durée, remappage temporel", "« Vitesse » et « Mouvement », dans les réglages de la vidéo."),
     ("Stabilisation de déformation", "L'effet « Stabiliser »."),
+    ("Réduction du bruit vidéo", "L'effet « Enlever le grain »."),
     ("Recadrage automatique", "L'effet « Garder au centre »."),
     ("Audio essentiel : dialogue, réduire le bruit", "« Améliorer la voix », à droite, sur un son ou une vidéo."),
     ("Images clés de volume", "Double-clique sur un son pour poser un point, puis tire-le. Ou le losange à côté de « Volume »."),
@@ -124,6 +126,8 @@ const AFTER: &[Row] = &[
     ("Animateurs de texte", "Une entrée réglée sur « Par : Lettres » ou « Mots »."),
     ("Suivi de mouvement, objet parent", "« Suivre un objet », ou l'élément « Étiquette »."),
     ("Stabilisation de déformation VFX", "L'effet « Stabiliser »."),
+    ("Supprimer le grain", "L'effet « Enlever le grain »."),
+    ("Agrandissement avec maintien des détails", "L'effet « Agrandir en qualité »."),
     ("Remplissage d'après le contenu, tampon", "L'effet « Effacer au pinceau » : un seul coup de pinceau."),
     ("Pinceau Roto", "« Supprimer le fond », puis « Retoucher au pinceau »."),
     ("Calque 3D", "« Bascule 3D » et « Pivot 3D ». Devant une caméra, chaque calque a sa « Profondeur »."),

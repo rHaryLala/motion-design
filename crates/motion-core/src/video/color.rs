@@ -7,10 +7,43 @@ use tiny_skia::Pixmap;
 
 /// Image prête à dessiner : redressée de `turn` quarts de tour, réduite de moitié `shrink` fois.
 pub fn to_rgba(p: &Planes, tint: Tint, turn: u8, shrink: u32) -> Option<Pixmap> {
+    to_rgba_from(p, p.bits, tint, turn, shrink)
+}
+
+/// Même travail pour une image dont les valeurs viennent d'un fichier à `bits` bits.
+pub fn to_rgba_from(p: &Planes, bits: u32, tint: Tint, turn: u8, shrink: u32) -> Option<Pixmap> {
+    let conv = Conv::new(tint, p, bits);
     match &p.data {
-        Data::B8(d) => paint(p, d, tint, turn, shrink),
-        Data::B16(d) => paint(p, d, tint, turn, shrink),
+        Data::B8(d) => paint(p, d, conv, turn, shrink),
+        Data::B16(d) => paint(p, d, conv, turn, shrink),
     }
+}
+
+/// Les mêmes couleurs, dites sans détour. Rien d'indiqué : la haute définition est en BT.709, le reste en BT.601.
+pub fn told(t: Tint, p: &Planes) -> Tint {
+    let known = [1, 5, 6, 9, 10].contains(&t.matrix);
+    Tint { matrix: if known { t.matrix } else if p.w.max(p.h) >= 1280 || p.w.min(p.h) >= 720 { 1 } else { 6 }, ..t }
+}
+
+/// Comment relire ce que donne `from_rgba`.
+pub const SCREEN: Tint = Tint { primaries: 2, transfer: 2, matrix: 1, full: true };
+
+/// Une image de l'écran remise en clarté et couleurs, sur 12 bits.
+pub fn from_rgba(img: &Pixmap) -> Planes {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let (mut y, mut u, mut v) = (Vec::with_capacity(w * h), vec![0f32; cw * ch], vec![0f32; cw * ch]);
+    let mut n = vec![0f32; cw * ch];
+    const ONE: f32 = 4095.0 / 255.0;
+    for (i, c) in img.data().as_chunks::<4>().0.iter().enumerate() {
+        let [r, g, b] = [c[0] as f32, c[1] as f32, c[2] as f32];
+        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        y.push((l * ONE + 0.5) as u16);
+        let k = i / w / 2 * cw + i % w / 2;
+        (u[k] += (b - l) / 1.8556, v[k] += (r - l) / 1.5748, n[k] += 1.0).0
+    }
+    let end = |c: Vec<f32>| c.iter().zip(&n).map(|(c, n)| (c / n * ONE + 2048.5) as u16).collect();
+    Planes { w, h, sub: (1, 1), bits: 12, data: Data::B16([y, end(u), end(v)]) }
 }
 
 /// Une couche de l'image, lue ligne par ligne à la taille voulue : moyenne par carrés pour réduire,
@@ -73,7 +106,7 @@ impl<T: Copy + Into<u32>> Plane<'_, T> {
 /// Lignes redressées d'un coup, pour ne pas sauter dans toute l'image à chaque pixel.
 const BAND: usize = 16;
 
-fn paint<T: Copy + Into<u32>>(p: &Planes, d: &[Vec<T>; 3], tint: Tint, turn: u8, shrink: u32) -> Option<Pixmap> {
+fn paint<T: Copy + Into<u32>>(p: &Planes, d: &[Vec<T>; 3], conv: Conv, turn: u8, shrink: u32) -> Option<Pixmap> {
     let (w, h) = ((p.w >> shrink).max(1), (p.h >> shrink).max(1));
     let (cw, ch) = (p.w.div_ceil(1 << p.sub.0), p.h.div_ceil(1 << p.sub.1));
     let down = shrink as i32;
@@ -84,7 +117,6 @@ fn paint<T: Copy + Into<u32>>(p: &Planes, d: &[Vec<T>; 3], tint: Tint, turn: u8,
     let (ow, oh) = if turn % 2 == 1 { (h, w) } else { (w, h) };
     let mut out = Pixmap::new(ow as u32, oh as u32)?;
     let data: &mut [[u8; 4]] = out.data_mut().as_chunks_mut().0;
-    let conv = Conv::new(tint, p);
     let (mut ry, mut ru, mut rv, mut sum) = (vec![0; w], vec![0; w], vec![0; w], Vec::new());
     let mut band = vec![[0u8; 4]; w * BAND];
     for from in (0..h).step_by(BAND) {
@@ -127,13 +159,10 @@ struct Conv {
 }
 
 impl Conv {
-    fn new(t: Tint, p: &Planes) -> Conv {
-        let (kr, kb) = match t.matrix {
+    fn new(t: Tint, p: &Planes, bits: u32) -> Conv {
+        let (kr, kb) = match told(t, p).matrix {
             1 => (0.2126, 0.0722),
-            5 | 6 => (0.299, 0.114),
             9 | 10 => (0.2627, 0.0593),
-            // Rien d'indiqué : la haute définition est en BT.709, le reste en BT.601.
-            _ if p.w.max(p.h) >= 1280 || p.w.min(p.h) >= 720 => (0.2126, 0.0722),
             _ => (0.299, 0.114),
         };
         let kg = 1.0 - kr - kb;
@@ -143,7 +172,7 @@ impl Conv {
             _ => None,
         };
         // Étendue de la clarté et des couleurs dans le fichier, sur 4096 ; en sortie, 4080 = 255.
-        let one = 4096.0 / (1u32 << p.bits) as f64;
+        let one = 4096.0 / (1u32 << bits) as f64;
         let (black, sy, sc) = if t.full { (0.0, 4096.0 - one, 4096.0 - one) } else { (256.0, 3504.0, 3584.0) };
         let g = |v: f64| (v * 4080.0 * 8192.0).round() as i16;
         let k = [

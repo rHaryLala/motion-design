@@ -224,7 +224,7 @@ fn motion(app: &mut App, ui: &mut Ui) {
 fn effects(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un effet sur un calque. Ses réglages apparaissent ensuite à droite.");
     let group_of = |e: Effect| match e {
-        Effect::Steady | Effect::Center | Effect::Wipe | Effect::Cut => 0,
+        Effect::Neat | Effect::Fine | Effect::Steady | Effect::Center | Effect::Wipe | Effect::Cut => 0,
         Effect::Marker | Effect::Echo => 2,
         Effect::Depth | Effect::Behind | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 3,
         e if e.paces() => 4,
@@ -486,6 +486,8 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         Drag::Camera(m) => m.map_or(super::camera::FREE, |m| Move::ALL.iter().find(|x| x.0 == m).unwrap().2),
         Drag::Pass(k) => super::passage::tip(k),
         Drag::Effect(Effect::Steady) => "Une vidéo filmée à la main ne tremble plus",
+        Drag::Effect(Effect::Neat) => "Une vidéo filmée avec peu de lumière devient nette, sans être lissée",
+        Drag::Effect(Effect::Fine) => "Une petite photo ou une vidéo HD garde des contours nets en 4K",
         Drag::Effect(Effect::Center) => "Une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran",
         Drag::Effect(Effect::Wipe) => "L'ombre d'un drone, un micro, une date : peins dessus, ça disparaît",
         _ => "",
@@ -669,6 +671,49 @@ fn kept(p: Project) -> Project {
     d.project
 }
 
+/// La même photo deux fois : à gauche pleine de grain, ou floue d'avoir été agrandie ; à droite, nette.
+fn halved(mut p: Project, grown: bool) -> Project {
+    let [_, face] = templates::pair();
+    let (w, h) = (p.width as f32, p.height as f32);
+    let src = &face.image;
+    let part = [0.2, 0.05, 0.8, 0.05 + 0.6 * src.width() as f32 / src.height() as f32 * h / w];
+    let (nw, nh) = if grown { (74, 74 * src.height() / src.width()) } else { (360, 360 * src.height() / src.width()) };
+    let mut small = motion_core::tiny_skia::Pixmap::new(nw, nh).unwrap();
+    small.fill(motion_core::tiny_skia::Color::from_rgba8(0x5A, 0x74, 0x96, 255));
+    let fit = motion_core::tiny_skia::Transform::from_scale(nw as f32 / src.width() as f32, nh as f32 / src.height() as f32);
+    let paint = motion_core::tiny_skia::PixmapPaint { quality: motion_core::tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+    small.draw_pixmap(0, 0, src.as_ref(), &paint, fit, None);
+    let mut rough = small.clone();
+    if !grown {
+        let mut seed = 7u32;
+        for c in rough.data_mut().chunks_exact_mut(4) {
+            for v in &mut c[..3] {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *v = (*v as i32 + (seed >> 24) as i32 * 2 / 5 - 51).clamp(0, 255) as u8;
+            }
+        }
+    }
+    for (k, image) in [rough, small].into_iter().enumerate() {
+        let asset = p.keep_asset(Arc::new(motion_core::Asset::plain(image)));
+        let mut i = motion_core::ImageProps::new(asset, motion_core::vec2(w / 2.0, h));
+        let half = (part[0] + part[2]) / 2.0;
+        i.view = Some(if k == 0 { [part[0], part[1], half, part[3]] } else { [half, part[1], part[2], part[3]] });
+        i.look.fine = if grown && k == 1 { 0.8 } else { 0.0 };
+        let mut l = motion_core::Layer::new(10 + k as u64, "photo", Kind::Image(i), 0.0, 9.0);
+        l.pos = motion_core::vec2(w * (0.25 + 0.5 * k as f32), h / 2.0).into();
+        p.scenes[0].layers.push(l);
+    }
+    p.next_id = 20;
+    let mut d = Doc::new(p, None);
+    d.insert(Element::Shape(ShapeKind::Rect), None, 0.0);
+    let l = d.layer_mut().unwrap();
+    if let Kind::Shape(s) = &mut l.kind {
+        s.size = motion_core::vec2(4.0, h).into();
+    }
+    (l.pos, l.fill, l.enter, l.exit) = (motion_core::vec2(w / 2.0, h / 2.0).into(), Fill::solid(Color::WHITE), None, None);
+    d.project
+}
+
 /// Une tache sombre sur un paysage, qui s'en va sous le pinceau.
 fn rubbed(p: Project) -> Project {
     let mut d = Doc::new(p, None);
@@ -828,6 +873,9 @@ fn demo(item: Drag) -> Project {
     }
     if item == Drag::Effect(Effect::Steady) {
         return steadied(p);
+    }
+    if let Drag::Effect(e @ (Effect::Neat | Effect::Fine)) = item {
+        return halved(p, e == Effect::Fine);
     }
     if item == Drag::Effect(Effect::Center) {
         return kept(p);

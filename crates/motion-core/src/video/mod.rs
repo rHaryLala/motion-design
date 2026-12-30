@@ -10,6 +10,7 @@ pub(crate) mod index;
 mod light;
 mod matte;
 mod mkv;
+mod neat;
 pub(crate) mod mp4;
 mod path;
 mod spot;
@@ -32,6 +33,7 @@ pub use wipe::Wiper;
 use crate::audio::Audio;
 use crate::center::Figure;
 use crate::model::Asset;
+use crate::neat::Neat;
 use crate::pace::Paced;
 use crate::ramp::Pace;
 use crate::steady::Calm;
@@ -92,6 +94,7 @@ struct Opened {
     /// Le son aux vitesses utilisées dans le projet.
     paces: Mutex<Vec<Arc<Paced>>>,
     pacing: AtomicBool,
+    neat: Mutex<Washed>,
 }
 
 /// Ce qu'on sait des personnes d'une image.
@@ -151,6 +154,18 @@ struct Pool {
     jumps: usize,
 }
 
+/// D'où vient une image nettoyée : la copie légère ou l'original, réduits de moitié tant de fois.
+type Origin = (bool, u32);
+
+/// Le nettoyage du grain, d'une image à la suivante.
+#[derive(Default)]
+struct Washed {
+    /// Images prêtes à être comparées, les plus récentes à la fin.
+    ready: Vec<(usize, Origin, Arc<neat::Ready>)>,
+    drawn: Vec<(usize, Origin, Neat, Arc<Asset>)>,
+    room: usize,
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -204,6 +219,7 @@ impl Video {
             sound: OnceLock::new(),
             paces: Mutex::default(),
             pacing: AtomicBool::new(false),
+            neat: Mutex::default(),
             index: index.clone(),
         };
         let duration = index.duration;
@@ -266,14 +282,19 @@ impl Video {
 
     /// Même image, sans ce qu'on y efface ni son fond.
     pub fn picture_cut(&self, shot: impl Into<Shot>, scale: f32, cut: &Cut, wipe: Option<&Wipe>) -> Option<Arc<Asset>> {
-        self.held_picture(shot.into(), scale, cut, wipe, None).map(|p| p.0)
+        self.held_picture(shot.into(), scale, cut, None, wipe, None).map(|p| p.0)
+    }
+
+    /// Même image, sans son grain.
+    pub fn picture_neat(&self, shot: impl Into<Shot>, scale: f32, neat: Neat) -> Option<Arc<Asset>> {
+        self.held_picture(shot.into(), scale, &Cut::default(), Some(neat), None, None).map(|p| p.0)
     }
 
     /// Même image, et ce qui la redresse quand la vidéo est stabilisée.
-    pub(crate) fn held_picture(&self, shot: Shot, scale: f32, cut: &Cut, wipe: Option<&Wipe>, calm: Option<&Calm>) -> Option<Laid> {
+    pub(crate) fn held_picture(&self, shot: Shot, scale: f32, cut: &Cut, neat: Option<Neat>, wipe: Option<&Wipe>, calm: Option<&Calm>) -> Option<Laid> {
         let f = self.file.as_ref()?;
         let shrink = (1.0 / scale.max(1e-4)).log2().floor().clamp(0.0, 5.0) as u32;
-        let one = |n: usize| Some((n, f.trim(f.clean(self.exact(f, n, shrink)?, n, wipe), n, 1.0, cut)));
+        let one = |n: usize| Some((n, f.trim(f.clean(self.pure(f, n, shrink, neat)?, n, wipe), n, 1.0, cut)));
         match f.ranks(shot) {
             (a, None) => Some(alone(one(a)?, calm)),
             (a, Some((b, k))) => pair(one(a)?, one(b)?, k, calm),
@@ -282,14 +303,15 @@ impl Video {
 
     /// Même image, prise dans la copie légère si elle est prête ou en préparation.
     pub fn sketch(&self, shot: impl Into<Shot>, scale: f32) -> Option<Arc<Asset>> {
-        self.held_sketch(shot.into(), scale, &Cut::default(), None, None).map(|p| p.0)
+        self.held_sketch(shot.into(), scale, &Cut::default(), None, None, None).map(|p| p.0)
     }
 
-    pub(crate) fn held_sketch(&self, shot: Shot, scale: f32, cut: &Cut, wipe: Option<&Wipe>, calm: Option<&Calm>) -> Option<Laid> {
+    pub(crate) fn held_sketch(&self, shot: Shot, scale: f32, cut: &Cut, neat: Option<Neat>, wipe: Option<&Wipe>, calm: Option<&Calm>) -> Option<Laid> {
         let f = self.file.as_ref()?;
-        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.held_picture(shot, scale, cut, wipe, calm) };
+        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.held_picture(shot, scale, cut, neat, wipe, calm) };
         let one = |n: usize| {
             let (n, a) = l.picture(n)?;
+            let a = neat.and_then(|s| f.neat_light(l, n, scale * self.width as f32 / a.image.width() as f32, s)).unwrap_or(a);
             let small = scale * self.width as f32 / a.image.width() as f32;
             Some((n, f.trim(f.clean(a, n, wipe), n, small, cut)))
         };
@@ -573,6 +595,39 @@ impl Video {
         self.file.as_ref().map(one).unwrap_or_default()
     }
 
+    /// Image de rang `n` prise dans l'original, sans son grain si on le demande.
+    fn pure(&self, f: &Opened, n: usize, shrink: u32, neat: Option<Neat>) -> Option<Arc<Asset>> {
+        let Some(set) = neat.filter(|s| !s.is_idle()) else { return self.exact(f, n, shrink) };
+        let from = (false, shrink);
+        if let Some(a) = f.washed(n, from, set) {
+            return Some(a);
+        }
+        let planes = |m: usize| f.compared(m, from, || Some(neat::Ready::new(&*self.planes(f, m)?, shrink)));
+        let last = f.index.len() - 1;
+        let near: Vec<_> = (n.saturating_sub(neat::REACH)..=(n + neat::REACH).min(last)).filter(|m| f.together(n, *m)).collect();
+        let mut near: Vec<_> = near.into_iter().filter_map(|m| Some((m, planes(m)?))).collect();
+        let me = near.iter().position(|m| m.0 == n)?;
+        let me = near.remove(me).1;
+        let others: Vec<_> = near.into_iter().map(|m| m.1).collect();
+        let p = self.planes(f, n)?;
+        let out = neat::clean(&me, &others, &set, neat::share());
+        let a = Arc::new(Asset::plain(color::to_rgba_from(&out, p.bits, color::told(f.tint, &p), f.index.track.turn, 0)?));
+        f.wash(n, from, set, a.clone());
+        Some(a)
+    }
+
+    /// Image de rang `n`, telle que le fichier la garde.
+    fn planes(&self, f: &Opened, n: usize) -> Option<Arc<Planes>> {
+        let mut pool = lock(&f.pool);
+        let found = guarded(|| pool.fetch(&self.path, &f.index, n));
+        found
+            .map_err(|e| {
+                pool.readers.clear();
+                pool.fault = Some(format!("Vidéo illisible ({}) : {e}.", self.name));
+            })
+            .ok()
+    }
+
     fn exact(&self, f: &Opened, n: usize, shrink: u32) -> Option<Arc<Asset>> {
         let mut pool = lock(&f.pool);
         if let Some(i) = pool.drawn.iter().position(|d| (d.0, d.1) == (n, shrink)) {
@@ -581,15 +636,8 @@ impl Video {
             pool.drawn.push(d);
             return pool.drawn.last().map(|d| d.2.clone());
         }
-        let planes = match guarded(|| pool.fetch(&self.path, &f.index, n)) {
-            Ok(p) => p,
-            Err(e) => {
-                pool.readers.clear();
-                pool.fault = Some(format!("Vidéo illisible ({}) : {e}.", self.name));
-                return None;
-            }
-        };
         drop(pool);
+        let planes = self.planes(f, n)?;
         let asset = Arc::new(Asset::plain(color::to_rgba(&planes, f.tint, f.index.track.turn, shrink)?));
         let mut pool = lock(&f.pool);
         pool.drawn.push((n, shrink, asset.clone()));
@@ -600,12 +648,14 @@ impl Video {
     }
 
     /// Annonce un export qui montrera ces instants, depuis `workers` cœurs à la fois.
-    /// `layers` : passages de cette vidéo visibles ensemble.
-    pub fn expect(&self, shots: impl Iterator<Item = Shot>, workers: usize, layers: usize) {
+    /// `layers` : passages de cette vidéo visibles ensemble. `neat` : leur grain est retiré, avec l'aide des images voisines.
+    pub fn expect(&self, shots: impl Iterator<Item = Shot>, workers: usize, layers: usize, neat: bool) {
         if let Some(f) = &self.file {
-            let set = shots.map(|s| f.ranks(s)).flat_map(|(a, b)| [a, b.map_or(a, |b| b.0)]).collect();
+            let more = if neat { neat::REACH } else { 0 };
+            let set = shots.map(|s| f.ranks(s)).flat_map(|(a, b)| a.saturating_sub(more)..=b.map_or(a, |b| b.0) + more).collect();
             let mut pool = lock(&f.pool);
-            pool.pass = Some((set, workers * 3 * layers.max(1)));
+            pool.pass = Some((set, (workers * 3 + more * 2) * layers.max(1)));
+            lock(&f.neat).room = if neat { (workers * 2 + more * 2 + 1) * layers.max(1) } else { 0 };
             pool.fault = None;
         }
     }
@@ -618,6 +668,7 @@ impl Video {
             pool.kept.clear();
             pool.drawn.clear();
             pool.readers.truncate(1);
+            *lock(&f.neat) = Washed::default();
         }
     }
 
@@ -758,6 +809,74 @@ fn why(e: &str) -> String {
 const FAINT: f32 = 0.04;
 
 impl Opened {
+    /// Image déjà nettoyée.
+    fn washed(&self, n: usize, from: Origin, set: Neat) -> Option<Arc<Asset>> {
+        lock(&self.neat).drawn.iter().find(|d| (d.0, d.1, d.2) == (n, from, set)).map(|d| d.3.clone())
+    }
+
+    fn wash(&self, n: usize, from: Origin, set: Neat, a: Arc<Asset>) {
+        let mut w = lock(&self.neat);
+        w.drawn.push((n, from, set, a));
+        if w.drawn.len() > KEEP {
+            w.drawn.remove(0);
+        }
+    }
+
+    /// Image de rang `n` prête à être comparée, faite une seule fois.
+    fn compared(&self, n: usize, from: Origin, make: impl FnOnce() -> Option<neat::Ready>) -> Option<Arc<neat::Ready>> {
+        let find = |w: &mut Washed| {
+            let i = w.ready.iter().position(|r| (r.0, r.1) == (n, from))?;
+            let r = w.ready.remove(i);
+            w.ready.push(r);
+            w.ready.last().map(|r| r.2.clone())
+        };
+        if let Some(r) = find(&mut lock(&self.neat)) {
+            return Some(r);
+        }
+        let r = Arc::new(make()?);
+        let mut w = lock(&self.neat);
+        w.ready.push((n, from, r.clone()));
+        while w.ready.len() > w.room.max(neat::REACH * 2 + 2) {
+            w.ready.remove(0);
+        }
+        Some(r)
+    }
+
+    /// Vrai si ces deux images se suivent sans trou : au-delà d'un arrêt, il n'y a plus rien à comparer.
+    fn together(&self, a: usize, b: usize) -> bool {
+        let gap = (self.index.pts(a) - self.index.pts(b)).abs();
+        gap < self.index.usual * (a.abs_diff(b) as f64 + 1.5)
+    }
+
+    /// Image de la copie légère, sans son grain.
+    fn neat_light(&self, l: &Arc<Light>, n: usize, scale: f32, set: Neat) -> Option<Arc<Asset>> {
+        if set.is_idle() {
+            return None;
+        }
+        // Nettoyée à la taille où elle se montre.
+        let from = (true, (1.0 / scale.max(1e-4)).log2().round().clamp(0.0, 3.0) as u32);
+        if let Some(a) = self.washed(n, from, set) {
+            return Some(a);
+        }
+        // Moins de voisines que pour l'export : l'aperçu doit suivre la lecture.
+        let mut others = Vec::new();
+        let get = |m: usize| {
+            self.compared(m, from, || {
+                let (found, a) = l.picture(m)?;
+                (found == m).then(|| neat::Ready::new(&color::from_rgba(&a.image), from.1))
+            })
+        };
+        let me = get(n)?;
+        let (before, after) = l.beside(n);
+        for m in [before, after].into_iter().flatten().filter(|m| self.together(n, *m)) {
+            others.extend(get(m));
+        }
+        let out = neat::clean(&me, &others, &set, neat::share());
+        let a = Arc::new(Asset::plain(color::to_rgba(&out, color::SCREEN, 0, 0)?));
+        self.wash(n, from, set, a.clone());
+        Some(a)
+    }
+
     /// Retire de l'image de rang `n` ce qui est à effacer. Tant que ce n'est pas prêt, elle reste telle quelle.
     fn clean(&self, a: Arc<Asset>, n: usize, wipe: Option<&Wipe>) -> Arc<Asset> {
         let Some(w) = wipe.filter(|w| !w.is_idle()).map(|w| self.wipers.of(w)) else { return a };

@@ -567,6 +567,7 @@ pub fn print_look() -> PhotoLook {
         contrast: 0.3,
         halftone: 0.35,
         dot: 6.0,
+        fine: 0.0,
     }
 }
 

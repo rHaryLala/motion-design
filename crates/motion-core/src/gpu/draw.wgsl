@@ -238,11 +238,64 @@ fn texel(x: i32, y: i32) -> vec4<f32> {
     return open(src[u32(clamp(y, 0, i32(p[2]) - 1) * w + clamp(x, 0, w - 1))]);
 }
 
+// Un point entre quatre pixels, écoutés le long du contour qui passe là. Même calcul que `crisp` sur le processeur.
+fn crisp(x0: i32, y0: i32, t: vec2<f32>, force: f32) -> vec4<f32> {
+    var c: array<vec4<f32>, 16>;
+    var l: array<f32, 16>;
+    for (var k = 0; k < 16; k++) {
+        c[k] = texel(x0 + k % 4 - 1, y0 + k / 4 - 1);
+        l[k] = dot(c[k].xyz, vec3<f32>(0.299, 0.587, 0.114)) / 255.0;
+    }
+    var g = vec3<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let i = k % 2;
+        let j = k / 2;
+        let w = select(1.0 - t.x, t.x, i == 1) * select(1.0 - t.y, t.y, j == 1);
+        let at = 5 + i + j * 4;
+        let gx = l[at + 1] - l[at - 1];
+        let gy = l[at + 4] - l[at - 4];
+        g += w * vec3<f32>(gx * gx, gy * gy, gx * gy);
+    }
+    let gap = sqrt((g.x - g.y) * (g.x - g.y) + 4.0 * g.z * g.z);
+    let clear = gap / (g.x + g.y + 1e-3);
+    var d = vec2<f32>(2.0 * g.z, g.y - g.x + gap);
+    if g.x >= g.y { d = vec2<f32>(g.x - g.y + gap, 2.0 * g.z); }
+    let long = sqrt(dot(d, d));
+    if long > 1e-6 { d /= long; } else { d = vec2<f32>(1.0, 0.0); }
+    let across = 1.0 + (1.0 / max(abs(d.x), abs(d.y)) - 1.0) * clear;
+    let along = 1.0 - 0.5 * clear;
+    let lobe = 0.5 - 0.29 * clear;
+    var sum = vec4<f32>(0.0);
+    var soft = vec4<f32>(0.0);
+    var all = 0.0;
+    var much = 0.0;
+    for (var k = 0; k < 16; k++) {
+        let o = vec2<f32>(f32(k % 4), f32(k / 4)) - 1.0 - t;
+        let u = dot(o, d) * across;
+        let v = (o.y * d.x - o.x * d.y) * along;
+        let q = min(u * u + v * v, 1.0 / lobe);
+        let a = 0.4 * q - 1.0;
+        let b = lobe * q - 1.0;
+        let w = (1.5625 * a * a - 0.5625) * b * b;
+        let h = max(1.0 - dot(o, o) / 4.0, 0.0);
+        sum += w * c[k];
+        soft += h * h * c[k];
+        all += w;
+        much += h * h;
+    }
+    let lo = min(min(c[5], c[6]), min(c[9], c[10]));
+    let hi = max(max(c[5], c[6]), max(c[9], c[10]));
+    let v = sum / all;
+    let room = (hi - lo) * 0.08 * force;
+    let o = clamp(clamp(v + (v - soft / much) * force * 1.6, lo - room, hi + room), vec4<f32>(0.0), vec4<f32>(255.0));
+    return vec4<f32>(min(o.xyz, vec3<f32>(o.w)), o.w);
+}
+
 // Une photo, en perspective. 0 : largeur d'arrivée, 1,2 : taille de la photo, 3,4 : coin, 5,6 : taille,
 // 7..15 : retour vers le plan de la photo, 16..19 : centre et demi-taille, 20 : rayon, 21 : échelle,
 // 22..25 : partie montrée (départ, étendue), 26,27 : coin de la place, 28 : opacité, 29 : drapeaux
 // (1 retraitée, 2 tenue, 4 traverse la caméra), 30 : ton, 31 : gain, 32 : trame, 33 : fréquence, 34 : douceur,
-// 35..37 : sombre, 38..40 : clair, 41..49 : maintien.
+// 35..37 : sombre, 38..40 : clair, 41..49 : maintien, 50 : part de l'agrandissement net, 51 : sa force.
 @compute @workgroup_size(8, 8)
 fn photo(@builtin(global_invocation_id) g: vec3<u32>) {
     if g.x >= p[5] || g.y >= p[6] { return; }
@@ -276,6 +329,7 @@ fn photo(@builtin(global_invocation_id) g: vec3<u32>) {
     let top = mix(texel(x, y), texel(x + 1, y), t.x);
     let low = mix(texel(x, y + 1), texel(x + 1, y + 1), t.x);
     var c = mix(top, low, t.y);
+    if f(50u) > 0.0 { c = mix(c, crisp(x, y, t, f(51u)), f(50u)); }
     if c.w <= 0.2 { return; }
     if (flags & 1u) != 0u {
         let col = min(c.xyz / c.w, vec3<f32>(1.0));

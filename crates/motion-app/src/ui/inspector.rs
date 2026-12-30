@@ -599,6 +599,10 @@ fn layer(app: &mut App, ui: &mut Ui) {
                 });
                 section(ui, "Cadre", |ui| mount(ui, i, picture, at, &sw, &mut act));
                 if i.video.is_some() {
+                    section(ui, "Enlever le grain", |ui| neat(ui, i));
+                }
+                section(ui, "Agrandir en qualité", |ui| fine(app, ui, &before, i, at.t));
+                if i.video.is_some() {
                     section(ui, "Stabiliser", |ui| steadied(app, ui, &before, i));
                 }
                 section(ui, "Étalonnage", |ui| {
@@ -854,6 +858,52 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
             progress(ui, "Suivi des coups de pinceau", f);
         }
     }
+}
+
+/// Une vidéo pleine de grain, rendue nette.
+fn neat(ui: &mut Ui, i: &mut ImageProps) {
+    let note = |ui: &mut Ui, s: &str| ui.add(Label::new(weak(s).size(12.0)).wrap());
+    let mut on = i.neat.is_some();
+    if switch(ui, "Enlever le grain", &mut on) {
+        i.neat = on.then(motion_core::Neat::default);
+    }
+    let Some(s) = &mut i.neat else {
+        note(ui, "Pour une vidéo filmée avec peu de lumière. Chaque détail est cherché dans les images voisines : l'image devient nette, elle n'est pas lissée.");
+        return;
+    };
+    num(ui, "Force", &mut s.force, 0.0..=100.0, 100.0, " %");
+    num(ui, "Détails", &mut s.detail, 0.0..=100.0, 100.0, " %");
+    s.sanitize();
+    note(ui, "« Force » : 50 % retire juste le grain trouvé dans ta vidéo. « Détails » rend du piqué aux contours et aux matières. L'export est plus soigné que l'aperçu, et prend plus de temps.");
+}
+
+/// Une image plus petite que l'écran, agrandie sans devenir floue.
+fn fine(app: &App, ui: &mut Ui, l: &Layer, i: &mut ImageProps, t: f64) {
+    let note = |ui: &mut Ui, s: &str| ui.add(Label::new(weak(s).size(12.0)).wrap());
+    let mut on = i.look.fine > 0.0;
+    if switch(ui, "Agrandir en qualité", &mut on) {
+        i.look.fine = if on { crate::doc::FINE } else { 0.0 };
+    }
+    if on {
+        num(ui, "Netteté", &mut i.look.fine, 1.0..=100.0, 100.0, " %");
+        i.look.fine = i.look.fine.within(0.01, 1.0);
+    }
+    // Pixels d'écran en 4K pour un pixel de l'image.
+    let p = &app.doc.project;
+    let wide = match i.video {
+        Some(_) => p.videos.get(&i.asset).map(|v| v.width as f32),
+        None => p.assets.get(&i.asset).map(|a| a.image.width() as f32),
+    };
+    let Some(wide) = wide.filter(|w| *w > 0.0) else { return };
+    let zoom = i.size.at(t).x * l.scale.at(t).x.abs() / wide * 2160.0 / p.width.min(p.height).max(1) as f32;
+    let zoom = format!("{zoom:.1}").replace('.', ",");
+    note(ui, &if zoom == "1,0" || zoom.starts_with("0,") {
+        "Dans une vidéo 4K, cette image n'est pas agrandie : elle est déjà nette.".into()
+    } else if on {
+        format!("Agrandie {zoom} fois dans une vidéo 4K. Les contours restent nets, sans marches d'escalier. Aucun détail n'est inventé.")
+    } else {
+        format!("Agrandie {zoom} fois dans une vidéo 4K. Active-le pour des contours nets au lieu d'une image un peu floue.")
+    });
 }
 
 /// Une vidéo qui tremble, rendue calme.
@@ -1601,6 +1651,8 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::Echo => l.text().is_some_and(|t| t.echo.is_some() || t.ticker != 0.0),
         Effect::Cut => matches!(&l.kind, Kind::Image(i) if !i.cut.is_none()),
         Effect::Steady => matches!(&l.kind, Kind::Image(i) if i.steady.is_some()),
+        Effect::Neat => matches!(&l.kind, Kind::Image(i) if i.neat.is_some()),
+        Effect::Fine => matches!(&l.kind, Kind::Image(i) if i.look.fine > 0.0),
         Effect::Center => matches!(&l.kind, Kind::Image(i) if i.center.is_some()),
         Effect::Wipe => matches!(&l.kind, Kind::Image(i) if i.wipe.is_some()),
         Effect::Depth | Effect::Behind => matches!(&l.kind, Kind::Image(i) if i.back_of.is_some()),

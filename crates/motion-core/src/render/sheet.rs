@@ -254,6 +254,8 @@ impl Surface for Sheet {
         set.extend([look.halftone.clamp(0.0, 1.0) * smooth(cell * scale, 1.6, 3.2), std::f32::consts::TAU / cell * std::f32::consts::FRAC_1_SQRT_2, (1.4 / (cell * scale)).clamp(0.05, 0.5)].map(F));
         set.extend([look.dark, look.light].into_iter().flat_map(|c| [c.r, c.g, c.b]).map(|v| F(v as f32)));
         set.extend(hold.unwrap_or_default().map(F));
+        let fine = super::finesse(look, scale * area.w() / (pw * img.width() as f32));
+        set.extend([fine.0, fine.1].map(F));
         self.own();
         let Some(d) = &self.buf else { return };
         self.step("photo", &set, d, &picture, tiles(w, h));
@@ -679,6 +681,7 @@ mod tests {
             PhotoLook::default(),
             PhotoLook { tone: PhotoTone::Mono, contrast: 0.4, ..Default::default() },
             PhotoLook { tone: PhotoTone::Duo, halftone: 0.8, dot: 9.0, ..Default::default() },
+            PhotoLook { fine: 0.5, ..Default::default() },
         ]
         .into_iter()
         .enumerate()

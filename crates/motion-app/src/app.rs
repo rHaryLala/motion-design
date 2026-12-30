@@ -1181,6 +1181,14 @@ impl App {
                 self.show = Some(&["Stabiliser"]);
                 self.say("La vidéo tremble moins. La force se règle à droite.");
             }
+            Drag::Effect(Effect::Neat) => {
+                self.show = Some(&["Enlever le grain"]);
+                self.say("Le grain s'en va, les détails restent. La force se règle à droite.");
+            }
+            Drag::Effect(Effect::Fine) => {
+                self.show = Some(&["Agrandir en qualité"]);
+                self.say("Les contours restent nets en grand. La netteté se règle à droite.");
+            }
             Drag::Effect(Effect::Center) => {
                 self.show = Some(&["Garder au centre"]);
                 self.say("Les personnes restent au milieu. Pour un autre sujet\u{a0}: « Choisir le sujet… » à droite.");

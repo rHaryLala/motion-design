@@ -306,7 +306,7 @@ struct Pass<'a>(&'a Project);
 
 impl Pass<'_> {
     fn new(p: &Project, fps: u32, n: u32, workers: u32) -> Pass<'_> {
-        let mut uses: BTreeMap<u64, (Vec<Shot>, usize)> = p.videos.keys().map(|id| (*id, (Vec::new(), 0))).collect();
+        let mut uses: BTreeMap<u64, (Vec<Shot>, usize, bool)> = p.videos.keys().map(|id| (*id, (Vec::new(), 0, false))).collect();
         // Passages d'une même vidéo visibles ensemble, image par image.
         let mut now: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
         p.each_shot((0..n).map(|i| i as f64 / fps as f64), |i, l, _, shot| {
@@ -315,9 +315,10 @@ impl Pass<'_> {
             let c = now.entry(l.asset).or_insert((i, 0));
             *c = if c.0 == i { (i, c.1 + 1) } else { (i, 1) };
             u.1 = u.1.max(c.1);
+            u.2 |= l.neat.is_some_and(|n| !n.is_idle());
         });
-        for (id, (times, layers)) in uses {
-            p.videos[&id].expect(times.into_iter(), workers as usize, layers);
+        for (id, (times, layers, neat)) in uses {
+            p.videos[&id].expect(times.into_iter(), workers as usize, layers, neat);
         }
         Pass(p)
     }

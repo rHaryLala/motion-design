@@ -30,6 +30,10 @@ pub enum Effect {
     Cut,
     /// Une vidéo qui tremble devient calme.
     Steady,
+    /// Le grain d'une vidéo s'en va, ses détails restent.
+    Neat,
+    /// Une petite image garde des contours nets en grand.
+    Fine,
     /// Le sujet reste au milieu.
     Center,
     /// Efface ce qu'on peint.
@@ -48,7 +52,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 28] = [
+    pub const ALL: [(Effect, &'static str); 30] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -60,6 +64,8 @@ impl Effect {
         (Effect::Blur, "Flou"),
         (Effect::Marker, "Surligneur"),
         (Effect::Echo, "Mots découpés"),
+        (Effect::Neat, "Enlever le grain"),
+        (Effect::Fine, "Agrandir en qualité"),
         (Effect::Steady, "Stabiliser"),
         (Effect::Center, "Garder au centre"),
         (Effect::Wipe, "Effacer au pinceau"),
@@ -98,12 +104,12 @@ impl Effect {
         let photo = matches!(k, Kind::Image(_));
         match self {
             Effect::Outline if matches!(k, Kind::Label(_) | Kind::Banner(_)) => false,
-            Effect::Cut | Effect::Center | Effect::Wipe | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
+            Effect::Cut | Effect::Fine | Effect::Center | Effect::Wipe | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
             Effect::Marker | Effect::Echo => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline | Effect::Relief if matches!(k, Kind::Block(_)) => false,
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)) || matches!(k, Kind::Image(i) if i.video.is_none()),
-            Effect::Steady | Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
+            Effect::Steady | Effect::Neat | Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
             Effect::Depth | Effect::Behind => matches!(k, Kind::Image(i) if i.video.is_none()),
             _ => true,
         }
@@ -511,10 +517,10 @@ impl Doc {
             Drag::Loop(p) => l.repeat = Some(LoopMotion::new(p)),
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
-                    Effect::Cut | Effect::Center | Effect::Wipe | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
+                    Effect::Cut | Effect::Fine | Effect::Center | Effect::Wipe | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
                     Effect::Marker | Effect::Echo => "Cet effet s'applique à un texte",
                     Effect::Print | Effect::Mono | Effect::Depth | Effect::Behind => "Cet effet s'applique à une photo",
-                    e if e == Effect::Steady || e.paces() => "Cet effet s'applique à une vidéo",
+                    e if matches!(e, Effect::Steady | Effect::Neat) || e.paces() => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
                 });
             }
@@ -1762,6 +1768,9 @@ fn fitted(s: Vec2, w: f32, h: f32) -> Vec2 {
     vec2(w * k, h * k)
 }
 
+/// Netteté donnée d'office à une image agrandie.
+pub const FINE: f32 = 0.5;
+
 fn effect(l: &mut Layer, e: Effect, accent: Color) {
     let photo = matches!(l.kind, Kind::Image(_));
     let dark = Color::BLACK;
@@ -1773,6 +1782,18 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
         Effect::Steady => {
             if let Kind::Image(i) = &mut l.kind {
                 i.steady.get_or_insert_default();
+            }
+        }
+        Effect::Neat => {
+            if let Kind::Image(i) = &mut l.kind {
+                i.neat.get_or_insert_default();
+            }
+        }
+        Effect::Fine => {
+            if let Kind::Image(i) = &mut l.kind
+                && i.look.fine <= 0.0
+            {
+                i.look.fine = FINE;
             }
         }
         Effect::Marker => {
@@ -1827,11 +1848,8 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
         Effect::MotionBlur => l.motion_blur = true,
         Effect::Print | Effect::Mono => {
             if let Kind::Image(i) = &mut l.kind {
-                i.look = if e == Effect::Print {
-                    templates::print_look()
-                } else {
-                    PhotoLook { tone: PhotoTone::Mono, ..Default::default() }
-                };
+                let look = if e == Effect::Print { templates::print_look() } else { PhotoLook { tone: PhotoTone::Mono, ..Default::default() } };
+                i.look = PhotoLook { fine: i.look.fine, ..look };
             }
         }
     }
@@ -1917,7 +1935,7 @@ mod tests {
             let mut d = doc();
             let id = d.insert(Element::Title, None, 0.0);
             let id = match e {
-                _ if e == Effect::Steady || e.paces() => d.import(Media::Video(video("ecran.mkv")), None, None, 0.0),
+                _ if matches!(e, Effect::Steady | Effect::Neat) || e.paces() => d.import(Media::Video(video("ecran.mkv")), None, None, 0.0),
                 _ if e.suits(&d.layer().unwrap().kind) => id,
                 _ => d.insert(Element::Object(0), None, 0.0),
             };
@@ -1942,6 +1960,27 @@ mod tests {
         // Le glisser une seconde fois ne remet pas les réglages à zéro.
         d.apply(id, Drag::Effect(Effect::Steady), 0.0);
         assert_eq!(own(&mut d).unwrap().force, 0.8);
+    }
+
+    #[test]
+    fn grain_leaves_a_film_and_a_photo_grows_well() {
+        let mut d = doc();
+        let photo = d.insert(Element::Object(0), None, 0.0);
+        assert_eq!(d.apply(photo, Drag::Effect(Effect::Neat), 0.0), Some("Cet effet s'applique à une vidéo"));
+        let fine = |d: &Doc| if let Kind::Image(i) = &d.layer().unwrap().kind { i.look.fine } else { 0.0 };
+        d.apply(photo, Drag::Effect(Effect::Fine), 0.0);
+        assert_eq!(fine(&d), FINE);
+        // Un autre effet de couleur ne l'enlève pas, et le glisser à nouveau garde le réglage.
+        if let Kind::Image(i) = &mut d.layer_mut().unwrap().kind {
+            i.look.fine = 0.9;
+        }
+        for e in [Effect::Fine, Effect::Print, Effect::Mono] {
+            d.apply(photo, Drag::Effect(e), 0.0);
+            assert_eq!(fine(&d), 0.9, "{e:?}");
+        }
+        let id = d.import(Media::Video(video("ecran.mkv")), None, None, 0.0);
+        d.apply(id, Drag::Effect(Effect::Neat), 0.0);
+        assert!(matches!(&d.layer().unwrap().kind, Kind::Image(i) if i.neat == Some(motion_core::Neat::default())));
     }
 
     #[test]

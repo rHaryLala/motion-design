@@ -284,6 +284,22 @@ puis « Caler les mots sur ce son ».
 Entre deux affiches, essaie les transitions « Glissé flou » et « Rond » (un rond grandit et remplit l'image).
 Code-barres, cercle pointillé, coins et cadre à poignées : onglet « Éléments », « Détails d'affiche ».
 
+ENLEVER LE GRAIN D'UNE VIDÉO
+Onglet « Effets » : glisse « Enlever le grain » sur une vidéo filmée le soir, ou dans une salle peu éclairée.
+Le logiciel ne lisse pas l'image. Il retrouve chaque détail dans les images d'avant et d'après : ce qui y est
+toujours reste, ce qui change à chaque image est du grain et s'en va.
+« Force » : 50 % retire juste le grain trouvé dans ta vidéo. « Détails » rend du piqué aux matières : la peau, les
+tissus, l'herbe. Les contours n'ont pas de liseré blanc.
+Fais-le avant l'étalonnage : une image propre supporte des couleurs plus fortes, et ses dégradés ne font pas de marches.
+L'aperçu est un peu moins soigné que l'export, pour rester fluide. Ce que l'effet ne peut pas retrouver : un détail que
+le grain, ou une vidéo trop compressée, a déjà effacé.
+
+AGRANDIR EN QUALITÉ, POUR LA 4K
+Onglet « Effets » : glisse « Agrandir en qualité » sur une vidéo HD ou une petite photo. À droite, tu vois combien de
+fois elle est agrandie dans une vidéo 4K. Ses contours restent nets et lisses au lieu de devenir un peu flous.
+« Netteté » règle le piqué. Le logiciel n'invente aucun détail : il garde au mieux ceux qui y sont.
+Si la vidéo a du grain, enlève-le aussi : sinon, le grain est agrandi avec elle.
+
 STABILISER UNE VIDÉO QUI TREMBLE
 Onglet « Effets » : glisse « Stabiliser » sur une vidéo filmée à la main.
 Le logiciel étudie d'abord le mouvement de la caméra : quelques secondes pour une vidéo de dix secondes.

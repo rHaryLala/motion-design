@@ -8,6 +8,7 @@ use crate::block::{Block, Held};
 use crate::camera::Camera;
 use crate::captions::{Source, Track};
 use crate::center::Center;
+use crate::neat::Neat;
 use crate::steady::Steady;
 use crate::cut::{Brain, Cut, CutMode, Mask, Net, Touch};
 use crate::follow::{self, Follow};
@@ -645,6 +646,9 @@ pub struct ImageProps {
     /// La caméra ne tremble plus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steady: Option<Steady>,
+    /// Son grain est retiré.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neat: Option<Neat>,
     /// Son étalonnage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<Box<Grade>>,
@@ -668,7 +672,7 @@ impl ImageProps {
 
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, steady: None, grade: None, view: None }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, steady: None, neat: None, grade: None, view: None }
     }
 }
 
@@ -831,6 +835,13 @@ pub struct PhotoLook {
     pub halftone: f32,
     /// Écart entre deux points de trame, en pixels.
     pub dot: f32,
+    /// Agrandie en gardant des contours nets : force de cette netteté. 0 : agrandie simplement.
+    #[serde(default, skip_serializing_if = "none")]
+    pub fine: f32,
+}
+
+fn none(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl Default for PhotoLook {
@@ -842,6 +853,7 @@ impl Default for PhotoLook {
             contrast: 0.0,
             halftone: 0.0,
             dot: 7.0,
+            fine: 0.0,
         }
     }
 }
@@ -2434,6 +2446,8 @@ fn heal(l: &mut Layer) {
         Kind::Image(i) => {
             i.center.iter_mut().for_each(Center::sanitize);
             i.steady.iter_mut().for_each(Steady::sanitize);
+            i.neat.iter_mut().for_each(Neat::sanitize);
+            i.look.fine = sane(i.look.fine, 0.0..=1.0);
             i.wipe.iter_mut().for_each(Wipe::sanitize);
             i.grade.iter_mut().for_each(|g| g.sanitize());
         }

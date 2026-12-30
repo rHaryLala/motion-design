@@ -347,7 +347,12 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
                     let relief = i.relief.as_ref().map(|r| r.at(t, &c.base));
                     let place = Place { full: Box2::new(at.tx, at.ty, sx + at.tx, sy + at.ty) };
                     let grade = i.grade.as_ref().filter(|_| view.pictures != Pictures::Skip).and_then(|g| graded(p, l, i, g, t, view, place, part, scale)).map(Arc::new);
-                    let g = Geom::Image { asset, radius, look: i.look.clone(), part, hold, edge, relief, grade };
+                    let mut look = i.look.clone();
+                    if view.pictures == Pictures::Light {
+                        // Pendant la lecture, l'image passe trop vite pour qu'on le voie. À la pause, il revient.
+                        look.fine = 0.0;
+                    }
+                    let g = Geom::Image { asset, radius, look, part, hold, edge, relief, grade };
                     put(g, Color::WHITE.alpha((255.0 * there).round() as u8), window, &mut out);
                 }
                 if let Some(a) = sketch {
@@ -441,8 +446,8 @@ fn graded(p: &Project, l: &Layer, i: &ImageProps, g: &Grade, t: f64, view: View,
             let scale = scale(v.width, v.height) * zoom * 0.5;
             let shot = k.shot(t, v.duration);
             let found = match view.pictures {
-                Pictures::Exact => v.held_picture(shot, scale, cut, None, calm.as_deref()),
-                _ => v.held_sketch(shot, scale, cut, None, calm.as_deref()),
+                Pictures::Exact => v.held_picture(shot, scale, cut, i.neat, None, calm.as_deref()),
+                _ => v.held_sketch(shot, scale, cut, i.neat, None, calm.as_deref()),
             };
             found.map(|(a, h)| (a, part, h))
         }
@@ -498,8 +503,8 @@ fn moment(v: &Video, shot: Shot, scale: f32, pictures: Pictures, i: &ImageProps,
         Arc::new(Asset::plain(pm))
     });
     let found = match pictures {
-        Pictures::Exact => v.held_picture(shot, scale, &i.cut, i.wipe.as_ref(), calm),
-        Pictures::Light => v.held_sketch(shot, scale, &i.cut, i.wipe.as_ref(), calm),
+        Pictures::Exact => v.held_picture(shot, scale, &i.cut, i.neat, i.wipe.as_ref(), calm),
+        Pictures::Light => v.held_sketch(shot, scale, &i.cut, i.neat, i.wipe.as_ref(), calm),
         Pictures::Skip => None,
     };
     found.unwrap_or_else(|| (GRAY.clone(), None))

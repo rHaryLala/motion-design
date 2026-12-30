@@ -116,6 +116,14 @@ impl Light {
         Some((spots.get(i.checked_sub(1)?)?.rank as usize, spots.get(i)?.rank as usize))
     }
 
+    /// Images de la copie juste avant et juste après celle de rang `n`.
+    pub fn beside(&self, n: usize) -> (Option<usize>, Option<usize>) {
+        let spots = self.spots.read().unwrap_or_else(|e| e.into_inner());
+        let i = spots.partition_point(|s| (s.rank as usize) < n);
+        let at = |i: Option<usize>| spots.get(i?).map(|s| s.rank as usize);
+        (at(i.checked_sub(1)), at(Some(i + 1)))
+    }
+
     /// Image de rang `n`, ou la plus proche déjà prête, avec son rang à elle.
     pub fn picture(self: &Arc<Self>, n: usize) -> Option<(usize, Arc<Asset>)> {
         if !self.has(n) {

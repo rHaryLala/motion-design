@@ -1271,6 +1271,71 @@ fn raw<S: Surface>(dst: &mut S, proj: &Proj, it: &Item, alpha: f32) {
     }
 }
 
+/// Part de l'agrandissement net, et sa force, pour `zoom` pixels d'écran par pixel d'image. Une image qui grossit y passe peu à peu.
+fn finesse(look: &PhotoLook, zoom: f32) -> (f32, f32) {
+    if look.fine <= 0.0 { (0.0, 0.0) } else { (smooth(zoom, 1.0, 1.25), look.fine) }
+}
+
+/// Un point entre les quatre pixels du milieu. Les pixels sont écoutés le long du contour qui passe là, pas en travers :
+/// il reste net, sans marches d'escalier. Même calcul que `crisp` sur la carte graphique.
+fn crisp(c: &[[[f32; 4]; 4]; 4], ax: f32, ay: f32, force: f32) -> [f32; 4] {
+    let l: [[f32; 4]; 4] = std::array::from_fn(|j| std::array::from_fn(|i| (0.299 * c[j][i][0] + 0.587 * c[j][i][1] + 0.114 * c[j][i][2]) / 255.0));
+    // Le sens des contours, d'après les pentes des quatre pixels du milieu.
+    let w = [(1.0 - ax) * (1.0 - ay), ax * (1.0 - ay), (1.0 - ax) * ay, ax * ay];
+    let gx = [l[1][2] - l[1][0], l[1][3] - l[1][1], l[2][2] - l[2][0], l[2][3] - l[2][1]];
+    let gy = [l[2][1] - l[0][1], l[2][2] - l[0][2], l[3][1] - l[1][1], l[3][2] - l[1][2]];
+    let sum = |a: &[f32; 4], b: &[f32; 4]| w[0] * a[0] * b[0] + w[1] * a[1] * b[1] + w[2] * a[2] * b[2] + w[3] * a[3] * b[3];
+    let (xx, yy, xy) = (sum(&gx, &gx), sum(&gy, &gy), sum(&gx, &gy));
+    let gap = ((xx - yy) * (xx - yy) + 4.0 * xy * xy).sqrt();
+    let clear = gap / (xx + yy + 1e-3);
+    // Direction en travers du contour.
+    let (dx, dy) = if xx >= yy { (xx - yy + gap, 2.0 * xy) } else { (2.0 * xy, yy - xx + gap) };
+    let long = (dx * dx + dy * dy).sqrt();
+    let (dx, dy) = if long > 1e-6 { (dx / long, dy / long) } else { (1.0, 0.0) };
+    let across = 1.0 + (1.0 / dx.abs().max(dy.abs()) - 1.0) * clear;
+    let along = 1.0 - 0.5 * clear;
+    let lobe = 0.5 - 0.29 * clear;
+    let edge = 1.0 / lobe;
+    let x = [-1.0 - ax, -ax, 1.0 - ax, 2.0 - ax];
+    let (mut sum, mut all) = ([0.0; 4], 0.0);
+    let (mut soft, mut much) = ([0.0; 4], 0.0);
+    for (j, row) in c.iter().enumerate() {
+        let y = j as f32 - 1.0 - ay;
+        let w: [f32; 4] = std::array::from_fn(|i| {
+            let (u, v) = ((x[i] * dx + y * dy) * across, (y * dx - x[i] * dy) * along);
+            let d = u * u + v * v;
+            let d = if d < edge { d } else { edge };
+            let (a, b) = (0.4 * d - 1.0, lobe * d - 1.0);
+            (1.5625 * a * a - 0.5625) * b * b
+        });
+        let g: [f32; 4] = std::array::from_fn(|i| {
+            let g = 1.0 - (x[i] * x[i] + y * y) / 4.0;
+            let g = if g > 0.0 { g } else { 0.0 };
+            g * g
+        });
+        for (i, p) in row.iter().enumerate() {
+            for n in 0..4 {
+                sum[n] += w[i] * p[n];
+                soft[n] += g[i] * p[n];
+            }
+        }
+        all += w[0] + w[1] + w[2] + w[3];
+        much += g[0] + g[1] + g[2] + g[3];
+    }
+    let mut out: [f32; 4] = std::array::from_fn(|n| {
+        let four = [c[1][1][n], c[1][2][n], c[2][1][n], c[2][2][n]];
+        let (lo, hi) = (four.iter().copied().fold(f32::MAX, f32::min), four.iter().copied().fold(f32::MIN, f32::max));
+        let v = sum[n] / all;
+        // Un peu de marge pour le piqué, sans liseré clair autour des contours.
+        let room = (hi - lo) * 0.08 * force;
+        (v + (v - soft[n] / much) * force * 1.6).clamp(lo - room, hi + room).clamp(0.0, 255.0)
+    });
+    for n in 0..3 {
+        out[n] = out[n].min(out[3]);
+    }
+    out
+}
+
 /// Dessine une image, en perspective s'il le faut, avec son traitement d'affiche.
 #[allow(clippy::too_many_arguments)]
 fn photo(
@@ -1305,6 +1370,7 @@ fn photo(
         let i = (y * img.width() as usize + x) * 4;
         [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
     };
+    let fine = finesse(look, scale * area.w() / (pw * iw));
     let radius = radius.within(0.0, area.w().min(area.h()) / 2.0);
     let (hw, hh) = (area.w() / 2.0, area.h() / 2.0);
     let rgb = |c: Color| [c.r as f32, c.g as f32, c.b as f32];
@@ -1317,8 +1383,8 @@ fn photo(
     let soft = (1.4 / (cell * scale)).clamp(0.05, 0.5);
     let stride = dst.width() as usize * 4;
     let data = dst.data_mut();
-    for py in y0..y0 + h as i32 {
-        let row = &mut data[py as usize * stride..][x0 as usize * 4..(x0 as usize + w as usize) * 4];
+    let one = |py: i32, row: &mut [u8]| {
+        let row = &mut row[x0 as usize * 4..(x0 as usize + w as usize) * 4];
         for (i, d) in row.chunks_exact_mut(4).enumerate() {
             let at = (x0 as f32 + i as f32 + 0.5, py as f32 + 0.5);
             if crossed && inv.ahead(at.0, at.1).is_none() {
@@ -1357,6 +1423,19 @@ fn photo(
                 let bottom = c[n] + (e[n] - c[n]) * ax;
                 top + (bottom - top) * ay
             });
+            if fine.0 > 0.0 {
+                let near: [[[f32; 4]; 4]; 4] = if iu >= 1 && iv >= 1 && iu + 2 < img.width() as i32 && iv + 2 < img.height() as i32 {
+                    let at = ((iv as usize - 1) * line + iu as usize - 1) * 4;
+                    std::array::from_fn(|j| {
+                        let s: &[u8; 16] = src[at + j * line * 4..][..16].try_into().unwrap();
+                        std::array::from_fn(|i| std::array::from_fn(|n| s[i * 4 + n] as f32))
+                    })
+                } else {
+                    std::array::from_fn(|j| std::array::from_fn(|i| texel(iu + i as i32 - 1, iv + j as i32 - 1)))
+                };
+                let sharp = crisp(&near, ax, ay, fine.1);
+                px = std::array::from_fn(|n| px[n] + (sharp[n] - px[n]) * fine.0);
+            }
             if px[3] <= 0.2 {
                 continue;
             }
@@ -1410,7 +1489,18 @@ fn photo(
                 d[n] = d[n].min(d[3]);
             }
         }
+    };
+    let rows = &mut data[y0 as usize * stride..(y0 as usize + h as usize) * stride];
+    let threads = if fine.0 > 0.0 && w * h > 60_000 { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8) } else { 1 };
+    let each = (h as usize).div_ceil(threads).max(1);
+    let band = |(k, band): (usize, &mut [u8])| band.chunks_exact_mut(stride).enumerate().for_each(|(i, row)| one(y0 + (k * each + i) as i32, row));
+    if threads == 1 {
+        return band((0, rows));
     }
+    std::thread::scope(|s| {
+        let band = &band;
+        rows.chunks_mut(each * stride).enumerate().for_each(|x| drop(s.spawn(move || band(x))));
+    });
 }
 
 // ---------------------------------------------------------------- effets
@@ -2254,5 +2344,40 @@ mod tests {
         let v = shown(None, &[0.5, 0.8], 0.9);
         assert!(v[1] > full[1] * 0.9 && v[2] == 0.0, "{v:?}");
         assert!(shown(None, &[0.5, 0.8], 1.6)[2] > full[2] * 0.9);
+    }
+
+    /// Un bord penché, en petit : `fine` règle son agrandissement.
+    fn grown(fine: f32, size: f32) -> Pixmap {
+        let mut src = Pixmap::new(24, 24).unwrap();
+        for (i, d) in src.data_mut().chunks_exact_mut(4).enumerate() {
+            let v = if (i % 24) as f32 + (i / 24) as f32 * 0.5 < 18.0 { 40 } else { 220 };
+            d.copy_from_slice(&[v, v, v, 255]);
+        }
+        let asset = Asset::decode("t.png", src.encode_png().unwrap()).unwrap();
+        let look = PhotoLook { fine, ..Default::default() };
+        let mut l = Layer::new(1, "photo", Kind::Image(ImageProps { look, ..ImageProps::new(9, vec2(size, size)) }), 0.0, 5.0);
+        l.pos = vec2(540.0, 540.0).into();
+        let mut p = project(vec![l]);
+        p.assets.insert(9, Arc::new(asset));
+        shot(&p, 1.0, 1080)
+    }
+
+    #[test]
+    fn an_enlarged_edge_stays_crisp() {
+        // Points encore entre les deux tons : moins il y en a, plus le bord est net.
+        let grey = |pm: &Pixmap| (300..780).flat_map(|y| (300..780).map(move |x| (x, y))).filter(|(x, y)| (70..190).contains(&px(pm, *x, *y)[0])).count();
+        let (soft, crisp) = (grown(0.0, 800.0), grown(0.5, 800.0));
+        assert!(grey(&crisp) * 10 < grey(&soft) * 8, "{} {}", grey(&soft), grey(&crisp));
+        // Et rien ne déborde des deux tons, à une petite marge près.
+        for (x, y) in (300..780).map(|k| (k, 1080 - k)) {
+            let v = px(&crisp, x, y)[0];
+            assert!((18..=242).contains(&v), "{v}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_is_not_enlarged_is_unchanged() {
+        assert_eq!(grown(0.0, 24.0).data(), grown(1.0, 24.0).data());
+        assert_eq!(grown(0.0, 16.0).data(), grown(1.0, 16.0).data());
     }
 }

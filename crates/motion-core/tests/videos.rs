@@ -5,7 +5,7 @@ use motion_core::audio::Mix;
 use motion_core::export::{self, Settings};
 use motion_core::render::{Options, render};
 use motion_core::{
-    Asset, Color, Fill, ImageProps, Kind, Layer, Project, Ramp, RampKind, Scene, Shot, Take, Transition, TransitionKind, Video, vec2,
+    Asset, Color, Fill, ImageProps, Kind, Layer, Neat, Project, Ramp, RampKind, Scene, Shot, Take, Transition, TransitionKind, Video, vec2,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -615,6 +615,56 @@ fn the_export_shows_every_original_picture_once_and_in_order() {
         let a = film.sound().unwrap();
         let start = (0..400).map(|i| i as f64 * 0.005).find(|t| a.peak(*t, *t) > 0.3).unwrap();
         assert!((start - 1.0).abs() < 0.025, "{name} : {start}");
+    }
+}
+
+/// Chaque image a son propre numéro : si une voisine déteignait sur elle, il ne se lirait plus.
+#[test]
+fn without_its_grain_every_picture_is_still_itself() {
+    let neat = Neat { force: 1.0, detail: 1.0 };
+    for name in ["ecran.mkv", "telephone.mp4"] {
+        let v = open(name);
+        for i in [0, 1, 7, 20, 38, 39] {
+            let t = i as f64 / 20.0 + 0.001;
+            let (plain, clean) = (v.picture(t, 1.0).unwrap(), v.picture_neat(t, 1.0, neat).unwrap());
+            assert_eq!(number(&clean), number(&plain), "{name} à {t}");
+            assert_eq!((clean.image.width(), clean.image.height()), (v.width, v.height));
+            v.picture_neat(t, 0.3, neat).unwrap();
+        }
+        // Éteint, rien ne change.
+        assert_eq!(v.picture_neat(0.5, 1.0, Neat { force: 0.0, detail: 0.0 }).unwrap().image.data(), v.picture(0.5, 1.0).unwrap().image.data());
+    }
+    for name in ["images-b.mp4", "iphone.mov"] {
+        let mut p = project(&file(name), 2.0);
+        let mut l = clip(2, 50, 0.0, 2.0, Take::default());
+        if let Kind::Image(i) = &mut l.kind {
+            (i.neat, i.look.fine) = (Some(Neat::default()), 0.5);
+        }
+        p.scenes[0].layers.push(l);
+        let (_, all) = exported(&p, &format!("export-net-{name}"));
+        assert_eq!(all, (0..60).collect::<Vec<u32>>(), "{name}");
+        // Les voisines ne font pas relire le fichier.
+        assert_eq!(p.videos[&50].jumps(), 1, "{name}");
+    }
+}
+
+#[test]
+fn the_light_copy_loses_its_grain_too() {
+    let v = Arc::new(open("ecran.mkv"));
+    v.prepare(&temp("copie-nette"));
+    v.sketch(1.9, 1.0).unwrap();
+    wait(&v);
+    let mut p = project(&file("ecran.mkv"), 2.0);
+    let mut l = clip(2, 50, 0.0, 2.0, Take::default());
+    if let Kind::Image(i) = &mut l.kind {
+        i.neat = Some(Neat { force: 1.0, detail: 0.0 });
+    }
+    p.scenes[0].layers.push(l);
+    p.videos.insert(50, v.clone());
+    let o = Options { quality: motion_core::render::Quality::Draft, ..Options::fit(&p, 160) };
+    for i in [0, 13, 40, 59] {
+        let shown = Asset::plain(render(&p, i as f64 / 30.0 + 0.001, &o));
+        assert_eq!(number(&shown).0, i, "image {i}");
     }
 }
 
