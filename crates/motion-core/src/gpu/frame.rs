@@ -1,6 +1,6 @@
 //! Une image en cours sur la carte : la suite de ses gestes, puis son retour en mémoire.
 
-use super::{Block, Gpu, PATIENCE};
+use super::{Block, Gpu, patience};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use tiny_skia::Pixmap;
@@ -86,7 +86,7 @@ impl Frame {
             // Le paquet est plein : on fait déjà ce qui est noté.
             let at = self.submit(n, None);
             if let Some(old) = std::mem::replace(&mut n.last, at) {
-                let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(old), timeout: Some(PATIENCE) });
+                let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(old), timeout: Some(patience()) });
                 if done.is_err() {
                     self.gpu.fail("Elle ne répond plus.".into());
                 }
@@ -159,9 +159,9 @@ impl Frame {
         let slice = back.get().slice(..bytes);
         let (say, said) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| _ = say.send(r.is_ok()));
-        let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(at), timeout: Some(PATIENCE) });
+        let done = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(at), timeout: Some(patience()) });
         // La réponse peut être passée par un autre fil, qui attendait sa propre image : elle arrive alors un peu après.
-        let ok = done.is_ok() && said.recv_timeout(PATIENCE).unwrap_or(false);
+        let ok = done.is_ok() && said.recv_timeout(patience()).unwrap_or(false);
         if !ok || self.gpu.is_dead() {
             self.gpu.fail("Elle ne répond plus.".into());
             return None;

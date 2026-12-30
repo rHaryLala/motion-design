@@ -6,9 +6,6 @@ Le texte sous un numéro devient celui de la version publiée. Hetsika en montre
 
 - « Enlever le grain », dans l'onglet Effets : une vidéo filmée avec peu de lumière devient nette, sans être lissée, et s'étalonne mieux
 - « Agrandir en qualité » : une vidéo HD ou une petite photo garde des contours nets en 4K
-
-## 1.9.1
-
 - Trois intros de journal, dans la famille News : « Intro journal », « Mosaïque info » et « Journal papier »
 - Elles s'ouvrent sur tes rubriques et finissent sur « UAZ INFOS » : photos, mots et couleur se changent
 - « Journal du campus » porte lui aussi le titre « UAZ INFOS »

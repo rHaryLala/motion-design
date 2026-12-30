@@ -49,6 +49,10 @@ jobs:
         os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
+    env:
+      # Relier chaque programme d'essai avec l'optimisation finale prenait plus d'une heure sur un Mac Intel.
+      # L'application, elle, est toujours fabriquée et essayée avec, dans « application ».
+      CARGO_PROFILE_RELEASE_LTO: "off"
     steps:
       - uses: actions/checkout@v4
       - run: brew install nasm

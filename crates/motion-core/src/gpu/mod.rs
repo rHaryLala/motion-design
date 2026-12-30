@@ -44,8 +44,12 @@ pub enum State {
     Refused(String),
 }
 
-/// Au-delà, une carte qui ne répond pas ne répondra plus.
-const PATIENCE: Duration = Duration::from_secs(20);
+/// Au-delà, une carte qui ne répond pas ne répondra plus. Une carte simulée partage le processeur avec tous les
+/// autres essais : sur une petite machine chargée, elle peut être très lente sans être en panne.
+fn patience() -> Duration {
+    Duration::from_secs(if simulated() { 600 } else { 20 })
+}
+
 /// Images préparées en même temps : assez pour ne jamais la laisser attendre, sans remplir sa mémoire.
 const LANES: [usize; 2] = [3, 6];
 /// Photos gardées dans sa mémoire, et zones en réserve.
