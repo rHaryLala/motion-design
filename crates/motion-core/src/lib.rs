@@ -22,6 +22,7 @@ pub mod gpu;
 pub mod grade;
 pub mod label;
 pub mod links;
+pub mod series;
 pub mod list;
 pub mod listen;
 pub mod model;

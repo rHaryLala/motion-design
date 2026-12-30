@@ -6,7 +6,7 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::{Kind, Layer, List, ListItem, ListStyle};
 
-const ROW: f32 = 28.0;
+pub(super) const ROW: f32 = 28.0;
 
 /// La ligne où écrire maintenant, et si tout son texte est choisi.
 type Next = (usize, bool);
@@ -16,15 +16,19 @@ fn field(id: u64, item: &ListItem, i: usize) -> Id {
     Id::unique((id, item.ids.first().copied().unwrap_or(i as u64), "texte de la ligne"))
 }
 
-fn sight() -> Id {
+pub(super) fn sight() -> Id {
     Id::unique("ligne à montrer")
 }
 
 /// Place le curseur dans une ligne. Tout de suite : ce qu'on tape vite ne doit pas aller dans la précédente.
 fn aim(ui: &Ui, id: u64, l: &List, (i, all): Next) {
-    let Some(item) = l.items.get(i) else { return };
-    let to = field(id, item, i);
-    let end = text::CCursor::new(item.text.chars().count());
+    if let Some(item) = l.items.get(i) {
+        aim_at(ui, field(id, item, i), &item.text, all);
+    }
+}
+
+pub(super) fn aim_at(ui: &Ui, to: Id, s: &str, all: bool) {
+    let end = text::CCursor::new(s.chars().count());
     let from = if all { text::CCursor::new(0) } else { end };
     let mut st = text_edit::TextEditState::load(ui.ctx(), to).unwrap_or_default();
     st.cursor.set_char_range(Some(text::CCursorRange::two(from, end)));
@@ -112,7 +116,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, id: u64) {
 }
 
 /// La partie de `new` qui n'était pas dans `old` : son début et sa fin, en octets.
-fn added(old: &str, new: &str) -> (usize, usize) {
+pub(super) fn added(old: &str, new: &str) -> (usize, usize) {
     let a: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
     let same = old[a..].chars().rev().zip(new[a..].chars().rev()).take_while(|(a, b)| a == b);
     let z: usize = same.map(|c| c.0.len_utf8()).sum();
@@ -161,6 +165,34 @@ fn part(l: &mut List, i: usize, old: &str) -> Option<usize> {
     Some(last.min(l.items.len() - 1))
 }
 
+/// Les six points d'une ligne. Vrai tant qu'on la tient.
+pub(super) fn grip(ui: &mut Ui, (id, key): (u64, u64), held: Id, on: bool) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(14.0, ROW), Sense::hover());
+    let grip = ui.interact(r, Id::unique((id, key, "poignée")), Sense::drag()).on_hover_cursor(CursorIcon::Grab);
+    grip.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Déplacer la ligne"));
+    let c = if on || grip.hovered() { Color32::WHITE } else { Color32::from_gray(110) };
+    for k in 0..6 {
+        ui.painter().circle_filled(r.center() + vec2((k % 2) as f32 * 5.0 - 2.5, (k / 2) as f32 * 5.0 - 5.0), 1.3, c);
+    }
+    if grip.drag_started() {
+        ui.data_mut(|d| d.insert_temp(held, key));
+    }
+    if grip.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    if grip.drag_stopped() {
+        ui.data_mut(|d| d.remove::<u64>(held));
+    }
+    grip.dragged()
+}
+
+/// La ligne tenue prend la place de celle qu'on survole, une fois son milieu passé.
+pub(super) fn drop_at(mids: &[Rect], i: usize, y: f32) -> Option<usize> {
+    let to = mids.iter().enumerate().filter(|(k, r)| *k < i && y < r.center().y || *k > i && y > r.center().y);
+    let mut to = to.map(|x| x.0);
+    if y < mids[i].center().y { to.next() } else { to.last() }
+}
+
 /// Les lignes, l'une sous l'autre. Rend celle où écrire ensuite.
 fn rows(ui: &mut Ui, id: u64, l: &mut List) -> Option<Next> {
     let shown: Option<Id> = ui.data(|d| d.get_temp(sight()));
@@ -178,22 +210,8 @@ fn rows(ui: &mut Ui, id: u64, l: &mut List) -> Option<Next> {
         let item = &mut l.items[i];
         let r = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let (r, _) = ui.allocate_exact_size(vec2(14.0, ROW), Sense::hover());
-            let grip = ui.interact(r, Id::unique((id, key, "poignée")), Sense::drag()).on_hover_cursor(CursorIcon::Grab);
-            grip.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Déplacer la ligne"));
-            let c = if hand == Some(key) || grip.hovered() { Color32::WHITE } else { Color32::from_gray(110) };
-            for k in 0..6 {
-                ui.painter().circle_filled(r.center() + vec2((k % 2) as f32 * 5.0 - 2.5, (k / 2) as f32 * 5.0 - 5.0), 1.3, c);
-            }
-            if grip.drag_started() {
-                ui.data_mut(|d| d.insert_temp(held, key));
-            }
-            if grip.dragged() {
-                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            if grip(ui, (id, key), held, hand == Some(key)) {
                 moved = ui.ctx().pointer_latest_pos().map(|p| (i, p.y));
-            }
-            if grip.drag_stopped() {
-                ui.data_mut(|d| d.remove::<u64>(held));
             }
             if small {
                 ui.add_sized([18.0, ROW], Label::new(weak((i + 1).to_string())));
@@ -237,10 +255,7 @@ fn rows(ui: &mut Ui, id: u64, l: &mut List) -> Option<Next> {
         l.items.remove(i);
     }
     if let Some((i, y)) = moved {
-        // La ligne tenue prend la place de celle qu'on survole, une fois son milieu passé.
-        let to = mids.iter().enumerate().filter(|(k, r)| *k < i && y < r.center().y || *k > i && y > r.center().y);
-        let to = to.map(|x| x.0);
-        let to = if y < mids[i].center().y { to.min() } else { to.max() };
+        let to = drop_at(&mids, i, y);
         if let Some(to) = to {
             let it = l.items.remove(i);
             l.items.insert(to, it);

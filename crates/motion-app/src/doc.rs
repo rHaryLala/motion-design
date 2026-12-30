@@ -404,7 +404,7 @@ impl Doc {
     pub(crate) fn rewind_all(&mut self) {
         self.rewind();
         let (p, old) = (&mut self.project, &self.committed);
-        (p.sounds, p.captions, p.links) = (old.sounds.clone(), old.captions.clone(), old.links.clone());
+        (p.sounds, p.captions, p.links, p.series) = (old.sounds.clone(), old.captions.clone(), old.links.clone(), old.series.clone());
         let files = p.assets.keys().chain(p.videos.keys()).chain(p.audios.keys());
         p.next_id = files.map(|id| id + 1).fold(old.next_id, u64::max);
     }

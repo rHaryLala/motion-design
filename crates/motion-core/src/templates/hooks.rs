@@ -269,23 +269,15 @@ const HUES: [(Color, Color); 4] = [
 ];
 
 /// Avancement : trois traits en haut, remplis jusqu'à la chose en cours.
-fn steps(b: &mut Build, now: u32) {
+fn steps(b: &mut Build, now: u32) -> u64 {
     let (y, m) = b.by((250.0, 80.0), (80.0, 140.0), (75.0, 70.0));
-    let gap = 24.0;
-    let w = (b.w - 2.0 * m - 2.0 * gap) / 3.0;
-    let end = b.s.duration as f32;
-    for i in 0..3u32 {
-        let x = m + w * (i as f32 + 0.5) + gap * i as f32;
-        let l = b.shape("Étape", ShapeKind::Rect, w, 14.0, WHITE.alpha(80), x, y);
-        round(l, 7.0);
-        if i + 1 <= now {
-            let l = b.shape("Étape en cours", ShapeKind::Rect, w, 14.0, WHITE, x, y);
-            round(l, 7.0);
-            if i + 1 == now {
-                l.enter = Some(Motion::new(Preset::Wipe, end).dir(Dir::Right));
-            }
-        }
-    }
+    let zone = [m, y, b.w - m, 14.0];
+    b.p.series.last_mut().unwrap().bars = Some(zone);
+    let id = b.p.new_id();
+    let fills = (Fill::solid(WHITE.alpha(80)), Fill::solid(WHITE));
+    let l = crate::series::bars(id, zone, (3, now as usize - 1), b.s.duration, fills, &mut || b.p.new_id());
+    b.s.layers.push(l);
+    id
 }
 
 pub fn three(b: &mut Build, _: u32) {
@@ -296,10 +288,13 @@ pub fn three(b: &mut Build, _: u32) {
     let l = b.decor(DecorStyle::Blobs, 5, Fill::linear(Color::hex(0x5B3DF5).alpha(150), Color::hex(0xFF5B3E).alpha(110), 0.0));
     l.enter = enter(Preset::Fade, 0.4, 0.0);
     let (nx, ny, ns) = b.by((540.0, 660.0, 900.0), (480.0, 540.0, 900.0), (540.0, 370.0, 600.0));
+    let room = b.by(980.0, 800.0, 980.0);
     let l = b.text("3", HEAVY, 900, ns, ink, nx, ny);
     l.enter = enter(Preset::ZoomOut, 0.35, 0.0);
     l.motion_blur = true;
     l.shadow = soft(120, 24.0, 60.0);
+    tune(l, Align::Center, 0.0, room);
+    let count = l.id;
     b.hit(Sfx::Impact, 0.8, 0.0);
     let (tx, ty, ts, fit) = b.by((540.0, 1240.0, 176.0, 920.0), (1240.0, 540.0, 176.0, 960.0), (540.0, 840.0, 138.0, 920.0));
     let l = b.text("choses\nà savoir", HEAVY, 900, ts, WHITE, tx, ty);
@@ -307,6 +302,7 @@ pub fn three(b: &mut Build, _: u32) {
     tight(l, 1.02);
     l.enter = Some(Motion::new(Preset::Reveal, 0.45).by(Unit::Word, 0.5).delay(0.25));
     b.cut(Sfx::Whip, 0.6);
+    b.series("Points", Share::Phrase, Some(count));
 }
 
 pub fn point(b: &mut Build, i: u32) {
@@ -315,20 +311,29 @@ pub fn point(b: &mut Build, i: u32) {
     b.scene(&format!("Chose {i}"), if last { 2.8 } else { 2.4 }, Fill::solid(back), TransitionKind::Whip, Dir::Up);
     b.s.transition.dur = 0.28;
     let (nx, ny, ns) = b.by((540.0, 660.0, 760.0), (430.0, 570.0, 860.0), (540.0, 375.0, 480.0));
+    let room = b.by(980.0, 760.0, 980.0);
     let l = b.text(&i.to_string(), HEAVY, 900, ns, ink, nx, ny);
     l.enter = enter(Preset::Pop, 0.45, 0.0);
     l.motion_blur = true;
+    tune(l, Align::Center, 0.0, room);
+    let number = l.id;
     b.hit(Sfx::Pop, 0.6, 0.0);
     let (x, y, size, fit) = b.by((540.0, 1130.0, 164.0, 920.0), (1240.0, 470.0, 156.0, 1080.0), (540.0, 720.0, 138.0, 940.0));
     let title = ["", "La première", "La deuxième", "La troisième"][i as usize % 4];
     let l = b.text(title, HEAVY, 900, size, WHITE, x, y);
     tune(l, Align::Center, -45.0, fit);
     l.enter = Some(Motion::new(Preset::Reveal, 0.45).by(Unit::Word, 0.5).delay(0.12));
+    let what = l.id;
     let l = b.text("Explique-la ici\nen une phrase.", FONT, 600, size * 0.46, WHITE, x, y + size * 1.3);
     tune(l, Align::Center, -15.0, fit);
     tight(l, 1.18);
     l.enter = Some(Motion::new(Preset::Blur, 0.6).by(Unit::Word, 0.6).delay(0.45));
-    steps(b, i);
+    let why = l.id;
+    let steps = steps(b, i);
+    let (top, low) = b.by((1040.0, 1640.0), (170.0, 970.0), (620.0, 1040.0));
+    let zone = [x - fit / 2.0, top, x + fit / 2.0, low];
+    let s = Screen { zone, look: i - 1, middle: b.a == Aspect::Wide, number: Some(number), steps: Some(steps), ..Screen::default() };
+    b.screen(&[(what, size), (why, size * 0.46)], s);
     if !last {
         b.cut(Sfx::Whip, 0.6);
     }

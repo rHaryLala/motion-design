@@ -88,6 +88,15 @@ impl Monkey {
             self.app.insert(crate::doc::Element::List, None);
         }
         if self.dice.up_to(3) == 0 {
+            // Une suite d'écrans, avec un point de plus, moins, ou ailleurs, dans ce qui était déjà là.
+            let name = self.dice.one(&["3 choses à savoir", "Intro journal"]);
+            self.past.push(format!("suite {name}"));
+            let mut p = Project::fresh(a);
+            p.lay((templates::ALL.iter().find(|t| t.name == name).unwrap().build)(a), 0.0, false);
+            self.app.start(p, None);
+            self.app.doc.sel = self.app.doc.project.series[0].screens[0].slots.first().map(|s| s.id);
+        }
+        if self.dice.up_to(3) == 0 {
             self.past.push("étalonnage".into());
             self.app.grade_space(true);
         }

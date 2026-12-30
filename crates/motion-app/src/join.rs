@@ -141,11 +141,18 @@ impl Doc {
     pub(crate) fn keep_joined(&mut self) {
         let own = self.chosen();
         let (now, before) = self.gesture();
+        // Une suite d'écrans qu'on range place elle-même ses transitions.
+        let ranged: Vec<f64> = if now.series == before.series { Vec::new() } else {
+            before.series.iter().flat_map(|s| &s.screens).filter_map(|c| before.screen_span(c)).flat_map(|(a, b)| [a, b]).collect()
+        };
         let (Some(s), Some(old)) = (now.scenes.first_mut(), before.scenes.first()) else { return };
         let edges = |l: &Layer| [l.start, l.end];
         let mut moves = Vec::new();
         for p in old.layers.iter().filter(|l| matches!(l.kind, Kind::Pass(_)) && !l.locked && !own.contains(&l.id)) {
             let t = p.seam();
+            if ranged.iter().any(|r| (r - t).abs() < SAME) {
+                continue;
+            }
             let by = old.layers.iter().filter(|l| is_shot(l)).find_map(|l| {
                 let now = edges(s.layer(l.id)?);
                 let then = edges(l);

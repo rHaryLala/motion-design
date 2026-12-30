@@ -98,6 +98,7 @@ impl Project {
             });
         }
         layers.iter_mut().for_each(|l| follow::remap(l, &pairs));
+        self.series.extend(other.series.iter().map(|s| s.moved(&pairs)));
         // Les bruitages attachés suivent leurs calques ; une musique appartient à l'autre projet.
         for mut s in other.sounds {
             let Some(c) = &mut s.cue else { continue };

@@ -15,7 +15,7 @@ pub enum Page {
     Resolve,
 }
 
-const HINTS: [&str; 27] = [
+const HINTS: [&str; 28] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
@@ -35,6 +35,7 @@ const HINTS: [&str; 27] = [
     "« Garder au centre » : une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran. Une vidéo large posée en vertical suit alors son sujet.",
     "« Effacer au pinceau » : arrête la vidéo, peins une fois sur une ombre ou un objet, et il disparaît du début à la fin. Marche aussi sur une photo.",
     "Une liste se met en page toute seule : double-clique dessus, écris, Entrée pour la ligne suivante, ou colle un texte de plusieurs lignes. « Éléments » en a une à glisser sur ta vidéo.",
+    "« 3 choses à savoir » et « Intro journal » : clique sur un point, et ajoute, retire ou range les autres à droite. Chacun a son écran.",
     "Glisse « Étiquette » sur un objet : le point le suit, relié à ton titre. « Suivre un objet » fait de même pour un texte, une photo ou un logo.",
     "« Ajouter une caméra », sous les pistes : elle avance, tourne ou glisse, et tes calques prennent de la profondeur. « Libre » : déplace-la toi-même sur l'image.",
     "Modèle « Rétrospective » : dépose toutes tes photos d'un coup, ou leur dossier. La caméra les traverse.",

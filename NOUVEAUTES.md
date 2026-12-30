@@ -2,6 +2,13 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.12.0
+
+- « 3 choses à savoir » et « Intro journal » s'allongent tout seuls : ajoute un point, et il reçoit son écran, avec sa couleur ou sa photo, sa transition et ses bruitages
+- Glisse un point pour changer l'ordre, retire-le avec ✕ : la suite se décale, les numéros, les barres d'avancement et le grand chiffre du début suivent
+- Colle plusieurs lignes, une par point : « Dormir : huit heures par nuit » remplit le titre et l'explication
+- Un texte long passe à la ligne, rétrécit s'il le faut, et son écran dure plus longtemps
+
 ## 1.11.0
 
 - Les listes se mettent en page toutes seules : clique sur la liste, ajoute une ligne, retire-la ou glisse-la pour la ranger, et Hetsika recalcule la place, la taille et les colonnes

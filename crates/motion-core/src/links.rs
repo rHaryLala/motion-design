@@ -40,6 +40,7 @@ impl Project {
 
     /// Oublie les clips qui n'existent plus. Un clip n'est que dans un groupe, et un groupe en a au moins deux.
     pub fn tidy_links(&mut self) {
+        self.tidy_series();
         if self.links.is_empty() {
             return;
         }

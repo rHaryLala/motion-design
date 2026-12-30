@@ -62,6 +62,13 @@ fn duet(b: &mut Build, (font, weight, tracking): (&str, u16, f32), (one, two): (
     first
 }
 
+/// Ce qu'on y écrira sera aussi en capitales.
+fn caps(l: &mut Layer) {
+    if let Kind::Text(t) = &mut l.kind {
+        t.caps = true;
+    }
+}
+
 fn l_id(b: &Build) -> u64 {
     b.s.layers.last().unwrap().id
 }
@@ -91,7 +98,11 @@ pub fn shot(b: &mut Build, i: u32) {
     b.scene(&format!("{one} {two}"), 1.75, Fill::solid(COLD), TransitionKind::Glide, dir);
     b.s.transition.dur = 0.45;
     let end = b.s.duration;
+    if i == 0 {
+        b.series("Rubriques", Share::Words, None);
+    }
     cold(b, photo);
+    let photo = b.s.layers[0].id;
     let u = w.min(h) / 1080.0;
     // Le décor change de côté d'un plan à l'autre.
     let (sx, sy) = ([1.0, -1.0, 1.0, -1.0][n], [-1.0, 1.0, 1.0, -1.0][n]);
@@ -128,6 +139,13 @@ pub fn shot(b: &mut Build, i: u32) {
         b.hit(Sfx::Impact, 0.4, 0.0);
     }
     b.plane(-0.05);
+    let two = b.s.layers.len();
+    let texts: Vec<u64> = b.s.layers[two - 2..].iter_mut().map(|l| (caps(l), l.id).1).collect();
+    let beside = n % 2 == 0 && b.a == Aspect::Wide;
+    let sizes = if beside { [270.0; 2] } else { [b.by(210.0, 200.0, 180.0) * 0.86, b.by(210.0, 200.0, 180.0)] };
+    let half = w * if beside { 0.44 } else { 0.42 };
+    let zone = [cx - half, cy - b.by(420.0, 310.0, 310.0), cx + half, cy + b.by(420.0, 310.0, 310.0)];
+    b.screen(&[(texts[0], sizes[0]), (texts[1], sizes[1])], Screen { zone, look: i, middle: true, beside, photo: Some(photo), ..Screen::default() });
     let kind = if n % 2 == 0 { Move::Forward } else { Move::Slide };
     b.film(Make { force: b.by(0.14, 0.2, 0.16), ..Make::new(kind) }, 0.0, &[]);
     b.cut(Sfx::Whoosh, 0.35);

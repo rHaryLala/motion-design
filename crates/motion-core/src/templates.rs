@@ -6,6 +6,7 @@ use crate::cue::{self, Hook};
 use crate::model::*;
 use crate::paper::{Mount, MountStyle};
 use crate::presets::{LoopMotion, LoopPreset, Motion, Preset, Unit};
+use crate::series::{Screen, Series, Share, Slot};
 use crate::sfx::Sfx;
 use crate::camera::{Make, Move};
 use crate::{Anim, CutMode, Ease, Key, List, ListItem, ListStyle};
@@ -548,6 +549,12 @@ pub fn is_example(a: &Asset) -> bool {
     PICTURES.iter().any(|(name, file)| a.name == *name && a.bytes == *file)
 }
 
+/// Photos d'exemple d'un nouvel écran.
+pub(crate) fn examples() -> Vec<Arc<Asset>> {
+    use Picture::*;
+    [Library, Gate, Graduate, Campus, Fields, Class, Church, Sport, Road, Baobabs].map(picture).into()
+}
+
 /// Une photo d'exemple, pour montrer un effet.
 pub fn sample() -> Arc<Asset> {
     picture(Picture::Fields)
@@ -829,6 +836,27 @@ impl Build<'_> {
         first.into_iter().for_each(|id| self.sound(sfx.0, sfx.1, Hook::Enter(id), 0.0));
         self.s.layers.push(l);
         self.flat = self.s.layers.len();
+    }
+
+    /// Commence une suite d'écrans.
+    fn series(&mut self, name: &str, share: Share, total: Option<u64>) {
+        self.p.series.push(Series { name: name.into(), screens: Vec::new(), total, share, bars: None });
+    }
+
+    /// La scène est un écran de la dernière suite. `texts` : ses textes et leur taille voulue, déjà en place.
+    fn screen(&mut self, texts: &[(u64, f32)], s: Screen) {
+        let of = |id: u64| self.s.layer(id).and_then(|l| Some((l, l.text()?))).unwrap();
+        let slots: Vec<Slot> = texts.iter().map(|(id, size)| Slot { id: *id, text: of(*id).1.text.clone(), size: *size, at: Some([of(*id).0.pos.v.x, of(*id).0.pos.v.y]) }).collect();
+        let box_of = |id: u64| {
+            let (l, t) = of(id);
+            let half = t.text.split('\n').count() as f32 * t.line_height * t.size / 2.0;
+            (l.pos.v.y - half, l.pos.v.y + half)
+        };
+        let (first, last) = (box_of(texts[0].0), box_of(texts[texts.len() - 1].0));
+        let gap = if s.beside { texts[0].1 * 0.2 } else { last.0 - first.1 };
+        let anchor = if s.beside { of(texts[0].0).0.pos.v.y } else if s.middle { (first.0 + last.1) / 2.0 } else { first.0 };
+        let ids = self.s.layers.iter().map(|l| l.id).collect();
+        self.p.series.last_mut().unwrap().screens.push(Screen { ids, slots, gap, anchor, ..s });
     }
 
     /// Bruitage au milieu de la transition qui suit la scène.

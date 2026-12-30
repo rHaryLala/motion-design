@@ -1,7 +1,7 @@
 //! À droite : les réglages du calque ou du son choisi, ou ceux de toute la vidéo si rien n'est choisi.
 
 use motion_core::Within;
-use super::{group, camera, captions, film, listing, passage, sounds};
+use super::{group, camera, captions, film, listing, passage, screens, sounds};
 use crate::app::{App, Pick};
 use crate::doc::{Drag, Effect, Element};
 use crate::join::spread;
@@ -86,11 +86,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if let Some(id) = list {
                 listing::show(app, ui, Some(&[id]));
             }
+            // Les points d'une suite d'écrans, dès qu'on touche à l'un d'eux.
+            let suite = app.doc.layer().map(|l| l.id).and_then(|id| screens::of(app, id));
+            suite.into_iter().for_each(|i| screens::panel(app, ui, i));
             // Un modèle qu'on vient de poser : ses textes d'abord, tous ensemble.
             if let Some(l) = app.doc.layer().filter(|l| l.text().is_none()) {
                 let mut ids = app.doc.project.linked(l.id).to_vec();
                 ids.retain(|id| Some(*id) != list);
                 if ids.len() > 2 {
+                    let all: Vec<usize> = ids.iter().filter_map(|id| screens::of(app, *id)).collect();
+                    let more = all.first().copied().filter(|i| Some(*i) != suite);
+                    more.into_iter().for_each(|i| screens::panel(app, ui, i));
+                    let known = &app.doc.project.series;
+                    ids.retain(|id| !all.iter().any(|i| known.get(*i).is_some_and(|s| s.holds(*id))));
                     texts(app, ui, Some(&ids));
                     listing::show(app, ui, Some(&ids));
                 }
@@ -102,6 +110,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 _ if app.doc.inside() => group::inside(app, ui),
                 _ => film(app, ui),
             }
+            // Un texte changé dans l'image ou dans ses réglages se remet en page aussi.
+            app.doc.project.settle_series();
             giant(app, ui, before);
             ui.add_space(24.0);
         });
@@ -1756,7 +1766,14 @@ fn film(app: &mut App, ui: &mut Ui) {
     let now = app.time;
     let near = |l: &Layer| l.start < now + NEAR && l.end > now - NEAR;
 
-    texts(app, ui, None);
+    let suites = screens::near(app);
+    suites.iter().for_each(|i| screens::panel(app, ui, *i));
+    let held: Vec<u64> = {
+        let s = &app.doc.project.series;
+        app.doc.scene().layers.iter().map(|l| l.id).filter(|id| suites.iter().any(|i| s.get(*i).is_some_and(|s| s.holds(*id)))).collect()
+    };
+    let free: Vec<u64> = app.doc.scene().layers.iter().map(|l| l.id).filter(|id| !held.contains(id)).collect();
+    texts(app, ui, (!held.is_empty()).then_some(&free[..]));
     listing::show(app, ui, None);
     if app.doc.scene().phrase().is_some() {
         section(ui, "Ma voix", |ui| {

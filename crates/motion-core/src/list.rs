@@ -214,29 +214,50 @@ impl Default for List {
 }
 
 /// Largeurs des mots d'un texte, pour une taille de 1.
-struct Words {
+pub(crate) struct Words {
     /// Une suite par ligne imposée : le mot, et sa largeur.
     rows: Vec<Vec<(String, f32)>>,
     space: f32,
 }
 
 fn wide(text: &str, font: &str, weight: u16) -> f32 {
-    layout(&TextProps::new(text, font, weight, 100.0)).area.map_or(0.0, |a| a.w()) / 100.0
+    measure(&TextProps::new(text, font, weight, 100.0))
+}
+
+fn measure(t: &TextProps) -> f32 {
+    layout(t).area.map_or(0.0, |a| a.w()) / 100.0
 }
 
 impl Words {
     fn of(text: &str, font: &str, weight: u16) -> Words {
-        let space = (wide("n n", font, weight) - wide("nn", font, weight)).max(0.1);
-        let row = |s: &str| crate::text::words(s).into_iter().map(|w| (w.to_string(), wide(w, font, weight))).collect();
+        Words::like(&TextProps::new("", font, weight, 100.0), text)
+    }
+
+    /// Ce texte, écrit comme `t` : sa police, ses capitales, son espacement.
+    pub(crate) fn like(t: &TextProps, text: &str) -> Words {
+        let one = |s: &str| measure(&TextProps { italic: t.italic, tracking: t.tracking, caps: t.caps, ..TextProps::new(s, &t.font, t.weight, 100.0) });
+        let space = (one("n n") - one("nn")).max(0.1);
+        let row = |s: &str| crate::text::words(s).into_iter().map(|w| (w.to_string(), one(w))).collect();
         Words { rows: text.trim().split('\n').map(row).collect(), space }
     }
 
-    fn longest(&self) -> f32 {
+    /// Lignes voulues.
+    pub(crate) fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Largeur de la plus longue ligne, sans la couper.
+    pub(crate) fn whole(&self) -> f32 {
+        let row = |r: &Vec<(String, f32)>| r.iter().map(|w| w.1).sum::<f32>() + self.space * r.len().saturating_sub(1) as f32;
+        self.rows.iter().map(row).fold(0.0, f32::max)
+    }
+
+    pub(crate) fn longest(&self) -> f32 {
         self.rows.iter().flatten().map(|w| w.1).fold(0.0, f32::max)
     }
 
     /// Ses lignes, quand chacune a cette largeur au plus.
-    fn cut(&self, room: f32) -> Vec<String> {
+    pub(crate) fn cut(&self, room: f32) -> Vec<String> {
         let mut out = Vec::new();
         for row in &self.rows {
             let (mut line, mut long) = (String::new(), 0.0);
@@ -258,7 +279,7 @@ impl Words {
     }
 
     /// Autant de lignes, mais de longueurs voisines : pas de mot seul à la fin.
-    fn even(&self, room: f32) -> Vec<String> {
+    pub(crate) fn even(&self, room: f32) -> Vec<String> {
         let n = self.cut(room).len();
         let (mut lo, mut hi) = (self.longest().min(room), room);
         for _ in 0..12 {

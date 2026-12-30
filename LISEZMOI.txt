@@ -133,6 +133,17 @@ Onglet « Éléments », « Liste » : la même chose à glisser sur n'importe q
 « Séparer en calques » (Ctrl+Maj+G) rend chaque texte libre ; la mise en page n'est alors plus automatique.
 Un modèle posé avant la version 1.11 garde ses textes séparés : pose-le de nouveau pour avoir la liste.
 
+UN ÉCRAN POUR CHAQUE POINT
+Dans « 3 choses à savoir » et « Intro journal », chaque point occupe tout l'écran. Clique sur n'importe lequel :
+tous s'affichent à droite, avec leurs deux textes, et l'image montre celui que tu écris.
+- « + Ajouter un point » lui crée son écran : fond, photo d'exemple, transition et bruitages. Entrée fait pareil.
+- ✕ retire le point et son écran. Les six points à gauche le glissent plus haut ou plus bas.
+- Colle un texte de plusieurs lignes : chacune devient un point. Dans « 3 choses à savoir », ce qui suit les deux
+  points va dans l'explication ; dans « Intro journal », la ligne se partage entre le blanc et le rouge.
+Ce qui vient après se décale. Les numéros, les barres d'avancement et le grand chiffre du début suivent.
+Un texte long passe à la ligne et rétrécit ; un texte que tu as déplacé à la main reste où tu l'as mis.
+Douze points au plus. Un modèle posé avant la version 1.12 ne change pas : pose-le de nouveau pour en profiter.
+
 RÉUSSIR UNE VIDÉO DE VŒUX
 - Les trois premières secondes : une question, pas un logo. « Question d'ouverture » est faite pour ça.
 - Le nom et la fonction de la personne, dès qu'elle parle : onglet « Éléments », « Bandeaux de nom ».

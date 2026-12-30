@@ -2414,6 +2414,9 @@ pub struct Project {
     /// Clips liés : choisir ou déplacer l'un emporte les autres. Chacun est dans un seul groupe.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Vec<u64>>,
+    /// Suites d'écrans qui s'allongent toutes seules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub series: Vec<crate::series::Series>,
     pub next_id: u64,
 }
 
@@ -2424,6 +2427,7 @@ impl PartialEq for Project {
             && self.next_id == o.next_id
             && self.tint == o.tint
             && self.links == o.links
+            && self.series == o.series
             && self.sounds == o.sounds
             && self.audios.keys().eq(o.audios.keys())
             && self.care == o.care
@@ -2564,6 +2568,7 @@ impl Project {
             captions: None,
             tint: None,
             links: Vec::new(),
+            series: Vec::new(),
             next_id: 1,
         }
     }
@@ -2828,6 +2833,8 @@ impl Project {
             return;
         }
         self.parts_mut().flat_map(|s| &mut s.layers).for_each(|l| refit(l, (ow, oh), (nw, nh)));
+        let k = (nw / ow).min(nh / oh);
+        self.series.iter_mut().for_each(|s| s.refit(k, vec2(ow / 2.0, oh / 2.0), vec2(nw / 2.0, nh / 2.0)));
         let old = (self.width, self.height);
         (self.width, self.height) = (w, h);
         self.fit_captions(old);
