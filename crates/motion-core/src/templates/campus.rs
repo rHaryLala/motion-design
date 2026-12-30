@@ -152,9 +152,9 @@ pub fn count(b: &mut Build, i: u32) {
     b.s.transition.dur = 0.3;
     let end = b.s.duration;
     let u = w.min(h);
-    let (x, y) = (w / 2.0, h * b.by(0.46, 0.5, 0.5));
+    let (x, y) = (w / 2.0, h * b.by(0.46, 0.555, 0.565));
     hatch(b, ring.alpha(110), x + u * [0.3, -0.32, 0.28][i as usize % 3], y - u * 0.3, u * 0.7, u * 0.55, 90, 3 + i, 0.0);
-    let d = u * b.by(0.86, 0.84, 0.82);
+    let d = u * b.by(0.86, 0.75, 0.76);
     let l = b.shape("Cercle", ShapeKind::Ring, d, d, ink.alpha(36), x, y);
     if let Kind::Shape(s) = &mut l.kind {
         s.inner = 0.94;
@@ -164,14 +164,12 @@ pub fn count(b: &mut Build, i: u32) {
         s.inner = 0.94;
         s.sweep.keys = vec![key(0.0, 0.0, Ease::Glide), key(end, 1.0, Ease::Linear)];
     }
-    let l = b.text(&n.to_string(), BIG, 400, u * 0.86, ink, x, y + u * 0.02);
+    let l = b.text(&n.to_string(), BIG, 400, d, ink, x, y + u * 0.02);
     l.enter = enter(Preset::ZoomOut, 0.5, 0.0);
     l.scale.keys = vec![key(0.0, vec2(1.0, 1.0), Ease::Linear), key(end, vec2(1.07, 1.07), Ease::Linear)];
     b.hit(Sfx::Impact, 0.45, 0.0);
-    if b.a != Aspect::Square {
-        let l = b.text("ÇA COMMENCE DANS", BOLD, 800, 40.0, ink, x, b.by(h * 0.13, h * 0.055, 0.0));
-        tune(l, Align::Center, 220.0, w * 0.86);
-    }
+    let l = b.text("ÇA COMMENCE DANS", BOLD, 800, 40.0, ink, x, h * b.by(0.13, 0.095, 0.095));
+    tune(l, Align::Center, 220.0, w * 0.86);
 }
 
 /// L'annonce que le compte à rebours préparait.
