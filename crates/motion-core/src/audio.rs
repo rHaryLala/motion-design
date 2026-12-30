@@ -67,6 +67,12 @@ impl Audio {
         Ok(Audio { name: name.into(), bytes, pcm: Arc::new(pcm), peaks, rhythm, shelf: Shelf::default(), said: Said::default() })
     }
 
+    /// Échantillons d'un fichier déjà en 48 kHz, sans rien mesurer.
+    pub(crate) fn frames_of(bytes: &'static [u8]) -> Result<Vec<Frame>, String> {
+        let (raw, rate, _) = read(Box::new(std::io::Cursor::new(bytes)))?;
+        if rate == RATE { Ok(raw) } else { Err(format!("{rate} Hz")) }
+    }
+
     /// Son d'un fichier vidéo, calé sur ses images : il commence et finit avec elles.
     /// `shift` : décalage à ajouter aux instants du fichier.
     pub fn of_video(src: Box<dyn MediaSource>, shift: f64, duration: f64) -> Result<Audio, String> {

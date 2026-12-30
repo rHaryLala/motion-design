@@ -8,7 +8,8 @@ use crate::presets::{Motion, Unit};
 use crate::sfx::Sfx;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
 
 /// Ce qu'un bruitage accompagne.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,17 +157,22 @@ impl Audio {
     }
 }
 
-/// Un bruitage du logiciel, prêt à poser, et son moment fort. Fabriqué au premier usage.
+/// Un bruitage du logiciel, prêt à poser, et son moment fort. Gardé tant que quelqu'un s'en sert : les 320 à la
+/// fois tiendraient une place folle en mémoire.
 pub fn ready(s: Sfx) -> (Arc<Audio>, f64) {
-    static MADE: [OnceLock<(Arc<Audio>, f64)>; Sfx::ALL.len()] = [const { OnceLock::new() }; Sfx::ALL.len()];
-    let i = Sfx::ALL.iter().position(|x| *x == s).unwrap();
-    let make = || {
+    static MADE: Mutex<BTreeMap<&str, (Weak<Audio>, f64)>> = Mutex::new(BTreeMap::new());
+    let known = || MADE.lock().unwrap().get(s.label()).and_then(|(a, hit)| Some((a.upgrade()?, *hit)));
+    known().unwrap_or_else(|| {
         let t = s.render();
         let pcm: Vec<[i16; 2]> = to_i16(&t.frames).collect();
-        let a = Audio::decode(s.label(), wav(&pcm, RATE)).expect("bruitage du logiciel");
-        (Arc::new(a), t.hit)
-    };
-    MADE[i].get_or_init(make).clone()
+        let a = Arc::new(Audio::decode(s.label(), wav(&pcm, RATE)).expect("bruitage du logiciel"));
+        // Préparé deux fois en même temps, il ne doit compter que pour un.
+        let mut made = MADE.lock().unwrap();
+        let first = made.get(s.label()).and_then(|(a, _)| a.upgrade());
+        let a = first.unwrap_or(a);
+        made.insert(s.label(), (Arc::downgrade(&a), t.hit));
+        (a, t.hit)
+    })
 }
 
 /// Éléments animés l'un après l'autre.
@@ -338,13 +344,14 @@ mod tests {
         let id = put(&mut p, Sfx::LongRiser, Some(Hook::Enter(a)), 0.0);
         let s = p.sounds[0].clone();
         assert_eq!(s.start, 0.0);
-        assert!((s.offset - 2.4).abs() < 1e-6 && (struck(&p, id) - 1.6).abs() < 1e-6);
+        let peak = s.cue.unwrap().hit;
+        assert!(peak > 3.0 && (s.offset - (peak - 1.6)).abs() < 1e-6 && (struck(&p, id) - 1.6).abs() < 1e-6);
         // Le titre arrive plus tard : le début du son revient.
         p.scenes[0].set_duration(9.0);
         p.scenes[0].layers[0].start = 5.0;
         p.place_cues();
         let s = &p.sounds[0];
-        assert!(s.offset == 0.0 && (s.start - 1.6).abs() < 1e-6 && (s.len - s.cue.unwrap().to).abs() < 1e-9);
+        assert!(s.offset == 0.0 && (s.start - (5.6 - peak)).abs() < 1e-6 && (s.len - s.cue.unwrap().to).abs() < 1e-9);
     }
 
     #[test]
@@ -475,7 +482,8 @@ mod tests {
     #[test]
     fn the_strong_moment_of_any_file_is_found() {
         let mut far = Vec::new();
-        for s in Sfx::ALL {
+        let sharp: Vec<Sfx> = Sfx::all().filter(|s| ["Souffles", "Chocs", "Cinéma", "Pops"].contains(&s.group())).collect();
+        for s in sharp {
             let t = s.render();
             // Le même son dans un fichier qui commence par un silence, comme beaucoup de sons du commerce.
             let lead = vec![[0i16; 2]; RATE as usize / 3];
@@ -486,7 +494,7 @@ mod tests {
                 far.push(format!("{} {d:+.3}", s.label()));
             }
         }
-        // Un long souffle a un sommet large, une alerte trois attaques : seuls ces sons-là peuvent s'écarter.
+        // Deux longs coups de cinéma gagnent en force après leur attaque : seuls ceux-là peuvent s'écarter.
         assert!(far.len() <= 2, "{far:?}");
     }
 

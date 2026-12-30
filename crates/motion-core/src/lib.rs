@@ -35,6 +35,7 @@ pub mod pace;
 pub mod render;
 pub mod rhythm;
 pub mod scene;
+pub mod kit;
 pub mod sfx;
 pub mod steady;
 pub mod studio;

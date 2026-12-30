@@ -233,7 +233,7 @@ pub fn words(b: &mut Build, _: u32) {
         // La première ligne reste à la même distance du filet, qu'il y en ait une ou deux.
         let low = if s.contains('\n') { size * 0.58 } else { 0.0 };
         title(b, s, size, Color::WHITE, x, y + low, align, at + 0.15);
-        b.hit(if i == 0 { Sfx::LongWhoosh } else { Sfx::Paper }, 0.16, 0.0);
+        b.hit(if i == 0 { Sfx::LongWhoosh } else { Sfx::Page }, 0.16, 0.0);
         b.plane(away);
     }
     travel(b, b.by(18.0, 28.0, 14.0));
@@ -255,7 +255,7 @@ pub fn points(b: &mut Build, _: u32) {
         let l = b.text(&(i + 1).to_string(), SERIF, 700, 44.0 * k, GOLD, x, y);
         tune(l, Align::Left, 0.0, 90.0);
         l.enter = enter(Preset::Fade, 0.6, at + 0.1);
-        b.hit(Sfx::Paper, 0.16, 0.0);
+        b.hit(Sfx::Page, 0.16, 0.0);
         let l = b.text(s, SANS, 500, 38.0 * k, Color::WHITE, x + 62.0 * k, y);
         tune(l, Align::Left, 0.0, w - 70.0 * k);
         l.shadow = soft(110, 2.0, 16.0);

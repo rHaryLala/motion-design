@@ -7,6 +7,7 @@ Le texte sous un numéro devient celui de la version publiée. Hetsika en montre
 - Trois intros de journal, dans la famille News : « Intro journal », « Mosaïque info » et « Journal papier »
 - Elles s'ouvrent sur tes rubriques et finissent sur « UAZ INFOS » : photos, mots et couleur se changent
 - « Journal du campus » porte lui aussi le titre « UAZ INFOS »
+- 320 nouveaux bruitages remplacent les 19 anciens, dans les modèles et les transitions aussi : ils sont rangés par famille, et se cherchent par un mot. Tes projets déjà faits gardent leurs sons
 
 ## 1.9.0
 

@@ -5,12 +5,13 @@ use super::home::{round_corners, template_image};
 use crate::app::{App, Pick, Then};
 use crate::doc::{Doc, Drag, Effect, Element, Media};
 use crate::keys::say;
-use crate::mine::{self, Shape};
+use crate::mine::Shape;
 use crate::theme::*;
 use eframe::egui::*;
+use motion_core::kit::FAMILIES;
 use motion_core::presets::{LoopPreset, Preset};
 use motion_core::{
-    Aspect, BannerStyle, Camera, Color, DecorStyle, Fill, Hook, Kind, Move, Pace, PhotoLook, Pose, Project, Ramp, Scene, ShapeKind, Transition, TransitionKind, templates,
+    Aspect, BannerStyle, Camera, Color, DecorStyle, Fill, Hook, Kind, Move, Pace, PhotoLook, Pose, Project, Ramp, Scene, Sfx, ShapeKind, Transition, TransitionKind, templates,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,6 +33,9 @@ pub struct State {
     moment: Moment,
     /// Dans l'onglet des sons : ceux du logiciel, ou les siens.
     pub own: bool,
+    /// Ce qu'on y cherche, et la famille ouverte.
+    asked: String,
+    family: usize,
     /// Une transition arrive avec son bruitage.
     pub noisy: bool,
     /// Place du panneau à l'écran.
@@ -41,7 +45,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> State {
-        State { tab: Tab::default(), moment: Moment::default(), own: false, noisy: true, area: None, demos: HashMap::new() }
+        State { tab: Tab::default(), moment: Moment::default(), own: false, asked: String::new(), family: 0, noisy: true, area: None, demos: HashMap::new() }
     }
 }
 
@@ -250,9 +254,7 @@ fn sounds(app: &mut App, ui: &mut Ui) {
     let own = if n > 0 { format!("Mes sons ({n})") } else { "Mes sons".into() };
     segmented(ui, &mut app.library.own, &[(false, "Du logiciel"), (true, &own)]);
     if !app.library.own {
-        for (g, list) in mine::groups() {
-            group(app, ui, g, &list);
-        }
+        kit(app, ui);
         return;
     }
     ui.add_space(4.0);
@@ -276,6 +278,36 @@ fn sounds(app: &mut App, ui: &mut Ui) {
     }
     let list: Vec<Drag> = app.mine.list.iter().map(|m| Drag::Mine(m.id)).collect();
     group(app, ui, "", &list);
+}
+
+/// Les bruitages du logiciel : une famille à la fois, ou ce qu'on cherche dans toutes.
+fn kit(app: &mut App, ui: &mut Ui) {
+    ui.add_space(4.0);
+    let e = TextEdit::singleline(&mut app.library.asked).hint_text("Chercher : clic, argent, montée…").desired_width(f32::INFINITY);
+    ui.add(e);
+    let asked = app.library.asked.trim().to_string();
+    if asked.is_empty() {
+        let now = &mut app.library.family;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (i, (name, _)) in FAMILIES.iter().enumerate() {
+                ui.selectable_value(now, i, *name);
+            }
+        });
+    }
+    let shelves = if asked.is_empty() { FAMILIES[app.library.family].1.to_vec() } else { FAMILIES.iter().flat_map(|f| f.1).copied().collect() };
+    let mut any = false;
+    for g in shelves {
+        let list: Vec<Drag> = Sfx::all().filter(|s| s.group() == g && s.answers(&asked)).map(Drag::Sfx).collect();
+        if !list.is_empty() {
+            any = true;
+            group(app, ui, g, &list);
+        }
+    }
+    if !any {
+        ui.add_space(6.0);
+        hint(ui, "Aucun bruitage à ce nom. Essaie un mot plus court, ou plus simple.");
+    }
 }
 
 /// Onde d'un son, bouton pour le poser, et avancée de l'écoute.
@@ -367,9 +399,10 @@ fn group(app: &mut App, ui: &mut Ui, title: &str, items: &[Drag]) {
         ui.label(strong(title, 13.5));
     }
     let gap = 8.0;
-    let cols = (ui.available_width() / 92.0).floor().clamp(2.0, 5.0);
-    let w = ((ui.available_width() - gap * (cols - 1.0)) / cols).floor();
     let sound = items.first().is_some_and(|i| i.is_sound());
+    // Un bruitage se choisit à son nom, plus long que celui d'un effet.
+    let cols = (ui.available_width() / if sound { 128.0 } else { 92.0 }).floor().clamp(2.0, 5.0);
+    let w = ((ui.available_width() - gap * (cols - 1.0)) / cols).floor();
     let h = if sound { 46.0 } else { (w * TILE.1 / TILE.0).round() };
     for row in items.chunks(cols as usize) {
         ui.horizontal(|ui| {

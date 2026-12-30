@@ -356,7 +356,8 @@ Pour un bon résultat : un sujet net, bien éclairé, qui se distingue du fond. 
 Prévois environ 1,5 Go de mémoire libre pendant le détourage d'une photo.
 
 LES BRUITAGES
-Onglet « Sons » : clique sur un bruitage pour l'écouter, glisse-le pour le poser. Les 19 sons sont libres de droits.
+Onglet « Sons » : clique sur un bruitage pour l'écouter, glisse-le pour le poser.
+Il y en a 320, libres de droits, même pour une vidéo commerciale : choisis une famille, ou écris un mot dans « Chercher ».
 Sur un titre ou une photo : il tombe pile à l'arrivée, puis le suit si tu le déplaces, le copies ou le supprimes.
 Dans la timeline, lâche-le au bout de la barre d'un calque pour marquer son départ.
 Sur une transition : il accompagne le passage. Sur la ligne du bas, ou avec « + » : il se place où tu veux.

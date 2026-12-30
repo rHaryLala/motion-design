@@ -3,7 +3,7 @@
 
 use crate::app::{data_dir, is_sound, is_video};
 use crate::doc::Drag;
-use motion_core::{Audio, Sfx};
+use motion_core::Audio;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -153,17 +153,10 @@ pub fn keep(dir: &Path, from: &Path) -> Result<(PathBuf, Shape), String> {
     unreachable!()
 }
 
-/// Sons du logiciel, dans l'ordre de l'onglet.
-pub fn groups() -> impl Iterator<Item = (&'static str, Vec<Drag>)> {
-    ["Passages", "Impacts", "Montées", "Petits sons"].into_iter().map(|g| {
-        (g, Sfx::ALL.into_iter().filter(|s| s.group() == g).map(Drag::Sfx).collect())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use motion_core::audio::wav;
+    use motion_core::{Sfx, audio::wav};
 
     fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mes-sons-{name}-{}", std::process::id()));
@@ -215,7 +208,7 @@ mod tests {
         let a = s.insert("sons/Aïe.mp3".into());
         assert_eq!(s.insert("sons/boum__sec.wav".into()), b);
         assert_eq!(s.list.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Aïe", "boum sec"]);
-        assert_eq!((s.name(a), s.name(Drag::Sfx(Sfx::Pop))), ("Aïe".into(), "Pop".into()));
+        assert_eq!((s.name(a), s.name(Drag::Sfx(Sfx::Pop))), ("Aïe".into(), "Pop, moyen".into()));
     }
 
     #[test]
@@ -223,10 +216,5 @@ mod tests {
         let shape = |v: i16| Shape::of(&Audio::decode("x", wav(&vec![[v; 2]; 9_600], 48_000)).unwrap());
         assert!((shape(4_000).bars[10] - 1.0).abs() < 0.01 && shape(0).bars.iter().all(|v| *v == 0.0));
         assert!((shape(4_000).secs - 0.2).abs() < 1e-6);
-    }
-
-    #[test]
-    fn every_built_in_sound_is_in_the_tab() {
-        assert_eq!(groups().map(|g| g.1.len()).sum::<usize>(), Sfx::ALL.len());
     }
 }

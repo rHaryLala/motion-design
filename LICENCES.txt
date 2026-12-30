@@ -30,6 +30,8 @@ Hetsika contient des composants écrits par d'autres, compilés dans le programm
   Accès au système : windows-rs, Microsoft, et objc2, Mads Marquart, licence Apache 2.0. Texte plus bas.
 - Installateur Windows : NSIS, licence zlib/libpng (https://nsis.sourceforge.io/License).
 - Polices : SIL Open Font License 1.1 (https://openfontlicense.org).
+- Bruitages : SFX Kit, Wyzowl, domaine public (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/).
+  Kit d'origine : https://huggingface.co/datasets/wyzowl/sfx-kit
 - Contours des terres : Natural Earth, domaine public.
 - Logo de l'Université Adventiste Zurcher : il appartient à l'université, et cette liste ne donne
   aucun droit de s'en servir sans son accord.

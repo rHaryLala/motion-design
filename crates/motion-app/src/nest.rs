@@ -289,7 +289,7 @@ mod tests {
             d.scene_mut().layer_mut(id).unwrap().end = t + 4.0;
             id
         });
-        let (a, hit) = ready(Sfx::ALL[0]);
+        let (a, hit) = ready(Sfx::Whoosh);
         let cue = d.add_cue(a, hit, Some(Hook::Enter(ids[1])), 0.0);
         d.sel = None;
         d.tidy();

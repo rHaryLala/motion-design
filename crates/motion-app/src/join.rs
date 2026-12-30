@@ -110,7 +110,7 @@ impl Doc {
     pub fn dress(&mut self, on: Hook, was: Option<TransitionKind>, now: TransitionKind, add: bool) {
         let sel = self.sel;
         let old = self.sound_on(on).map(|s| (s.id, s.name.clone()));
-        let own = |name: &str| was.and_then(TransitionKind::sound).is_some_and(|s| s.label() == name);
+        let own = |name: &str| was.and_then(TransitionKind::sound).is_some_and(|s| s.label() == name || s.former() == Some(name));
         match (old, now.sound()) {
             (Some((id, name)), Some(s)) if own(&name) && s.label() != name => {
                 let (a, hit) = cue::ready(s);
@@ -234,7 +234,7 @@ mod tests {
         // Une autre, posée au même endroit, prend sa place, et son bruitage aussi.
         d.join(TransitionKind::Glitch, 2.5, true);
         assert_eq!((passes(&d).len(), d.project.sounds.len()), (1, 1));
-        assert_eq!((passes(&d)[0].name.as_str(), d.project.sounds[0].name.as_str()), ("Glitch", "Glitch"));
+        assert_eq!((passes(&d)[0].name.as_str(), d.project.sounds[0].name.as_str()), ("Glitch", Sfx::Glitch.label()));
         // Tout près du début, elle est plus courte plutôt que décalée.
         d.join(TransitionKind::Fire, 0.3, false);
         let l = passes(&d).into_iter().find(|l| l.start < 0.1).unwrap();
@@ -275,11 +275,15 @@ mod tests {
         let (a, hit) = cue::ready(Sfx::Ding);
         d.add_cue(a, hit, Some(h), 0.0);
         d.join(TransitionKind::Tear, 2.5, true);
-        assert_eq!(d.project.sounds.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Ding"]);
+        assert_eq!(d.project.sounds.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), [Sfx::Ding.label()]);
         d.hush(h, TransitionKind::Tear, false);
         assert!(d.project.sounds.is_empty());
         d.hush(h, TransitionKind::Tear, true);
-        assert_eq!(d.sound_on(h).unwrap().name, "Papier déchiré");
+        assert_eq!(d.sound_on(h).unwrap().name, Sfx::Tear.label());
+        // Un projet d'avant garde les anciens sons : celui de sa transition change encore avec elle.
+        d.project.sounds[0].name = "Papier déchiré".into();
+        d.join(TransitionKind::Glitch, 2.5, true);
+        assert_eq!(d.project.sounds.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), [Sfx::Glitch.label()]);
         // Sans bruitage demandé, rien ne s'ajoute.
         d.hush(h, TransitionKind::Tear, false);
         d.join(TransitionKind::Fire, 2.5, false);

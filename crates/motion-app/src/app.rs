@@ -15,7 +15,7 @@ use crate::ui::{captions, color, export, help, home, inspector, library, power, 
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
-use motion_core::{Aspect, Asset, Audio, CutMode, Hook, ImageProps, Kind, Layer, Move, Pose, Project, Scene, Take, TransitionKind, Video, cue};
+use motion_core::{Aspect, Asset, Audio, CutMode, Hook, ImageProps, Kind, Layer, Move, Pose, Project, Scene, Sfx, Take, TransitionKind, Video, cue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -1407,7 +1407,7 @@ impl App {
         if std::mem::replace(&mut self.mine.seen, true) {
             return;
         }
-        let mut list: Vec<(Drag, Option<PathBuf>)> = mine::groups().flat_map(|g| g.1).map(|d| (d, None)).collect();
+        let mut list: Vec<(Drag, Option<PathBuf>)> = Sfx::all().map(|s| (Drag::Sfx(s), None)).collect();
         list.extend(mine::files(&mine::dir()).into_iter().map(|p| (self.mine.insert(p.clone()), Some(p))));
         let ctx = self.ctx.clone();
         self.in_background(move |tx| {

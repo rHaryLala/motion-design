@@ -1,5 +1,6 @@
 //! Les sons : leurs pistes en bas de la timeline, et leurs réglages à droite.
 
+use motion_core::kit::FAMILIES;
 use motion_core::Within;
 use super::inspector::{At, ease_grid, num, section, slide64, volume};
 use super::{captions, care, dropped, group, hovering, stage};
@@ -7,13 +8,12 @@ use super::timeline::{Axis, nearest, stick, thinned};
 use motion_core::captions::Edge;
 use crate::app::{App, Then};
 use crate::doc::Drag;
-use crate::mine;
 use crate::keys::say;
 use crate::theme::*;
 use eframe::egui::{self, *};
 use motion_core::cue::{self, arrives};
 use motion_core::talk::UNDER;
-use motion_core::{Anim, Audio, Beat, Hook, Sound, Source};
+use motion_core::{Anim, Audio, Beat, Hook, Sfx, Sound, Source};
 use motion_core::audio::MIN_SOUND;
 use std::sync::Arc;
 
@@ -280,24 +280,30 @@ fn cue_clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axi
 fn pick_sound(app: &mut App, ui: &mut Ui) -> Option<Drag> {
     app.open_mine();
     let mut out = None;
-    let mut list = |ui: &mut Ui, title: &str, items: Vec<(Drag, String)>| {
+    fn list(ui: &mut Ui, title: &str, items: Vec<(Drag, String)>, out: &mut Option<Drag>) {
         ui.menu_button(title, |ui| {
             ui.set_min_width(170.0);
             ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for (d, name) in items {
                     if ui.button(name).clicked() {
-                        out = Some(d);
+                        *out = Some(d);
                     }
                 }
             });
         });
-    };
-    for (g, l) in mine::groups() {
-        list(ui, g, l.into_iter().map(|d| (d, d.label())).collect());
+    }
+    for (family, shelves) in FAMILIES {
+        ui.menu_button(family, |ui| {
+            ui.set_min_width(170.0);
+            for g in shelves {
+                let items = Sfx::all().filter(|s| s.group() == *g).map(|s| (Drag::Sfx(s), s.label().into())).collect();
+                list(ui, g, items, &mut out);
+            }
+        });
     }
     if !app.mine.list.is_empty() {
         let own = app.mine.list.iter().map(|m| (Drag::Mine(m.id), m.name.clone())).collect();
-        list(ui, "Mes sons", own);
+        list(ui, "Mes sons", own, &mut out);
     }
     if out.is_some() {
         ui.close();

@@ -2741,7 +2741,7 @@ mod tests {
         let (a, hit) = cue::ready(Sfx::Riser);
         d.swap_cue(id, a, hit);
         let s = d.sound().unwrap();
-        assert!((s.struck().unwrap() - at - 0.3).abs() < 1e-9 && s.volume.v == 0.5 && s.name == "Montée");
+        assert!((s.struck().unwrap() - at - 0.3).abs() < 1e-9 && s.volume.v == 0.5 && s.name == Sfx::Riser.label());
         // Un fichier choisi à la main prend la place du bruitage de la même façon.
         d.add_sound(noise(1.0), Some(id), 0.0);
         assert!((d.sound().unwrap().struck().unwrap() - at - 0.3).abs() < 1e-9);
