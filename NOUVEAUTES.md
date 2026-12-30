@@ -6,6 +6,7 @@ Le texte sous un numéro devient celui de la version publiée. Hetsika en montre
 
 - Douze nouveaux modèles, dans les trois formats
 - Université Zurcher : « Programme », « Conférence », « Compte à rebours », « Témoignage », « Vie de campus », « L'année en chiffres », « Soirée musicale » et « Écran de fin »
+- « Écran de fin » laisse deux cadres vides : YouTube y pose tes vidéos à regarder ensuite
 - À poser sur ta vidéo : « Le saviez-vous ? », « Chapitre » et « Abonne-toi »
 - Histoires : « Pellicule », tes photos qui défilent sur une bande de film
 
