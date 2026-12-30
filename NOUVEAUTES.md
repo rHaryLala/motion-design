@@ -2,6 +2,11 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.8.1
+
+- Windows : après une mise à jour, Hetsika se rouvre sous son icône épinglée, sans en ajouter une deuxième
+- Si une nouvelle version ne s'ouvre pas, l'ancienne revient toute seule
+
 ## 1.8.0
 
 - Des mouvements vraiment fluides : départ doux, long freinage, dans tous les modèles et les animations que tu poses

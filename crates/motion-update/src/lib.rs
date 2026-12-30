@@ -1,11 +1,12 @@
 //! Mises à jour : le logiciel cherche seul une nouvelle version, la télécharge pendant qu'on travaille, et la prend au
 //! démarrage suivant. Le programme installé passe la main à la version la plus récente, rangée dans les données de
-//! l'utilisateur : il n'y a donc ni mot de passe, ni dossier protégé, ni programme à moitié écrit. Sous Windows, une fois
-//! qu'elle a montré qu'elle marche, elle devient le programme installé.
+//! l'utilisateur : il n'y a donc ni mot de passe, ni dossier protégé, ni programme à moitié écrit. Sous Windows, elle prend
+//! d'abord la place du programme installé, pour garder la même icône dans la barre des tâches (voir `seat`).
 
 pub mod net;
 pub mod pack;
 pub mod place;
+mod seat;
 #[cfg(test)]
 mod testing;
 
@@ -89,11 +90,20 @@ pub fn system() -> &'static str {
 
 /// Passe la main à la version la plus récente, s'il y en a une. Ne revient que si c'est à ce programme de continuer.
 pub fn hand_over(dir: &Path) {
-    if std::env::var_os(HOME).is_some() {
-        return;
-    }
     let Ok(me) = std::env::current_exe() else { return };
     let shelf = Shelf(dir.into());
+    if let Some(old) = std::env::var_os(HOME) {
+        // Un Mac garde la même icône, et protège les applications installées : rien à y déplacer.
+        if cfg!(windows) {
+            let old = seat::home(&shelf, old.into(), listed);
+            let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+            if me != old && old.is_file() && seat::take(&shelf, Version::now(), &me, &old, &args).is_ok() {
+                std::process::exit(0);
+            }
+        }
+        // Place refusée : on continue d'ici.
+        return;
+    }
     let Some((v, program)) = shelf.best(Version::now()) else { return };
     if !shelf.begin(v) {
         return;
@@ -122,7 +132,7 @@ fn front(id: u32) {
     }
     unsafe { AllowSetForegroundWindow(id) };
 }
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(windows))]
 fn front(_: u32) {}
 
 /// Programme installé : celui-ci, ou celui qui lui a passé la main.
@@ -203,6 +213,14 @@ impl Updater {
     /// La fenêtre s'est affichée : cette version marche. Rend ses nouveautés la première fois qu'elle s'ouvre.
     pub fn settle(&self) -> Option<String> {
         let guest = std::env::var_os(HOME).is_some();
+        if cfg!(windows) && !guest {
+            if let Ok(me) = std::env::current_exe() {
+                erase(&seat::former(&me));
+            }
+            if self.shelf.card(self.now).is_some() {
+                declare(self.now);
+            }
+        }
         // Un Mac protège les applications installées : là, la nouvelle version reste à part.
         if guest && cfg!(windows) && let (Ok(me), Some(old)) = (std::env::current_exe(), installed()) {
             let now = self.now;
@@ -315,6 +333,19 @@ fn declare(now: Version) {
 }
 #[cfg(not(windows))]
 fn declare(_: Version) {}
+
+/// Programme `name` là où l'installateur l'a mis, d'après la liste des applications de Windows.
+#[cfg(windows)]
+fn listed(name: &std::ffi::OsStr) -> Option<PathBuf> {
+    use winreg::{RegKey, enums::*};
+    let k = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Hetsika").ok()?;
+    let dir: OsString = k.get_value("InstallLocation").ok()?;
+    Some(PathBuf::from(dir).join(name))
+}
+#[cfg(not(windows))]
+fn listed(_: &std::ffi::OsStr) -> Option<PathBuf> {
+    None
+}
 
 /// Donne son nom à un dossier ou un fichier tout juste écrit. Un antivirus peut le tenir un instant.
 fn slide(from: &Path, to: &Path) -> std::io::Result<()> {

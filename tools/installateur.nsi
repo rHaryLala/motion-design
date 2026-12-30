@@ -90,6 +90,7 @@ Section Uninstall
     !insertmacro FERME
     Delete "$INSTDIR\${EXE}"
     Delete "$INSTDIR\${EXE}.neuf"
+    Delete "$INSTDIR\${EXE}.ancien"
     Delete "$INSTDIR\LISEZMOI.txt"
     Delete "$INSTDIR\LICENCES.txt"
     Delete "$INSTDIR\Désinstaller.exe"

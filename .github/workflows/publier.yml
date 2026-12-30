@@ -89,7 +89,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: essais-windows
-          path: dist/essais.exe
+          path: dist/essais*.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
@@ -113,6 +113,11 @@ jobs:
         run: |
           essais/essais.exe gpu:: sheet:: hard:: --nocapture --test-threads 1
           if ($LASTEXITCODE) { throw "essais" }
+      # Une version neuve s'ouvre du même endroit que l'ancienne : sinon, deux icônes dans la barre des tâches.
+      - name: Mise à jour
+        run: |
+          essais/essais-maj.exe seat:: place:: --nocapture --test-threads 1
+          if ($LASTEXITCODE) { throw "mise à jour" }
       - name: Installer, puis désinstaller, sur un vrai Windows
         env:
           VERSION: ${{ needs.numero.outputs.version }}

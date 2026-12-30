@@ -17,11 +17,13 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$libs -C link-arg
 export CARGO_TARGET_DIR="$PWD/target"
 unset $(env | sed -n 's/^\(CARGO_PROFILE_[A-Z0-9_]*\)=.*/\1/p') CARGO_INCREMENTAL 2>/dev/null || true
 cargo build --release --target $t -p motion-app
-# « sh tools/windows.sh essais » : aussi les essais de la carte graphique, à lancer sur un vrai Windows.
+# « sh tools/windows.sh essais » : aussi les essais de la carte graphique et de la mise à jour, pour un vrai Windows.
 if [ "${1:-}" = essais ]; then
     mkdir -p dist
-    essai=$(cargo test --release --no-run --target $t -p motion-core --lib 2>&1 | tee /dev/stderr | sed -n 's/.*(\(.*\.exe\)).*/\1/p')
-    cp "$essai" dist/essais.exe
+    for e in motion-core:essais motion-update:essais-maj; do
+        essai=$(cargo test --release --no-run --target $t -p "${e%:*}" --lib 2>&1 | tee /dev/stderr | sed -n 's/.*(\(.*\.exe\)).*/\1/p')
+        cp "$essai" "dist/${e#*:}.exe"
+    done
 fi
 exe=target/$t/release/Hetsika.exe
 # Une DLL absente de Windows empêcherait le démarrage : on refuse de livrer.

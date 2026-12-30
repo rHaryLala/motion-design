@@ -62,6 +62,7 @@ fn main() {
         ..Default::default()
     };
     let run = eframe::run_native("Hetsika", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, file.clone(), calls)))));
+    let opened = run.is_ok();
     if let Err(e) = run {
         // Sans console, une erreur au démarrage passerait inaperçue.
         eprintln!("{e}");
@@ -76,4 +77,8 @@ fn main() {
     // Rendue avant de repartir : la nouvelle fenêtre ne doit pas appeler celle-ci.
     drop(place);
     ui::update::go();
+    // Une version neuve qui n'a pas pu s'ouvrir laisse ainsi revenir l'ancienne.
+    if !opened {
+        std::process::exit(1);
+    }
 }
