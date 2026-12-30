@@ -12,6 +12,7 @@ use crate::{Anim, CutMode, Ease, Key};
 use std::sync::{Arc, OnceLock};
 
 mod advert;
+mod campus;
 mod filmed;
 mod hooks;
 mod intros;
@@ -111,6 +112,54 @@ pub const ALL: &[Template] = &[
         build: reel::zurcher,
     },
     Template {
+        name: "Programme",
+        about: "La date, puis les heures de la journée le long d'un fil",
+        group: "Université Zurcher",
+        build: |a| project("Programme", a, &[school::date, campus::program]),
+    },
+    Template {
+        name: "Conférence",
+        about: "L'intervenant et son sujet, puis la date et le lieu",
+        group: "Université Zurcher",
+        build: |a| project("Conférence", a, &[campus::speaker, campus::talk_day]),
+    },
+    Template {
+        name: "Compte à rebours",
+        about: "Trois, deux, un, puis ton annonce",
+        group: "Université Zurcher",
+        build: |a| project("Compte à rebours", a, &[campus::count, campus::count, campus::count, campus::reveal]),
+    },
+    Template {
+        name: "Témoignage",
+        about: "Une phrase, mot après mot, et la personne qui la dit",
+        group: "Université Zurcher",
+        build: |a| project("Témoignage", a, &[campus::testimony, campus::sign]),
+    },
+    Template {
+        name: "Vie de campus",
+        about: "Un verbe par photo : étudier, croire, bouger, grandir, puis le logo",
+        group: "Université Zurcher",
+        build: |a| project("Vie de campus", a, &[campus::life, campus::life, campus::life, campus::life, campus::sign]),
+    },
+    Template {
+        name: "L'année en chiffres",
+        about: "Trois nombres qui montent, chacun avec sa barre",
+        group: "Université Zurcher",
+        build: |a| project("L'année en chiffres", a, &[campus::tally, campus::sign]),
+    },
+    Template {
+        name: "Soirée musicale",
+        about: "Deux projecteurs, de la poussière dorée et un titre qui brille",
+        group: "Université Zurcher",
+        build: |a| one("Soirée musicale", a, campus::concert),
+    },
+    Template {
+        name: "Écran de fin",
+        about: "Dix secondes, avec la place de deux vidéos conseillées et du bouton d'abonnement",
+        group: "Université Zurcher",
+        build: |a| one("Écran de fin", a, campus::ending),
+    },
+    Template {
         name: "Vidéo de vœux",
         about: "Toute la vidéo : ouverture, année nouvelle, mots clés, points clés, thème, verset, vœux",
         group: "Université Zurcher",
@@ -160,6 +209,24 @@ pub const ALL: &[Template] = &[
         about: "Un verset, mot après mot, pendant que l'image s'assombrit",
         group: ON_FILM,
         build: |a| one("Verset", a, onfilm::verse),
+    },
+    Template {
+        name: "Le saviez-vous ?",
+        about: "Une information étonnante, à côté de la personne",
+        group: ON_FILM,
+        build: |a| one("Le saviez-vous ?", a, onfilm::fact),
+    },
+    Template {
+        name: "Chapitre",
+        about: "Le numéro et le titre d'une partie de ta vidéo",
+        group: ON_FILM,
+        build: |a| one("Chapitre", a, onfilm::part),
+    },
+    Template {
+        name: "Abonne-toi",
+        about: "Le nom de la chaîne et un bouton que la souris vient cliquer",
+        group: ON_FILM,
+        build: |a| one("Abonne-toi", a, onfilm::subscribe),
     },
     Template {
         name: "Carte de vœux",
@@ -232,6 +299,12 @@ pub const ALL: &[Template] = &[
         about: "On traverse tes photos, l'année passe",
         group: "Histoires",
         build: |a| one("Rétrospective", a, journey::retrospective),
+    },
+    Template {
+        name: "Pellicule",
+        about: "Tes photos défilent sur un film, de biais",
+        group: "Histoires",
+        build: |a| one("Pellicule", a, campus::reel),
     },
     Template {
         name: "Album photo",
@@ -1421,7 +1494,8 @@ mod tests {
                 for s in &p.scenes {
                     for l in &s.layers {
                         let Kind::Text(tp) = &l.kind else { continue };
-                        if tp.ticker != 0.0 || tp.size > 300.0 || l.name == "Écho" {
+                        // Les perforations d'une pellicule débordent exprès : ce n'est pas un texte à lire.
+                        if tp.ticker != 0.0 || tp.size > 300.0 || matches!(l.name.as_str(), "Écho" | "Perforations") {
                             continue;
                         }
                         let t0 = l.len() * 0.5;
@@ -1496,7 +1570,7 @@ mod tests {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/videos/fragments.mp4");
         let clip = Arc::new(Video::open(&file).unwrap());
         let list: Vec<_> = ALL.iter().filter(|t| t.group == ON_FILM).collect();
-        assert_eq!(list.len(), 8);
+        assert_eq!(list.len(), 11);
         for (t, (a, _)) in list.iter().flat_map(|t| Aspect::ALL.map(|a| (t, a))) {
             let model = (t.build)(a);
             let (w, h) = a.size();

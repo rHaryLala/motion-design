@@ -96,17 +96,20 @@ Les photos sont des exemples : clique dessus, puis « Remplacer la photo ». La 
 dans le même cadre et avec le même mouvement.
 Les textes à changer se reconnaissent : « Prénom Nom », « 00 mois », « 20XX »…
 Les modèles des cinq premières familles arrivent avec leurs bruitages, que tu peux changer ou retirer.
-Six modèles Zurcher sont filmés par une caméra : « Événement » (portes ouvertes), « Tournoi », « Campus en vol »,
-« Journal du campus », « Histoire » et « Diplômés ». Tes projets déjà enregistrés ne changent pas.
+La plupart des modèles Zurcher sont filmés par une caméra : « Événement » (portes ouvertes), « Tournoi », « Campus en vol »,
+« Journal du campus », « Histoire », « Diplômés »… Tes projets déjà enregistrés ne changent pas.
 « 2026 → 2027 » brûle l'année qui finit : les années et le message se changent dans « Textes », à droite.
+« Programme », « Conférence », « Compte à rebours » et « Soirée musicale » annoncent un événement ; « Témoignage », « Vie de campus »
+et « L'année en chiffres » présentent l'université. « Écran de fin » laisse deux cadres vides pour les vidéos que YouTube y ajoute.
 « Campus en pop-up » : chaque personne surgit, découpée. Remplace les photos par les tiennes.
 Pour enchaîner plusieurs modèles dans une vidéo : onglet « Modèles », glisse-les sur la timeline.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
 Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
 
 À POSER SUR TA VIDÉO
-Huit modèles sobres, pour une vidéo où quelqu'un parle : « Chiffres clés », « Question d'ouverture », « D'une année à l'autre »,
-« Mots clés », « Points clés », « Thème de l'année », « Verset » et « Carte de vœux ».
+Onze modèles sobres, pour une vidéo où quelqu'un parle : « Chiffres clés », « Question d'ouverture », « D'une année à l'autre »,
+« Mots clés », « Points clés », « Thème de l'année », « Verset », « Carte de vœux »,
+« Le saviez-vous ? », « Chapitre » et « Abonne-toi ».
 1. Mets ta vidéo dans le projet, en grand : elle doit remplir l'image.
 2. Place la tête de lecture à l'instant où la personne dit la phrase.
 3. Onglet « Modèles » : clique sur le modèle, ou glisse-le sur l'image.

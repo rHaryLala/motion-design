@@ -275,7 +275,7 @@ pub fn match_day(b: &mut Build, _: u32) {
     day(b, Picture::Team);
 }
 
-fn day(b: &mut Build, who: Picture) {
+pub(super) fn day(b: &mut Build, who: Picture) {
     let (a, height) = (b.a, b.h);
     b.scene("La date", 3.4, Fill::solid(BLACK), TransitionKind::Panel, Dir::Up);
     b.s.transition.dur = 0.4;

@@ -297,6 +297,119 @@ pub fn theme(b: &mut Build, _: u32) {
     travel(b, b.by(18.0, 28.0, 14.0));
 }
 
+/// Une information qui surprend, puis d'où elle vient.
+pub fn fact(b: &mut Build, _: u32) {
+    film(b, "Le saviez-vous ?", 6.4, Picture::Baobabs);
+    shade(b, b.by(Side::Below(620.0), Side::Right, Side::Below(300.0)));
+    let (x, y, size, k) = b.by((110.0, 1180.0, 98.0, 1.2), (1190.0, 520.0, 82.0, 1.1), (95.0, 700.0, 80.0, 1.0));
+    let d = 78.0 * k;
+    let top = y - size * 1.95 - d * 0.75;
+    let l = b.shape("Pastille", ShapeKind::Ellipse, d, d, GOLD, x + d / 2.0, top);
+    l.enter = enter(Preset::ZoomIn, 0.7, 0.1);
+    b.hit(Sfx::Ding, 0.18, 0.0);
+    let l = b.text("?", SERIF, 700, d * 0.66, DEEP, x + d / 2.0, top);
+    l.enter = enter(Preset::Fade, 0.5, 0.35);
+    small(b, "LE SAVIEZ-VOUS\u{a0}?", 30.0 * k, GOLD, x + d * 1.3, top, Align::Left, 0.35);
+    b.plane(0.12);
+    title(b, "Écris ici un fait\nqui surprend,\nen trois lignes.", size, Color::WHITE, x, y, Align::Left, 0.7);
+    b.hit(Sfx::LongWhoosh, 0.2, 0.0);
+    b.plane(-0.08);
+    let low = y + size * 2.25;
+    rule(b, GOLD, 110.0 * k, x, low, 1.6);
+    let fit = b.w * b.by(0.8, 0.32, 0.8);
+    let l = b.text("Source de l'information", SANS, 500, 28.0 * k, SOFT, x, low + 46.0 * k);
+    tune(l, Align::Left, 0.0, fit);
+    l.shadow = soft(110, 2.0, 16.0);
+    l.enter = enter(Preset::Fade, 0.8, 1.9);
+    b.plane(0.05);
+    travel(b, b.by(18.0, -28.0, 14.0));
+}
+
+/// Une nouvelle partie de la vidéo : son numéro, en grand, et son titre.
+pub fn part(b: &mut Build, _: u32) {
+    film(b, "Chapitre", 5.0, Picture::Church);
+    dim(b, 165);
+    let c = b.w / 2.0;
+    let (y, big, size, k) = b.by((720.0, 330.0, 112.0, 1.2), (390.0, 270.0, 104.0, 1.1), (380.0, 240.0, 84.0, 1.0));
+    dust(b, 18, 1.6, 13);
+    let l = title(b, "1", big, GOLD, c, y, Align::Center, 0.0);
+    l.enter = Some(Motion::new(Preset::Reveal, 1.1).delay(0.2));
+    b.hit(Sfx::LongWhoosh, 0.24, 0.0);
+    b.plane(0.35);
+    small(b, "PREMIÈRE PARTIE", 30.0 * k, SOFT, c, y + big * 0.78, Align::Center, 0.6);
+    rule(b, GOLD, 120.0 * k, c - 60.0 * k, y + big * 0.78 + 56.0 * k, 0.8);
+    b.plane(0.12);
+    title(b, "Le titre du chapitre", size, Color::WHITE, c, y + big * 0.78 + 56.0 * k + size * 1.05, Align::Center, 0.9);
+    b.hit(Sfx::Drop, 0.22, 0.0);
+    b.plane(-0.06);
+    let end = b.s.duration;
+    let path = [(0.0, REST, Ease::Smooth), (1.5, Pose::default(), Ease::Linear), (end - 1.1, Pose { z: 0.05, ..Pose::default() }, Ease::Smooth), (end, REST, Ease::Linear)];
+    b.fly(&path, 0.0, &[]);
+    leave(b);
+}
+
+/// La chaîne et son bouton : la souris arrive, clique, et le bouton change.
+pub fn subscribe(b: &mut Build, _: u32) {
+    film(b, "Abonne-toi", 6.0, Picture::Campus);
+    shade(b, b.by(Side::Below(760.0), Side::Left, Side::Below(380.0)));
+    let (x, y, k) = b.by((110.0, 1230.0, 1.1), (150.0, 520.0, 1.0), (95.0, 740.0, 1.0));
+    let d = 170.0 * k;
+    let l = b.logo(d, x + d / 2.0, y - 60.0 * k);
+    l.enter = enter(Preset::ZoomOut, 0.9, 0.1);
+    b.hit(Sfx::LongWhoosh, 0.2, 0.0);
+    b.plane(0.08);
+    let (tx, fit) = (x + d + 34.0 * k, b.w * b.by(0.6, 0.32, 0.6));
+    let l = b.text("Zurcher", SERIF, 700, 84.0 * k, Color::WHITE, tx, y - 92.0 * k);
+    tune(l, Align::Left, 0.0, fit);
+    l.shadow = soft(120, 3.0, 24.0);
+    l.enter = Some(Motion::new(Preset::Reveal, 0.9).delay(0.35));
+    let l = b.text("Université Adventiste", SANS, 500, 34.0 * k, SOFT, tx, y - 22.0 * k);
+    tune(l, Align::Left, 0.0, fit);
+    l.shadow = soft(120, 2.0, 16.0);
+    l.enter = enter(Preset::Fade, 0.8, 0.6);
+    b.plane(-0.04);
+    // Deux boutons au même endroit : le second remplace le premier au moment du clic.
+    const CLICK: f64 = 2.6;
+    let (bw, bh, by) = (430.0 * k, 104.0 * k, y + 128.0 * k);
+    let bx = x + bw / 2.0;
+    for (s, back, ink, from, to) in [("S'abonner", BLUE, Color::WHITE, 0.0, CLICK), ("Abonné, merci\u{a0}!", Color::WHITE, BLUE, CLICK, 0.0)] {
+        let l = b.shape("Bouton", ShapeKind::Rect, bw, bh, back, bx, by);
+        round(l, bh / 2.0);
+        l.shadow = soft(110, 8.0, 26.0);
+        (l.start, l.end) = (from, to);
+        if from == 0.0 {
+            l.enter = Some(Motion::new(Preset::Slide, 0.9).dir(Dir::Up).amount(0.5).delay(0.8));
+        }
+        let press = |l: &mut Layer| {
+            let at = if from == 0.0 { CLICK - 0.12 } else { 0.0 };
+            let (a, z) = if from == 0.0 { (1.0, 0.94) } else { (0.94, 1.0) };
+            l.scale.keys = vec![key(at, vec2(a, a), Ease::Smooth), key(at + if from == 0.0 { 0.12 } else { 0.45 }, vec2(z, z), Ease::Linear)];
+        };
+        press(l);
+        let l = b.text(s, SANS, 700, 42.0 * k, ink, bx, by);
+        tune(l, Align::Center, 0.0, bw * 0.86);
+        (l.start, l.end) = (from, to);
+        if from == 0.0 {
+            l.enter = Some(Motion::new(Preset::Slide, 0.9).dir(Dir::Up).amount(0.5).delay(0.8));
+        }
+        press(l);
+        if from > 0.0 {
+            b.hit(Sfx::Click, 0.5, 0.0);
+            b.hit(Sfx::Ding, 0.2, 0.15);
+        }
+    }
+    let (cx, cy, r) = (x + bw * 0.8, by + bh * 0.35, 58.0 * k);
+    let l = b.shape("Souris", ShapeKind::Arrow, r, r, Color::WHITE, cx, cy);
+    l.rot = (-125.0).into();
+    l.stroke = Some(Stroke { color: DEEP, width: 3.0 });
+    l.shadow = soft(120, 4.0, 14.0);
+    l.start = 1.3;
+    l.enter = enter(Preset::Fade, 0.4, 0.0);
+    l.pos.keys = vec![key(0.0, vec2(cx + 210.0 * k, cy + 150.0 * k), Ease::Glide), key(1.1, vec2(cx, cy), Ease::Linear), key(2.0, vec2(cx, cy), Ease::Glide), key(3.0, vec2(cx + 60.0 * k, cy + 70.0 * k), Ease::Linear)];
+    b.plane(0.0);
+    travel(b, b.by(10.0, 16.0, 8.0));
+}
+
 /// Un verset, mot après mot, pendant que l'image s'assombrit.
 pub fn verse(b: &mut Build, _: u32) {
     film(b, "Verset", 11.0, Picture::Fields);

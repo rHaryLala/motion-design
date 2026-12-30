@@ -2,6 +2,13 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.9.0
+
+- Douze nouveaux modèles, dans les trois formats
+- Université Zurcher : « Programme », « Conférence », « Compte à rebours », « Témoignage », « Vie de campus », « L'année en chiffres », « Soirée musicale » et « Écran de fin »
+- À poser sur ta vidéo : « Le saviez-vous ? », « Chapitre » et « Abonne-toi »
+- Histoires : « Pellicule », tes photos qui défilent sur une bande de film
+
 ## 1.8.1
 
 - Windows : après une mise à jour, Hetsika se rouvre sous son icône épinglée, sans en ajouter une deuxième
