@@ -31,6 +31,8 @@ Quand « Redémarrer pour mettre à jour » apparaît en haut, clique : il enreg
 avec la nouvelle version. Si tu ne cliques pas, elle sera prise la prochaine fois que tu ouvriras le logiciel.
 Seul ce qui a changé est téléchargé, en général une quinzaine de Mo. Hors ligne, rien ne change : tout marche pareil.
 Un seul Hetsika s'ouvre à la fois. Après « Redémarrer », ton projet revient comme tu l'as laissé.
+Sous Windows, il se rouvre sous la même icône de la barre des tâches. Si une nouvelle version ne s'ouvre pas,
+l'ancienne revient toute seule.
 Le bouton « ? » montre ta version, cherche tout de suite, ou arrête la recherche automatique.
 
 L'ENREGISTREMENT
