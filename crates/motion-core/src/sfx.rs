@@ -1,4 +1,5 @@
-//! Bruitages du logiciel : le SFX Kit de Wyzowl (CC0 1.0), rangé par `tools/bruitages.py`. Chaque son connaît son
+//! Bruitages du logiciel : le SFX Kit de Wyzowl (CC0 1.0), rangé par `tools/bruitages.py`,
+//! et enrichi de sons de bank-sfx (CC0 1.0) par `tools/bruitages_riches.py`. Chaque son connaît son
 //! moment fort, celui qui doit tomber juste sur l'image.
 
 use crate::Within;
@@ -252,6 +253,29 @@ mod tests {
         for s in CAST {
             let l = loudness(&s.render().frames);
             assert!((-20.0..=-7.0).contains(&l), "{} : {l}", s.label());
+        }
+    }
+
+    /// Un petit haut-parleur ne rend rien sous 300 Hz : un impact fait seulement de graves y disparaît.
+    #[test]
+    fn hits_and_passages_are_heard_on_a_phone() {
+        let phone = |v: &[[f32; 2]]| {
+            let (w, q) = (std::f64::consts::TAU * 300.0 / RATE as f64, std::f64::consts::FRAC_1_SQRT_2);
+            let (c, a) = (w.cos(), w.sin() / (2.0 * q));
+            let (b, d) = ([(1.0 + c) / 2.0 / (1.0 + a), -(1.0 + c) / (1.0 + a), (1.0 + c) / 2.0 / (1.0 + a)], [-2.0 * c / (1.0 + a), (1.0 - a) / (1.0 + a)]);
+            let mut out = v.to_vec();
+            for side in 0..2 {
+                for _ in 0..2 {
+                    let mut z = [0.0; 4];
+                    out.iter_mut().for_each(|x| x[side] = biquad(&mut z, x[side] as f64, b, d) as f32);
+                }
+            }
+            out
+        };
+        for s in Sfx::all().filter(|s| ["Souffles", "Gestes vifs", "Aspirations", "Montées et descentes", "Chocs", "Cinéma", "Graves"].contains(&s.group())) {
+            let t = s.render().frames;
+            let lost = loudness(&t) - loudness(&phone(&t));
+            assert!(lost < 13.0, "{} perd {lost:.1} dB", s.label());
         }
     }
 }

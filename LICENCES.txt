@@ -32,6 +32,9 @@ Hetsika contient des composants écrits par d'autres, compilés dans le programm
 - Polices : SIL Open Font License 1.1 (https://openfontlicense.org).
 - Bruitages : SFX Kit, Wyzowl, domaine public (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/).
   Kit d'origine : https://huggingface.co/datasets/wyzowl/sfx-kit
+  Passages, impacts et graves enrichis avec des sons du domaine public (CC0 1.0) de Freesound et d'OpenGameArt,
+  réunis dans https://huggingface.co/datasets/Jacob121294/bank-sfx : CogFireStudios, PaceHeart, AudioPapkin,
+  Nightflame, johnjohnfm, MathewHenry, Joao_Janz, akennedybrewer et rubberduck. Liste dans tools/bruitages_riches.py.
 - Contours des terres : Natural Earth, domaine public.
 - Logo de l'Université Adventiste Zurcher : il appartient à l'université, et cette liste ne donne
   aucun droit de s'en servir sans son accord.

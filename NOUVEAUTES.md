@@ -2,6 +2,10 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.18.0
+
+- 73 bruitages plus riches : les souffles ont du corps, traversent de gauche à droite et finissent en douceur ; les impacts frappent net et s'entendent aussi sur un téléphone ; les montées et les aspirations tendent davantage. Les projets déjà enregistrés gardent leurs sons
+
 ## 1.17.0
 
 - « Mes modèles » : choisis des calques dans la timeline, clic droit, « Garder comme modèle », et donne-lui un nom. Il reste dans l'onglet « Modèles » et sur l'accueil pour tous tes projets, avec ses photos, ses animations, ses bruitages et ses retouches de chaque format. Sans rien choisir, c'est tout le montage qui est gardé
