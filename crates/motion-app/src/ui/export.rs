@@ -46,12 +46,23 @@ impl Shapes {
         }).into())
     }
 
+    /// Coche ces formats-là.
+    pub fn pick(&mut self, forms: &[Aspect]) {
+        if self.0.iter().any(|s| forms.contains(&s.aspect)) {
+            self.0.iter_mut().for_each(|s| s.on = forms.contains(&s.aspect));
+        }
+    }
+
+    pub fn picked(&self) -> Vec<Aspect> {
+        self.chosen().map(|s| s.aspect).collect()
+    }
+
     fn chosen(&self) -> impl Iterator<Item = &Choice> {
         self.0.iter().filter(|s| s.on)
     }
 }
 
-fn short(a: Aspect) -> (&'static str, &'static str) {
+pub(super) fn short(a: Aspect) -> (&'static str, &'static str) {
     match a {
         Aspect::Wide => ("16:9", "YouTube, TV"),
         Aspect::Tall => ("9:16", "Reels, TikTok"),
@@ -207,7 +218,7 @@ fn settings(app: &mut App, ui: &mut Ui) {
     }
     let png = e.png();
     let path = e.path.get_or_insert_with(|| default_path(&app.doc.project, png)).clone();
-    let picked: Vec<Aspect> = app.export.shapes.chosen().map(|s| s.aspect).collect();
+    let picked: Vec<Aspect> = app.export.shapes.picked();
     let many = picked.len() > 1;
     ui.label(weak(if many { "Fichiers" } else { "Fichier" }));
     ui.horizontal(|ui| {
@@ -242,7 +253,7 @@ fn settings(app: &mut App, ui: &mut Ui) {
         }
         let tip = "Textes oubliés, fautes, son trop fort, images floues… un dernier regard sur toute la vidéo";
         if !app.export.still && ui.add(Button::new("Vérifier d'abord").min_size(vec2(120.0, 34.0))).on_hover_text(tip).clicked() {
-            crate::ui::check::open(app, ui.ctx());
+            crate::ui::check::open(app, ui.ctx(), picked.clone());
         }
         if ui.add(Button::new("Fermer").min_size(vec2(70.0, 34.0))).clicked() {
             app.dialog = Dialog::None;
@@ -303,7 +314,7 @@ fn shapes(app: &mut App, ui: &mut Ui) {
 }
 
 fn start(app: &mut App, path: &Path, ctx: &Context) {
-    let picked: Vec<Aspect> = app.export.shapes.chosen().map(|s| s.aspect).collect();
+    let picked: Vec<Aspect> = app.export.shapes.picked();
     let paths = files(path, &picked);
     let progress: Vec<Arc<Progress>> = paths.iter().map(|_| Arc::default()).collect();
     let at = Arc::new(AtomicUsize::new(0));

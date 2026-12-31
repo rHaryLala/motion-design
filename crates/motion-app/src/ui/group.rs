@@ -195,6 +195,20 @@ pub fn link_act(app: &App) -> Option<Act> {
     }
 }
 
+/// Menu du clic droit dans le vide des pistes.
+pub fn blank_menu(app: &mut App, ui: &mut Ui) {
+    ui.set_min_width(230.0);
+    if ui.button("Coller").clicked() {
+        app.paste();
+        ui.close();
+    }
+    if !app.doc.inside() && ui.button("Garder tout ce montage comme modèle…").clicked() {
+        app.doc.sel = None;
+        app.keep_model(None);
+        ui.close();
+    }
+}
+
 /// Menu du clic droit quand plusieurs clips sont choisis.
 pub fn menu(app: &mut App, ui: &mut Ui) {
     ui.set_min_width(210.0);
@@ -202,6 +216,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let link = link_act(app);
     let (merge, blocks) = (app.doc.can_merge(), !app.doc.blocks().is_empty());
+    let top = !app.doc.inside();
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
@@ -221,6 +236,9 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     item("Copier", &mut |a| a.copy(&ctx));
     item("Coller", &mut |a| a.paste());
     item(&say("Couper à la tête de lecture (Ctrl+K)"), &mut |a| a.split());
+    if top {
+        item("Garder comme modèle…", &mut |a| a.keep_model(None));
+    }
     item("Afficher ou masquer", &mut |a| show_or_hide(a));
     item("Verrouiller", &mut |a| lock(a));
     item("Supprimer", &mut |a| a.doc.delete(a.time));

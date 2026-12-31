@@ -194,6 +194,19 @@ impl Monkey {
                 self.past.push(format!("texte {s:?}"));
                 self.show(vec![Event::Text(s.into())], Modifiers::NONE);
             }
+            _ if self.dice.up_to(5) == 0 => {
+                // Une partie du montage, reposée comme un modèle.
+                self.past.push("modèle à soi".into());
+                self.app.outside();
+                let ids = self.app.doc.chosen();
+                if let Some(p) = self.app.doc.project.part_of_film(&ids) {
+                    let p = Project::from_json(&p.to_json().unwrap()).unwrap();
+                    let t = self.dice.unit() as f64 * 8.0;
+                    self.app.model_ready(p, crate::own::To::Here(t));
+                    self.app.dialog = crate::app::Dialog::None;
+                }
+                self.show(vec![], held);
+            }
             _ if self.dice.up_to(3) == 0 => {
                 let a = self.dice.one(&[Aspect::Wide, Aspect::Tall, Aspect::Square]);
                 self.past.push(format!("format {a:?}"));

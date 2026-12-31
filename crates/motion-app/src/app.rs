@@ -8,6 +8,7 @@ use crate::engine::{Engine, preview_fps};
 use crate::hear::Listening;
 use crate::keys::say;
 use crate::mine;
+use crate::own;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
@@ -71,6 +72,12 @@ pub(crate) enum FileMsg {
     Cubes(Vec<(PathBuf, motion_core::grade::Cube)>, Vec<String>),
     /// Ce qui s'est passé, à dire.
     Told(Result<String, String>),
+    /// Un modèle à montrer dans « Mes modèles », et ce qu'on en dit.
+    Model(PathBuf, Project, Option<&'static str>),
+    /// Des modèles reçus, à ajouter.
+    Models(Vec<PathBuf>),
+    /// Un modèle relu, prêt à être posé.
+    Laid(Result<Box<Project>, String>, own::To),
     Open(PathBuf),
     Save(PathBuf),
     /// Image ou vidéo, calque à remplacer, et sinon endroit où la poser.
@@ -134,6 +141,8 @@ pub enum Dialog {
     Voice,
     /// Monter des vidéos sur une musique.
     Montage,
+    /// Donner un nom à un modèle qu'on garde.
+    Model,
     /// Des vidéos du projet ne sont plus là où elles étaient.
     Lost,
     /// Carte graphique ou processeur. Se referme sur la fenêtre d'où l'on vient.
@@ -262,6 +271,7 @@ pub struct App {
     pub mine: mine::State,
     /// Ses personnages et ses actions.
     pub folk: crate::folk::State,
+    pub own: own::State,
     pub export: export::State,
     pub check: check::State,
     pub home: home::State,
@@ -407,6 +417,7 @@ impl App {
             raw: None,
             mine: Default::default(),
             folk: Default::default(),
+            own: Default::default(),
             export: Default::default(),
             check: Default::default(),
             home: home::State::new(),
@@ -492,7 +503,7 @@ impl App {
     }
 
     /// Lance les copies légères et la lecture des sons qui ne le sont pas encore.
-    fn prepare_videos(&self) {
+    pub(crate) fn prepare_videos(&self) {
         let dir = light_dir();
         self.doc.project.videos.values().for_each(|v| v.prepare(&dir));
     }
@@ -633,6 +644,9 @@ impl App {
     }
 
     pub fn load(&mut self, path: &Path) {
+        if own::is_model(path) {
+            return self.import_models(vec![path.into()]);
+        }
         match Project::load(path) {
             Ok(p) => {
                 self.start(p, Some(path.into()));
@@ -711,7 +725,7 @@ impl App {
     }
 
     /// Ouvre une boîte de dialogue hors de l'interface, qui ne doit pas se figer. Une seule à la fois.
-    fn ask(&mut self, f: impl FnOnce(rfd::FileDialog, &Sender<FileMsg>) + Send + 'static) {
+    pub(crate) fn ask(&mut self, f: impl FnOnce(rfd::FileDialog, &Sender<FileMsg>) + Send + 'static) {
         if std::mem::replace(&mut self.asking, true) {
             return;
         }
@@ -1648,7 +1662,7 @@ impl App {
 
     pub fn use_item(&mut self, item: Drag) {
         // Un modèle et une caméra vont dans la vidéo, pas dans un bloc.
-        if matches!(item, Drag::Template(_) | Drag::Camera(_)) {
+        if matches!(item, Drag::Template(_) | Drag::Model(_) | Drag::Camera(_)) {
             self.outside();
         }
         match item {
@@ -1666,6 +1680,7 @@ impl App {
                 self.insert(e, None);
             }
             Drag::Template(i) => self.template_at(i, self.drop_time()),
+            Drag::Model(id) => self.use_model(id, own::To::Here(self.drop_time())),
             Drag::Folk(id) => self.add_person(id, None),
             Drag::Act(_) | Drag::Mood(_) | Drag::Own(_) => match self.doc.actor(self.time) {
                 Some(id) => self.drop_on(id, item),
@@ -1713,6 +1728,10 @@ impl App {
                 }
                 FileMsg::Cube(p, c) => self.style_read(p, c),
                 FileMsg::Cubes(new, bad) => self.styles_kept(new, bad),
+                FileMsg::Model(p, light, said) => self.model_kept(p, light, said),
+                FileMsg::Models(list) => self.import_models(list),
+                FileMsg::Laid(Ok(p), to) => self.model_ready(*p, to),
+                FileMsg::Laid(Err(e), _) => self.fail(e),
                 FileMsg::Told(Err(e)) => self.fail(e),
                 FileMsg::Told(Ok(s)) => self.say(s),
                 FileMsg::Open(p) => self.leave(Next::Open(p)),
@@ -1799,6 +1818,11 @@ impl App {
         }
         // Fichiers glissés depuis l'Explorateur.
         let files = ctx.input(|i| i.raw.dropped_files.clone());
+        // Un modèle reçu va dans « Mes modèles », où qu'on le lâche.
+        let (own, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| own::is_model(f.path()));
+        if !own.is_empty() {
+            self.import_models(own.iter().map(|f| f.path().to_path_buf()).collect());
+        }
         if files.is_empty() {
             return;
         }
@@ -2030,6 +2054,7 @@ impl App {
                 let next = next.clone();
                 self.unsaved_dialog(ctx, next);
             }
+            Dialog::Model => own::show(self, ctx),
             Dialog::Lost => self.lost(ctx),
             Dialog::Retouch => retouch::show(self, ctx),
             Dialog::Voice => voice::show(self, ctx),
@@ -2141,7 +2166,7 @@ pub fn look(p: &Project) -> f64 {
 
 /// La même chose entre ces deux instants, compté depuis le premier : quand le premier texte est là, sinon le premier
 /// calque qui montre quelque chose.
-fn look_of(p: &Project, from: f64, to: f64) -> f64 {
+pub(crate) fn look_of(p: &Project, from: f64, to: f64) -> f64 {
     let own = |l: &&Layer| l.visible && l.start >= from - 1e-6 && l.start < to - 0.05;
     let first = |ok: &dyn Fn(&Layer) -> bool| {
         let all = p.scenes[0].layers.iter().filter(own).filter(|l| ok(l));
@@ -2176,7 +2201,7 @@ pub fn file_name(s: &str) -> String {
 
 const PHOTOS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 
-fn has_ext(p: &Path, list: &[&str]) -> bool {
+pub(crate) fn has_ext(p: &Path, list: &[&str]) -> bool {
     p.extension().is_some_and(|e| list.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 

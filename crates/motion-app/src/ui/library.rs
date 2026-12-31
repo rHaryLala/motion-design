@@ -121,6 +121,7 @@ fn scenes(app: &mut App, ui: &mut Ui) {
     hint(ui, "Glisse un modèle sur la timeline, ou clique : ses calques se posent à la tête de lecture, au-dessus du reste.");
     let a = app.doc.aspect();
     let cols = if a == Aspect::Wide { 2 } else { 3 };
+    models(app, ui, a, cols);
     for g in templates::GROUPS {
         ui.add_space(4.0);
         ui.label(strong(g, 13.5));
@@ -149,6 +150,50 @@ fn scenes(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
+    }
+}
+
+/// Ses propres modèles, avant ceux du logiciel.
+fn models(app: &mut App, ui: &mut Ui, a: Aspect, cols: usize) {
+    app.open_models();
+    ui.add_space(4.0);
+    ui.label(strong("Mes modèles", 13.5));
+    let some = app.doc.chosen().iter().any(|id| app.doc.project.layer(*id).is_some());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        let tip = "Il servira dans tous tes projets, avec ses images, ses animations et ses bruitages";
+        if ui.button(if some { "Garder ce qui est choisi" } else { "Garder tout ce montage" }).on_hover_text(tip).clicked() {
+            app.keep_model(None);
+        }
+        if ui.button("Ajouter un modèle reçu…").on_hover_text("Un fichier .hetsika que quelqu'un t'a donné. Tu peux aussi le lâcher dans la fenêtre.").clicked() {
+            app.ask_models();
+        }
+    });
+    if app.own.list.is_empty() {
+        return hint(ui, "Choisis des calques dans la timeline, puis «\u{a0}Garder\u{a0}» : ils resteront ici d'un projet à l'autre.");
+    }
+    let gap = 8.0;
+    let w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
+    let h = (w * a.size().1 as f32 / a.size().0 as f32).round();
+    let list: Vec<u64> = app.own.list.iter().map(|m| m.id).collect();
+    for row in list.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &id in row {
+                let (r, resp) = ui.allocate_exact_size(vec2(w, h + 18.0), Sense::click_and_drag());
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let img = Rect::from_min_size(r.min, vec2(w, h));
+                super::home::model_image(app, id, a, img, resp.hovered(), ui.painter());
+                round_corners(ui.painter(), img, 6.0, PANEL);
+                let name = app.item_name(Drag::Model(id));
+                caption(ui, r, img, &name, resp.hovered());
+                let tip = crate::own::about(app, id);
+                act(app, ui, &resp, Drag::Model(id), &tip);
+                resp.context_menu(|ui| crate::own::menu(app, ui, id));
+            }
+        });
     }
 }
 

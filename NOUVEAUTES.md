@@ -2,6 +2,12 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.17.0
+
+- « Mes modèles » : choisis des calques dans la timeline, clic droit, « Garder comme modèle », et donne-lui un nom. Il reste dans l'onglet « Modèles » et sur l'accueil pour tous tes projets, avec ses photos, ses animations, ses bruitages et ses retouches de chaque format. Sans rien choisir, c'est tout le montage qui est gardé
+- « Partager » en fait un seul fichier : la personne le dépose dans son Hetsika, et toute l'équipe a le même lower third
+- « Vérifier d'abord » regarde tous les formats cochés à l'export, et dit lequel est concerné
+
 ## 1.16.0
 
 - Changer de format refait la mise en page : un lower third reste en bas à gauche, à une taille lisible sur téléphone, au-dessus des boutons de TikTok. Les modèles prennent leur vraie version verticale, carrée ou large, avec tes textes et tes photos

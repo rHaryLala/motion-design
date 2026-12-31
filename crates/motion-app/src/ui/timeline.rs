@@ -1,5 +1,6 @@
 //! En bas : toute la vidéo sur une seule règle de temps. Les sous-titres, les pistes des calques, et les sons.
 
+use crate::own::is_model;
 use motion_core::Within;
 use super::{camera, captions, dropped, film, group, hovering, sounds, stage};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
@@ -529,6 +530,7 @@ fn tracks(app: &mut App, ui: &mut Ui, body: Rect, track: Rect, ax: Axis, g: Grid
         let empty = Rect::from_min_max(pos2(track.left(), all.top()), pos2(track.right() + 8.0, foot));
         let blank = ui.interact(empty, ui.scope_id().with("pistes vides"), Sense::click_and_drag());
         group::empty(app, ui, &blank, ax);
+        blank.context_menu(|ui| group::blank_menu(app, ui));
         for o in list.iter().filter(|o| o.end > o.start) {
             app.timeline.net(o.id, ax.x(o.start)..=ax.x(o.end), line(o.row).y_range().shrink(3.0), ui.clip_rect());
         }
@@ -642,7 +644,7 @@ fn head(app: &mut App, ui: &mut Ui, row: usize, r: Rect, track: Rect, own: &[Pla
 fn held_file(app: &App, ui: &Ui) {
     let Some(f) = ui.input(|i| i.raw.hovered_files.first().cloned()) else { return };
     let path = f.path.unwrap_or_default();
-    let (Some(at), Some(z)) = (file_pos(ui.ctx()).filter(|_| !is_project(&path)), app.timeline.zones) else { return };
+    let (Some(at), Some(z)) = (file_pos(ui.ctx()).filter(|_| !is_project(&path) && !is_model(&path)), app.timeline.zones) else { return };
     let Some(spot) = app.timeline.spot(at) else { return };
     let (t, area, what) = match spot {
         Spot::Sound(t) if is_video(&path) => (t, z.sounds, "Seulement le son de la vidéo".to_string()),
@@ -734,6 +736,11 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
             let film = templates::ALL[i].group == templates::ON_FILM && app.doc.project.on_film(t);
             say(ax.x(t), if film { "Poser sur la vidéo" } else { "Poser ce modèle ici" });
         }
+        Drag::Model(_) => {
+            let t = if app.doc.bare() { 0.0 } else { t };
+            ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
+            say(ax.x(t), "Poser ce modèle ici");
+        }
         Drag::Camera(_) => {
             ui.painter().vline(ax.x(t).max(track.left()), full.y_range(), Stroke::new(2.0, LIME));
             say(ax.x(t), &format!("Une caméra à {}, sur ce qui est dessous", stage::clock(t)));
@@ -744,6 +751,7 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
     match dropped(ui, full, ok) {
         Some((Drag::Element(e), _)) => app.insert_at(e, (t * 20.0).round() / 20.0, row),
         Some((Drag::Template(i), _)) => app.template_at(i, t),
+        Some((Drag::Model(id), _)) => app.use_model(id, crate::own::To::Here(t)),
         Some((Drag::Folk(id), _)) => {
             app.seek((t * 20.0).round() / 20.0);
             app.add_person(id, None);

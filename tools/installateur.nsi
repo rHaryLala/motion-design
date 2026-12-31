@@ -105,7 +105,7 @@ Section Uninstall
     ; Ce que le logiciel sait refaire tout seul.
     RMDir /r "${DONNEES}\versions"
     RMDir /r "${DONNEES}\apercus"
-    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Effacer aussi tes réglages et les sons rangés dans « Mes sons » ?$\r$\n$\r$\nTes projets et tes vidéos exportées ne sont jamais effacés." /SD IDNO IDNO garde
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Effacer aussi tes réglages, « Mes sons », « Mes personnages » et « Mes modèles » ?$\r$\n$\r$\nTes projets et tes vidéos exportées ne sont jamais effacés." /SD IDNO IDNO garde
     RMDir /r "${DONNEES}"
     RMDir "$LOCALAPPDATA\Hetsika"
 garde:

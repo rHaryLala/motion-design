@@ -1885,6 +1885,13 @@ impl Asset {
         empty * 50 > small.pixels().len()
     }
 
+    /// Reprend le sujet reconnu sur la même image, à une autre taille.
+    pub(crate) fn know_mask(&self, o: &Asset) {
+        if let Some(m) = o.mask_ready() {
+            _ = self.mask.set(Ok(m.clone()));
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_mask(&self, m: Mask) -> bool {
         self.mask.set(Ok(m)).is_ok()

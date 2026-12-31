@@ -2,6 +2,7 @@
 
 use crate::app::{App, Next, data_dir, recovery_file};
 use crate::keep::folder;
+use crate::own::{self, To};
 use crate::theme::*;
 use crate::ui::export::reveal;
 use crate::ui::update;
@@ -84,22 +85,36 @@ const FPS: f64 = 12.0;
 /// Vignette de template ; elle s'anime quand `live` est vrai.
 pub fn template_image(app: &mut App, i: usize, a: Aspect, r: Rect, live: bool, p: &Painter) {
     let project = app.home.template(i, a);
+    film_image(app, &format!("tpl:{i}:{a:?}"), project, r, live, p);
+}
+
+/// Vignette d'un de ses propres modèles.
+pub fn model_image(app: &mut App, id: u64, a: Aspect, r: Rect, live: bool, p: &Painter) {
+    if let Some(project) = app.own.shape(id, a) {
+        film_image(app, &format!("mod:{id}:{a:?}"), project, r, live, p);
+    }
+}
+
+/// Au-delà, une vignette ne joue que le début : un montage de dix minutes en demanderait des milliers.
+const LONGEST: f64 = 20.0;
+
+fn film_image(app: &mut App, name: &str, project: Arc<Project>, r: Rect, live: bool, p: &Painter) {
     let w = (r.width() * app.ppp) as u32;
     let still = crate::app::cover(&project);
     let mut tex = {
         let project = project.clone();
-        app.thumbs.get(&app.engine, &format!("tpl:{i}:{a:?}:{w}"), || (project, still, w))
+        app.thumbs.get(&app.engine, &format!("{name}:{w}"), || (project, still, w))
     };
     if live {
-        let n = ((project.duration() * FPS) as usize).max(1);
+        let n = ((project.duration().min(LONGEST) * FPS) as usize).max(1);
         // Tout le film est demandé d'un coup, dans l'ordre : il se joue dès les premières images.
         for k in 0..n {
             let project = project.clone();
-            app.thumbs.get(&app.engine, &format!("tpl:{i}:{a:?}:{w}:{k}"), || (project, k as f64 / FPS, w));
+            app.thumbs.get(&app.engine, &format!("{name}:{w}:{k}"), || (project, k as f64 / FPS, w));
         }
         let now = p.ctx().input(|i| i.time);
         let k = ((now * FPS) as usize) % n;
-        if let Some(t) = app.thumbs.peek(&format!("tpl:{i}:{a:?}:{w}:{k}")) {
+        if let Some(t) = app.thumbs.peek(&format!("{name}:{w}:{k}")) {
             tex = Some(t.clone());
         }
         p.ctx().request_repaint();
@@ -201,13 +216,27 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Aspect::Square => 196.0,
             };
             let size = vec2(h * a.size().0 as f32 / a.size().1 as f32, h).round();
+            app.open_models();
+            if !app.own.list.is_empty() {
+                ui.add_space(14.0);
+                ui.label(strong("Mes modèles", 16.0));
+                let list: Vec<u64> = app.own.list.iter().map(|m| m.id).collect();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(18.0, 16.0);
+                    for id in list {
+                        if card(app, ui, Card::Own(id), a, size) {
+                            app.use_model(id, To::New(a));
+                        }
+                    }
+                });
+            }
             for g in templates::GROUPS {
                 ui.add_space(14.0);
                 ui.label(strong(g, 16.0));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(18.0, 16.0);
                     for (i, t) in templates::ALL.iter().enumerate().filter(|(_, t)| t.group == g) {
-                        if card(app, ui, i, a, size) {
+                        if card(app, ui, Card::Ready(i), a, size) {
                             chosen = Some(t.make(a));
                         }
                     }
@@ -261,16 +290,28 @@ fn offer_card(ui: &mut Ui, picture: Icon, name: &str, about: &str) -> bool {
     resp.clicked()
 }
 
+#[derive(Clone, Copy)]
+enum Card {
+    Ready(usize),
+    Own(u64),
+}
+
 /// Carte de modèle. Renvoie vrai si on l'ouvre.
-fn card(app: &mut App, ui: &mut Ui, i: usize, a: Aspect, size: Vec2) -> bool {
-    let (name, about) = (templates::ALL[i].name, templates::ALL[i].about);
+fn card(app: &mut App, ui: &mut Ui, of: Card, a: Aspect, size: Vec2) -> bool {
+    let (name, about, tip) = match of {
+        Card::Ready(i) => (templates::ALL[i].name.to_string(), templates::ALL[i].about, templates::ALL[i].about.to_string()),
+        Card::Own(id) => (app.own.get(id).map_or(String::new(), |m| m.name.clone()), "", own::about(app, id)),
+    };
     let w = size.x.max(150.0);
     let (r, resp) = ui.allocate_exact_size(vec2(w, size.y + 40.0), Sense::click());
     if !ui.is_rect_visible(r) {
         return false;
     }
     let img = Rect::from_min_size(r.min, size);
-    template_image(app, i, a, img, resp.hovered(), ui.painter());
+    match of {
+        Card::Ready(i) => template_image(app, i, a, img, resp.hovered(), ui.painter()),
+        Card::Own(id) => model_image(app, id, a, img, resp.hovered(), ui.painter()),
+    }
     // Coins arrondis : on repeint le fond autour.
     round_corners(ui.painter(), img, 9.0, BG);
     if resp.hovered() {
@@ -279,10 +320,15 @@ fn card(app: &mut App, ui: &mut Ui, i: usize, a: Aspect, size: Vec2) -> bool {
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     let f = FontId::proportional(11.0);
     let short = shorten(&p, about, &f, w);
-    p.text(pos2(r.left(), img.bottom() + 13.0), Align2::LEFT_CENTER, name, FontId::new(13.0, bold()), TEXT);
+    let title = FontId::new(13.0, bold());
+    let shown = shorten(&p, &name, &title, w);
+    p.text(pos2(r.left(), img.bottom() + 13.0), Align2::LEFT_CENTER, shown, title, TEXT);
     p.text(pos2(r.left(), img.bottom() + 30.0), Align2::LEFT_CENTER, short, f, WEAK);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    resp.on_hover_text(about).clicked()
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name.clone()));
+    if let Card::Own(id) = of {
+        resp.context_menu(|ui| own::menu(app, ui, id));
+    }
+    resp.on_hover_text(tip).clicked()
 }
 
 pub fn round_corners(p: &Painter, r: Rect, rad: f32, bg: Color32) {

@@ -105,6 +105,11 @@ pub struct Pace {
 }
 
 impl Pace {
+    /// Part déjà faite, de 0 à 1.
+    pub fn part(&self) -> f32 {
+        self.done.load(Relaxed) as f32 / 1000.0
+    }
+
     fn at(&self, part: f32) -> bool {
         self.done.store((part * 1000.0) as u32, Relaxed);
         !self.cancel.load(Relaxed)

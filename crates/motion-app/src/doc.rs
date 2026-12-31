@@ -183,6 +183,8 @@ pub enum Drag {
     Effect(Effect),
     Element(Element),
     Template(usize),
+    /// Un de « Mes modèles ».
+    Model(u64),
     /// Un mouvement de caméra. Rien : la caméra libre.
     Camera(Option<Move>),
     /// Une transition, sur une coupe.
@@ -207,6 +209,7 @@ impl Drag {
             Drag::Effect(e) => Effect::ALL.iter().find(|x| x.0 == *e).unwrap().1.into(),
             Drag::Element(e) => e.label().into(),
             Drag::Template(i) => templates::ALL[*i].name.into(),
+            Drag::Model(_) => "Mon modèle".into(),
             Drag::Camera(m) => format!("Caméra : {}", m.map_or("Libre", Move::label)),
             Drag::Pass(k) => k.label().into(),
             Drag::Sfx(s) => s.label().into(),

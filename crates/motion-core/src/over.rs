@@ -82,6 +82,8 @@ impl Project {
                 self.care.entry(new).or_insert(*c);
             }
         }
+        self.luts.extend(std::mem::take(&mut other.luts));
+        crate::grade::cube::meet(&self.luts);
         let mut pairs = Vec::new();
         let mut layers = other.scenes.remove(0).layers;
         for l in &mut layers {

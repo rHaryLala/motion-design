@@ -1,5 +1,6 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
+use crate::own::is_model;
 use motion_core::Within;
 use super::{folk, group, captions, dropped, hovering};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
@@ -680,6 +681,8 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
         frame_hint(p, cam.canvas, &to);
     } else if let Drag::Template(i) = item {
         frame_hint(p, cam.canvas, if templates::ALL[i].group == templates::ON_FILM && app.doc.project.on_film(lt) { "Poser sur la vidéo" } else { "Poser à la tête de lecture" });
+    } else if let Drag::Model(_) = item {
+        frame_hint(p, cam.canvas, "Poser à la tête de lecture");
     } else {
         p.rect_stroke(cam.canvas, 0, Stroke::new(2.5, LIME), StrokeKind::Outside);
     }
@@ -694,7 +697,7 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
                 app.insert(e, pos);
             }
             Drag::Folk(id) => app.add_person(id, cam.canvas.contains(at).then_some(v2(at_p.0.round(), at_p.1.round()))),
-            Drag::Template(_) | Drag::Camera(_) | Drag::Pass(_) => app.use_item(item),
+            Drag::Template(_) | Drag::Model(_) | Drag::Camera(_) | Drag::Pass(_) => app.use_item(item),
             _ => match target {
                 Some(id) => app.drop_on(id, item),
                 None => app.fail("Dépose l'effet sur un calque : un texte, une forme, une photo…"),
@@ -722,7 +725,7 @@ fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
     let path = f.path.clone().unwrap_or_default();
     // Windows ne dit rien de la souris pendant ce geste : on regarde de nous-mêmes.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
-    let over = file_pos(ui.ctx()).filter(|_| !is_project(&path)).and_then(|at| app.timeline.spot(at));
+    let over = file_pos(ui.ctx()).filter(|_| !is_project(&path) && !is_model(&path)).and_then(|at| app.timeline.spot(at));
     if app.over_mine(ui.ctx()) || over.is_some() {
         return true;
     }
@@ -732,7 +735,7 @@ fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
         }
         return true;
     }
-    let pours = app.doc.travels() && !is_sound(&path) && !is_project(&path);
+    let pours = app.doc.travels() && !is_sound(&path) && !is_project(&path) && !is_model(&path);
     let alone = list.len() == 1 && !path.is_dir() && (is_video(&path) || pours);
     let over = file_pos(ui.ctx()).filter(|_| alone).and_then(|at| photo_at(app, at));
     match over.and_then(|id| app.doc.project.layer(id)) {
@@ -743,6 +746,7 @@ fn files(app: &App, ui: &Ui, cam: Cam, p: &Painter) -> bool {
                 _ if pours => "Lâche ici pour l'ajouter à la traversée",
                 _ if is_video(&path) => "Lâche la vidéo ici",
                 _ if is_sound(&path) => "Lâche le son ici",
+                _ if is_model(&path) => "Lâche ici : il ira dans « Mes modèles »",
                 _ if is_project(&path) => "Lâche ici pour ouvrir ce projet",
                 _ => "Lâche l'image ici",
             };
@@ -1291,6 +1295,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     let speaks = app.doc.video().is_some_and(|v| v.has_sound());
     let (block, merge) = (app.doc.layer().is_some_and(|l| l.block().is_some()), app.doc.can_merge());
     let list = app.doc.layer().is_some_and(|l| l.list().is_some());
+    let top = !app.doc.inside();
     let mut item = |s: &str, f: &mut dyn FnMut(&mut App)| {
         if ui.button(s).clicked() {
             f(app);
@@ -1330,6 +1335,9 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     item(&say("Renommer (Entrée)"), &mut |a| a.timeline.rename(&a.doc));
     item(if shown { "Masquer" } else { "Afficher" }, &mut |a| a.doc.layer_mut().into_iter().for_each(|l| l.visible = !shown));
     item(if locked { "Déverrouiller" } else { "Verrouiller" }, &mut |a| a.doc.layer_mut().into_iter().for_each(|l| l.locked = !locked));
+    if top {
+        item("Garder comme modèle…", &mut |a| a.keep_model(None));
+    }
     item("Mettre au premier plan", &mut |a| a.doc.stack(true, true));
     item("Mettre à l'arrière-plan", &mut |a| a.doc.stack(false, true));
     item("Supprimer", &mut |a| a.doc.delete(t));

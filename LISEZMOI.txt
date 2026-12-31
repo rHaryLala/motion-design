@@ -131,6 +131,12 @@ et « L'année en chiffres » présentent l'université. « Écran de fin » lai
 Pour ouvrir ton journal, famille News : « Intro journal » (photos sombres et rapides), « Mosaïque info » (la caméra passe d'une
 photo à l'autre) et « Journal papier » (papier clair, lettres rouges). Le titre « UAZ INFOS » se change comme tout texte.
 « Campus en pop-up » : chaque personne surgit, découpée. Remplace les photos par les tiennes.
+« Mes modèles » : choisis un ou plusieurs calques dans la timeline, clic droit, « Garder comme modèle », donne un nom.
+Il reste en haut de l'onglet « Modèles » et sur l'accueil, pour tous tes projets, avec ses photos, ses animations,
+ses bruitages et tes retouches de chaque format. Sans rien choisir, tout le montage est gardé, musique comprise.
+Clic droit sur un modèle : le renommer, le remplacer, le supprimer, ou « Partager » : un seul fichier à envoyer,
+que l'autre personne dépose dans son Hetsika. Une vidéo n'est jamais copiée dedans : elle reste à sa place.
+
 Pour enchaîner plusieurs modèles dans une vidéo : onglet « Modèles », glisse-les sur la timeline.
 Le logo de l'université se trouve aussi dans l'onglet « Éléments ».
 Les photos du campus et des étudiants appartiennent à leurs auteurs : ne les réutilise pas sans leur accord.
@@ -482,7 +488,7 @@ Une image que tu as composée avec beaucoup d'éléments peut demander une petit
 Dans la fenêtre d'export, coche les formats voulus : Hetsika écrit un fichier pour chacun.
 
 VÉRIFIER AVANT DE PUBLIER
-Dans la fenêtre d'export, « Vérifier d'abord » regarde toute la vidéo, sur ton ordinateur, et fait une courte liste :
+Dans la fenêtre d'export, « Vérifier d'abord » regarde toute la vidéo, dans chaque format coché, sur ton ordinateur, et fait une courte liste :
 - les textes : resté du modèle, mal écrit, trop petit pour un téléphone, trop vite parti, peu visible sur son fond, coupé
   par le bord ou, en vertical, caché par les boutons de TikTok et de Reels ;
 - les images : vidéo introuvable, floue ou trop agrandie, photo d'exemple oubliée, écran noir entre deux plans ;

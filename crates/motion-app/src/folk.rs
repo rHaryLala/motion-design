@@ -131,6 +131,7 @@ impl App {
     /// Nom d'une vignette, y compris de ce que la personne a gardé.
     pub fn item_name(&self, d: Drag) -> String {
         match d {
+            Drag::Model(_) => crate::own::label(self, d).unwrap_or(d.label()),
             Drag::Folk(id) => self.folk.person(id).map_or(d.label(), |p| p.name.clone()),
             Drag::Own(id) => self.folk.act(id).map_or(d.label(), |a| a.name.clone()),
             _ => self.mine.name(d),
