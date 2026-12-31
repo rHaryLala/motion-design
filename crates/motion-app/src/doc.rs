@@ -138,6 +138,12 @@ pub enum Element {
     Object(usize),
     /// Le logo de l'université, dans ses couleurs.
     Logo,
+    /// Un des personnages tout prêts.
+    Toon(usize),
+    /// Une bulle de bande dessinée, avec son texte.
+    Bubble,
+    /// Une bande jaune et son titre, comme en haut d'un dessin animé.
+    Strip,
 }
 
 impl Element {
@@ -156,6 +162,9 @@ impl Element {
             Element::Globe => "Globe",
             Element::Object(i) => templates::OBJECTS[i],
             Element::Logo => "Logo Zurcher",
+            Element::Toon(i) => toon::people()[i].0,
+            Element::Bubble => "Bulle",
+            Element::Strip => "Bandeau jaune",
         }
     }
 }
@@ -176,6 +185,12 @@ pub enum Drag {
     /// Un bruitage du logiciel, ou un de « Mes sons ».
     Sfx(Sfx),
     Mine(u64),
+    /// Ce qu'un personnage fait, ou ressent.
+    Act(toon::Act),
+    Mood(toon::Mood),
+    /// Une action faite à la main, et quelqu'un, gardés d'un projet à l'autre.
+    Own(u64),
+    Folk(u64),
 }
 
 impl Drag {
@@ -191,6 +206,10 @@ impl Drag {
             Drag::Pass(k) => k.label().into(),
             Drag::Sfx(s) => s.label().into(),
             Drag::Mine(_) => "Mon son".into(),
+            Drag::Act(a) => a.label().into(),
+            Drag::Mood(m) => m.label().into(),
+            Drag::Own(_) => "Mon action".into(),
+            Drag::Folk(_) => "Mon personnage".into(),
         }
     }
 
@@ -200,7 +219,12 @@ impl Drag {
 
     /// Vrai si l'objet glissé s'applique à un calque existant.
     pub fn targets_layer(&self) -> bool {
-        matches!(self, Drag::Enter(_) | Drag::Exit(_) | Drag::Loop(_) | Drag::Effect(_))
+        matches!(self, Drag::Enter(_) | Drag::Exit(_) | Drag::Loop(_) | Drag::Effect(_)) || self.is_play()
+    }
+
+    /// Vrai pour ce qu'on fait jouer à un personnage.
+    pub fn is_play(&self) -> bool {
+        matches!(self, Drag::Act(_) | Drag::Mood(_) | Drag::Own(_))
     }
 }
 
@@ -518,6 +542,18 @@ impl Doc {
                 l.exit = Some(m);
             }
             Drag::Loop(p) => l.repeat = Some(LoopMotion::new(p)),
+            Drag::Act(_) | Drag::Mood(_) => {
+                let t = (now - l.start).within(0.0, l.len()) as f32;
+                let Kind::Toon(p) = &mut l.kind else { return Some(crate::folk::NOT_ONE) };
+                match item {
+                    Drag::Act(a) => {
+                        let left = p.acts[p.beat_at(t)].left;
+                        p.put_act(t, toon::Beat::new(0.0, a, left));
+                    }
+                    Drag::Mood(m) => p.put_mood(t, m),
+                    _ => {}
+                }
+            }
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
                     Effect::Cut | Effect::Fine | Effect::Center | Effect::Wipe | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
@@ -700,6 +736,7 @@ impl Doc {
         if e == Element::List {
             return self.insert_list(id, at, t, ink);
         }
+        let mut at = at;
         let text = |s: &str, weight, size| Kind::Text(TextProps::new(s, "Inter Tight", weight, size));
         let mut full = false;
         let (kind, fill) = match e {
@@ -726,6 +763,32 @@ impl Doc {
                 }
                 (Kind::Banner(b), Fill::solid(self.vivid().unwrap_or(templates::BLUE)))
             }
+            Element::Toon(i) => {
+                let (_, looks, main) = toon::people().swap_remove(i);
+                // Posé d'un clic, il est debout sur le sol d'un décor.
+                at = at.or(Some(vec2(w / 2.0, h * if h > w { 0.78 } else { 0.86 } - 410.0 * u / 1240.0)));
+                (Kind::Toon(Box::new(toon::ToonProps::new(looks, id as u32))), Fill::solid(main))
+            }
+            Element::Bubble => {
+                let size = vec2(u * 0.46, u * 0.3);
+                // Elle sort de la bouche du personnage qu'on voit.
+                let who = self.actor(t).and_then(|id| self.scene().layer(id));
+                let head = who.and_then(|l| Some((l.pos.v, l.scale.v, crate::folk::toon(l)?.joints((t - l.start).max(0.0) as f32))));
+                let head = head.map(|(p, k, all)| all.iter().find(|j| j.0 == toon::Part::Head).map(|j| vec2(p.x + j.1[0] * k.x, p.y + j.1[1] * k.y)).unwrap_or(p));
+                let side = if head.is_some_and(|p| p.x < w * 0.5) { 1.0 } else { -1.0 };
+                let near = head.map(|p| vec2(p.x + side * size.x * 0.62, p.y - size.y * 0.72));
+                let room = |p: Vec2| vec2(p.x.within(size.x * 0.54, w - size.x * 0.54), p.y.within(size.y * 0.58, h - size.y * 0.58));
+                at = at.or(near.map(room));
+                let mut s = ShapeProps::new(ShapeKind::Bubble, size.x, size.y);
+                s.slant = -side * 0.75;
+                (Kind::Shape(s), Fill::solid(Color::WHITE))
+            }
+            Element::Strip => {
+                at = at.or(Some(vec2(w / 2.0, h * if h > w { 0.13 } else { 0.1 })));
+                let mut s = ShapeProps::new(ShapeKind::Rect, w * if h > w { 0.86 } else { 0.62 }, u * 0.115);
+                s.radius = u * 0.018;
+                (Kind::Shape(s), Fill::solid(Color::hex(0xFFD21F)))
+            }
             Element::Shape(k) => {
                 let (sw, sh) = match k {
                     ShapeKind::Line => (u * 0.5, u * 0.008),
@@ -733,6 +796,7 @@ impl Doc {
                     ShapeKind::Arrow => (u * 0.45, u * 0.22),
                     ShapeKind::Cross | ShapeKind::Corner => (u * 0.2, u * 0.2),
                     ShapeKind::Paper => (u * 0.6, u * 0.18),
+                    ShapeKind::Bubble => (u * 0.46, u * 0.3),
                     ShapeKind::Tape => (u * 0.26, u * 0.07),
                     ShapeKind::Barcode => (u * 0.26, u * 0.08),
                     ShapeKind::Corners | ShapeKind::Handles => (u * 0.5, u * 0.5),
@@ -774,6 +838,7 @@ impl Doc {
                     seed: id as u32,
                 };
                 let fill = match style {
+                    s if s.is_place() => Fill::solid(self.vivid().unwrap_or(templates::BLUE)),
                     DecorStyle::Wall => Fill::linear(Color::hex(0xA0927C), Color::hex(0x0D0B09), 0.0),
                     DecorStyle::Plaster => Fill::solid(Color::hex(0xF6F4EF)),
                     DecorStyle::Hatch | DecorStyle::Dots => Fill::solid(ink.alpha(150)),
@@ -853,6 +918,13 @@ impl Doc {
             let a = motion_core::scene::content_area(&l, 0.0);
             let keep = |v: f32, lo: f32, hi: f32, max: f32| if hi - lo <= max { v.within(-lo, max - hi) } else { v };
             l.pos.v = vec2(keep(l.pos.v.x, a.x0, a.x1, w), keep(l.pos.v.y, a.y0, a.y1, h));
+        }
+        if matches!(e, Element::Bubble | Element::Strip) {
+            l.stroke = Some(Stroke { color: Color::hex(0x17131C), width: u * 0.0065 });
+            l.enter = Some(Motion::new(Preset::Pop, 0.45));
+        }
+        if matches!(l.kind, Kind::Toon(_)) {
+            l.scale = vec2(u / 1240.0, u / 1240.0).into();
         }
         l.still = matches!(e, Element::Ground | Element::Adjust);
         // Un décor se range derrière tout le reste, pour ne rien cacher.

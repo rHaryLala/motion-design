@@ -1,7 +1,7 @@
 //! L'image au centre : sélection, déplacement, poignées, dépôt d'éléments et d'effets.
 
 use motion_core::Within;
-use super::{group, captions, dropped, hovering};
+use super::{folk, group, captions, dropped, hovering};
 use crate::app::{App, NO_CUT, Then, file_pos, is_project, is_sound, is_video, joint_name};
 use crate::camera::Tool;
 use crate::doc::{Drag, Element};
@@ -40,11 +40,13 @@ pub struct State {
     pub star: Option<(u64, bool)>,
     /// Ce que fait la souris quand on tient la caméra.
     pub tool: Tool,
+    /// Montrer les poignées des personnages.
+    pub rig: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, flock: Vec::new(), tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None, star: None, tool: Tool::default() }
+        State { zoom: 1.0, pan: Vec2::ZERO, grab: None, flock: Vec::new(), tex: None, shown: None, view: None, pixels: 540, pick: None, aim: None, star: None, tool: Tool::default(), rig: true }
     }
 }
 
@@ -171,6 +173,8 @@ enum Grab {
     Pan(Vec2),
     /// La caméra, et où elle était.
     Camera(Pose),
+    /// Une partie du corps d'un personnage, prise à cet endroit de son plan.
+    Limb(folk::Hold, P),
 }
 
 /// Contour d'un calque dans le repère du projet, dans le sens des aiguilles d'une montre.
@@ -276,6 +280,7 @@ fn hit(p: &Project, time: f64, cam: Cam, at: Pos2, px: f32) -> Option<u64> {
 fn aimed(p: &Project, time: f64, cam: Cam, at: Pos2, item: Drag) -> Option<u64> {
     let suited = match item {
         Drag::Effect(e) => hit_among(p, time, cam, at, 6.0, |l| e.suits(&l.kind)),
+        d if d.is_play() => hit_among(p, time, cam, at, 6.0, |l| matches!(l.kind, Kind::Toon(_))),
         _ => None,
     };
     suited.or_else(|| hit(p, time, cam, at, 6.0))
@@ -688,6 +693,7 @@ fn drops(app: &mut App, ui: &Ui, area: Rect, cam: Cam, p: &Painter) -> bool {
                 let pos = cam.canvas.contains(at).then_some(v2(at_p.0.round(), at_p.1.round()));
                 app.insert(e, pos);
             }
+            Drag::Folk(id) => app.add_person(id, cam.canvas.contains(at).then_some(v2(at_p.0.round(), at_p.1.round()))),
             Drag::Template(_) | Drag::Camera(_) | Drag::Pass(_) => app.use_item(item),
             _ => match target {
                 Some(id) => app.drop_on(id, item),
@@ -886,6 +892,38 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
             {
                 over = Some(hold(&app.doc.project, l, t, cam.from_screen(m), 0.0));
                 cursor = CursorIcon::Move;
+            }
+            // Le squelette d'un personnage.
+            if let Some(all) = folk::grips(l, t).filter(|_| app.stage.rig && shown) {
+                let held = match &app.stage.grab {
+                    Some(Grab::Limb(h, _)) => Some(h.part),
+                    _ => None,
+                };
+                let spots = all.map(|(part, at)| (part, cam.to_screen(q.proj.map(at[0], at[1]))));
+                let close = spots.iter().filter(|s| near(s.1, 11.0)).min_by(|a, b| {
+                    let far = |s: &Pos2| mouse.map_or(0.0, |m| m.distance(*s));
+                    far(&a.1).total_cmp(&far(&b.1))
+                });
+                let close = held.or(close.map(|s| s.0));
+                for (part, at) in spots {
+                    use motion_core::toon::Part;
+                    let hot = close == Some(part);
+                    let r = if matches!(part, Part::Elbow(_) | Part::Chest) { 4.5 } else { 6.0 } + if hot { 1.5 } else { 0.0 };
+                    let c = if hot { LIME } else { CAMERA_LIGHT };
+                    if part == Part::Whole {
+                        p.rect(Rect::from_center_size(at, vec2(r * 3.2, r * 1.6)), 3, c, Stroke::new(1.5, DARK), StrokeKind::Outside);
+                    } else {
+                        p.circle(at, r, c, Stroke::new(1.5, DARK));
+                    }
+                    if hot && held.is_none() && let Some(props) = crate::folk::toon(l) {
+                        tag_in(p, at + vec2(0.0, -24.0), cam, folk::tip(part));
+                        if let Some((inv, m)) = q.proj.inverse().zip(mouse) {
+                            let m = cam.from_screen(m);
+                            over = Some(Grab::Limb(folk::Hold { part, from: props.stance(t as f32) }, Proj::unmap(&inv, m.0, m.1)));
+                            cursor = CursorIcon::Grab;
+                        }
+                    }
+                }
             }
             // Le point, sur l'objet : par-dessus tout le reste.
             if let Some(at) = tie::dot(&app.doc.project, l, t).map(|d| cam.to_screen(d)) {
@@ -1107,6 +1145,18 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
         app.stage.pan = from + resp.total_drag_delta().unwrap_or_default();
         return;
     }
+    if let Grab::Limb(h, from) = g {
+        let (h, from) = (*h, *from);
+        let Some(l) = app.doc.layer().filter(|l| !l.locked) else { return };
+        let t = lt - l.start;
+        let Some(inv) = layer_proj(&app.doc.project, l, t).inverse() else { return };
+        let now = Proj::unmap(&inv, at.0, at.1);
+        if let Some(props) = app.doc.layer_mut().and_then(crate::folk::toon_mut) {
+            let to = props.pull(&h.from, h.part, [now.0 - from.0, now.1 - from.1]);
+            *props.seize(t as f32) = to;
+        }
+        return;
+    }
     let mut lines = Vec::new();
     // Tout est calculé depuis l'état de départ : aucune erreur ne s'accumule pendant le geste.
     enum Set {
@@ -1168,7 +1218,7 @@ fn drag(app: &mut App, resp: &Response, cam: Cam, at: P, lt: f64, free: bool, p:
         Grab::Letters { size, corner, fixed } => {
             Set::Letters(round(size * along(sub(at, *fixed), sub(*corner, *fixed)).max(0.05)).max(8.0))
         }
-        Grab::Pan(_) | Grab::Camera(_) | Grab::Words { .. } | Grab::Size { .. } => return,
+        Grab::Pan(_) | Grab::Camera(_) | Grab::Limb(..) | Grab::Words { .. } | Grab::Size { .. } => return,
     };
     for (vertical, v) in lines {
         let (a, b) = if vertical { ((v, 0.0), (v, cam.h)) } else { ((0.0, v), (cam.w, v)) };

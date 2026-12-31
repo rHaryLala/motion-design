@@ -2,6 +2,16 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.13.0
+
+- Nouvel onglet « Personnages » : clique sur quelqu'un pour le poser, puis change tout ce que tu veux : peau, yeux, cheveux, tenue, couleurs, taille, lunettes, enfant ou adulte. « Garder » le range dans « Mes personnages »
+- 18 actions et 10 expressions à enchaîner : marcher, saluer, expliquer, prier, danser… Place la tête de lecture, clique, il le fait à partir de là
+- Invente tes propres actions, sans limite : tire ses mains, ses pieds, sa tête ou ses hanches sur l'image, avance, tire encore. « Mes actions » les garde pour tous tes personnages
+- Sa bouche suit la voix que tu importes, hors ligne
+- Cinq lieux dessinés : campus, salle de classe, église, village et rue. Une photo ou une vidéo à toi marche aussi
+- Une bulle, un bandeau jaune, et trois petites histoires toutes prêtes, dans les trois formats : « Un nouvel ami », « Question en classe » et « Invitation au culte »
+- Corrigé : les vignettes des fonds et des décors animés étaient vides dans « Éléments »
+
 ## 1.12.0
 
 - « 3 choses à savoir » et « Intro journal » s'allongent tout seuls : ajoute un point, et il reçoit son écran, avec sa couleur ou sa photo, sa transition et ses bruitages

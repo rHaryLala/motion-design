@@ -254,6 +254,8 @@ pub struct App {
     /// Fichier dont on écoute l'original, pour comparer avec la voix améliorée.
     pub raw: Option<u64>,
     pub mine: mine::State,
+    /// Ses personnages et ses actions.
+    pub folk: crate::folk::State,
     pub export: export::State,
     pub home: home::State,
     pub update: update::State,
@@ -392,6 +394,7 @@ impl App {
             listening: None,
             raw: None,
             mine: Default::default(),
+            folk: Default::default(),
             export: Default::default(),
             home: home::State::new(),
             update: update::State::new(&cc.egui_ctx),
@@ -915,6 +918,7 @@ impl App {
     pub fn insert_at(&mut self, e: Element, t: f64, row: Option<usize>) {
         let id = self.doc.insert(e, None, t);
         self.doc.lay_clip(id, t, row);
+        self.caption_of(e, id, t);
         self.doc.tidy();
         self.show_at(t);
         self.write_name(id);
@@ -1166,6 +1170,10 @@ impl App {
                 self.preview(end - d - 0.3, end);
             }
             Drag::Loop(_) => self.preview(rest, rest + 2.0),
+            Drag::Act(_) | Drag::Mood(_) | Drag::Own(_) => {
+                let from = self.time.within(start, end);
+                self.preview(from, (from + 2.5).min(end));
+            }
             Drag::Effect(Effect::Shine) => self.preview(rest, rest + 2.0),
             Drag::Effect(Effect::Marker) => {
                 let Some(m) = &l.marker else { return };
@@ -1244,7 +1252,12 @@ impl App {
         if item == Drag::Effect(Effect::Wipe) {
             return self.open_wipe(id);
         }
-        match self.doc.apply(id, item, self.time) {
+        let own = if let Drag::Own(own) = item { self.folk.act(own).cloned() } else { None };
+        let r = match own {
+            Some(a) => self.doc.act_out(id, self.time, a.poses, a.again),
+            None => self.doc.apply(id, item, self.time),
+        };
+        match r {
             None => self.preview_drag(item),
             Some(why) => self.fail(why),
         }
@@ -1458,12 +1471,19 @@ impl App {
     /// Pose un élément. Une étiquette lâchée sur une vidéo suit aussitôt ce qui est sous elle ;
     /// posée d'un clic, elle demande quoi suivre.
     pub fn insert(&mut self, e: Element, at: Option<motion_core::Vec2>) {
+        if let Element::Decor(d) = e
+            && let Some(id) = self.doc.move_to(d, self.time)
+        {
+            self.doc.choose(Some(id));
+            return;
+        }
         let t = if matches!(e, Element::Label | Element::Ground | Element::Banner(_) | Element::Decor(_)) { self.time } else { self.drop_time() };
         let id = self.doc.insert(e, at, t);
         self.doc.settle_new(id, t);
         if at.is_some() {
             self.doc.keep_seen(id, self.time);
         }
+        self.caption_of(e, id, t);
         self.doc.tidy();
         self.show_at(t);
         self.write_name(id);
@@ -1590,6 +1610,11 @@ impl App {
                 self.insert(e, None);
             }
             Drag::Template(i) => self.template_at(i, self.drop_time()),
+            Drag::Folk(id) => self.add_person(id, None),
+            Drag::Act(_) | Drag::Mood(_) | Drag::Own(_) => match self.doc.actor(self.time) {
+                Some(id) => self.drop_on(id, item),
+                None => self.fail(crate::folk::NONE),
+            },
             _ => match self.doc.sel.filter(|_| self.doc.layer().is_some()) {
                 Some(id) => self.drop_on(id, item),
                 None => self.fail("Choisis d'abord un calque, ou glisse l'effet dessus"),
@@ -1985,7 +2010,7 @@ impl App {
         let Some(at) = ctx.pointer_latest_pos() else { return };
         ctx.set_cursor_icon(CursorIcon::Grabbing);
         let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("fantome")));
-        let g = p.layout_no_wrap(self.mine.name(*d), FontId::new(13.0, bold()), DARK);
+        let g = p.layout_no_wrap(self.item_name(*d), FontId::new(13.0, bold()), DARK);
         let r = Rect::from_min_size(at + egui::vec2(14.0, 10.0), g.size() + egui::vec2(20.0, 12.0));
         p.rect_filled(r, 7, LIME);
         p.galley(r.min + egui::vec2(10.0, 6.0), g, DARK);

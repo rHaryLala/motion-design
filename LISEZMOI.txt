@@ -61,6 +61,18 @@ J K L pour lire ; P, S, R, T pour montrer un réglage, F9 pour adoucir une image
 Le bouton « ? » a une page pour chacun, et une pour DaVinci Resolve : ce que tu cherches, et où c'est ici.
 La touche S ne coupe plus : elle montre « Échelle », comme dans After Effects.
 
+LES PERSONNAGES
+Onglet « Personnages » : clique sur quelqu'un pour le poser dans l'image, vu de face ou de trois quarts.
+- À droite, tout se change : peau, yeux, cheveux, tenue, couleurs, taille, lunettes, ce qu'il tient à la main.
+  « Au hasard » propose quelqu'un d'autre ; « Garder » le range dans « Mes personnages », pour tous tes projets.
+- Une action ou une expression commence à la tête de lecture et dure jusqu'à la suivante. Leurs repères sont sur sa barre,
+  dans la timeline : tire-les pour changer le moment.
+- Pour inventer une action : tire ses mains, ses coudes, ses pieds, sa tête ou ses hanches sur l'image. Une pose se note.
+  Avance dans le temps, tire encore : il passe de l'une à l'autre. « Garder dans « Mes actions » » la resservira.
+- « Voix » : choisis un son de ta vidéo, et sa bouche s'ouvre quand on y parle.
+- L'arrière-plan est un calque comme un autre : un des cinq lieux dessinés, une photo, une vidéo ou une couleur.
+- Trois petites histoires toutes prêtes sont dans les modèles, famille « Dessin animé ».
+
 LA TIMELINE
 Il n'y a que des calques, rangés sur des pistes, comme dans un logiciel de montage : vidéos, photos, titres, fonds,
 transitions, caméras. De haut en bas : les sous-titres, les pistes V3, V2, V1, puis les sons.

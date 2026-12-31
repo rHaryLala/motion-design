@@ -388,9 +388,9 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
             }
         }
         Kind::Banner(b) => banner_items(&c, b, b.logo.and_then(|id| p.assets.get(&id)), &mut out),
-        Kind::Toon(p) => {
+        Kind::Toon(p_) => {
             let fx = fx_at(&c, &[0; 4], area, area);
-            dabs(&c, crate::toon::figure(p, l.fill.c1.at(t), t as f32), &fx, &mut out);
+            dabs(&c, crate::toon::figure(p_, l.fill.c1.at(t), t as f32, voice(p, l, p_.voice, t)), &fx, &mut out);
         }
     }
     out
@@ -1146,8 +1146,38 @@ fn shape_path(s: &ShapeProps, t: f64, part: f32) -> Option<Arc<Path>> {
         }
         ShapeKind::Tape => paper::tape(w * 2.0, h * 2.0),
         ShapeKind::Barcode | ShapeKind::Dotted | ShapeKind::Corners | ShapeKind::Handles | ShapeKind::Scribble => detail::path(s, w * 2.0, h * 2.0, part),
+        ShapeKind::Bubble => bubble(w, h, s.slant),
     };
     path.map(Arc::new)
+}
+
+/// Une bulle : un ovale un peu carré, et sa queue en bas, qui pointe vers `to`.
+fn bubble(w: f32, h: f32, to: f32) -> Option<Path> {
+    // La queue tient dans la hauteur donnée.
+    let (low, to) = (h * 0.62, to.clamp(-1.0, 1.0));
+    let (cy, ry) = ((low - h) / 2.0, (low + h) / 2.0);
+    let at = |a: f32| {
+        let (s, c) = a.sin_cos();
+        (w * c.signum() * c.abs().powf(0.78), cy + ry * s.signum() * s.abs().powf(0.78))
+    };
+    // La queue sort du bas, un peu du côté où elle pointe.
+    let mid = std::f32::consts::FRAC_PI_2 - to * 0.5;
+    let half = 0.2;
+    let mut b = PathBuilder::new();
+    let n = 64;
+    let (from, turn) = (mid + half, std::f32::consts::TAU - 2.0 * half);
+    let p = at(from);
+    b.move_to(p.0, p.1);
+    for i in 1..=n {
+        let p = at(from + turn * i as f32 / n as f32);
+        b.line_to(p.0, p.1);
+    }
+    let (p, q) = (at(mid + half), at(mid - half));
+    let tip = (w * to * 0.72, h);
+    b.quad_to((q.0 + tip.0) / 2.0 + w * 0.02, (q.1 + tip.1) / 2.0 - h * 0.08, tip.0, tip.1);
+    b.quad_to((p.0 + tip.0) / 2.0 + w * 0.02, (p.1 + tip.1) / 2.0 - h * 0.08, p.0, p.1);
+    b.close();
+    b.finish()
 }
 
 // ---------------------------------------------------------------- globe
@@ -1221,6 +1251,21 @@ pub fn tiles(w: f32, h: f32, n: f32) -> (u32, u32) {
     (count(w), count(h))
 }
 
+/// Niveau, de 0 à 1, de la voix qu'un personnage suit.
+fn voice(p: &Project, l: &Layer, id: Option<u64>, t: f64) -> f32 {
+    let Some(s) = id.and_then(|id| p.sounds.iter().find(|s| s.id == id)) else { return 0.0 };
+    let (Some(a), x) = (p.audios.get(&s.audio), l.start + t - s.start) else { return 0.0 };
+    if s.muted || !(0.0..s.len).contains(&x) {
+        return 0.0;
+    }
+    let (total, near) = (a.duration(), s.source(x, a.duration()));
+    let top = a.peak(0.0, total).max(0.05);
+    // La moyenne de trois instants voisins : la bouche bouge vite, mais ne tremble pas.
+    let v = [-0.045, 0.0, 0.045].iter().map(|d| a.peak(near + d - 0.015, near + d + 0.015)).sum::<f32>() / 3.0 / top;
+    // Sous ce niveau, c'est un souffle ou le bruit de la pièce.
+    ((v - 0.09) / 0.7).clamp(0.0, 1.0)
+}
+
 /// Des taches de couleur, l'une sur l'autre.
 fn dabs(c: &Ctx, all: Vec<crate::toon::Dab>, fx: &Fx, out: &mut Vec<Item>) {
     for d in all {
@@ -1244,8 +1289,8 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
     let two = c.l.fill.mode != FillMode::Solid;
     let t = c.t as f32 * d.speed;
     let u = w.min(h) / 1080.0;
-    if d.style == DecorStyle::Campus {
-        return dabs(c, crate::toon::place::campus(w, h, c1, t), &fx, out);
+    if let Some(all) = crate::toon::place::drawn(d.style, w, h, c1, t) {
+        return dabs(c, all, &fx, out);
     }
     if d.style.is_matter() {
         let asset = if d.style == DecorStyle::Wall { texture::WALL.clone() } else { texture::PLASTER.clone() };
@@ -1486,7 +1531,7 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
                 put(polygon(&[(x, y - half), (x + half, y), (x, y + half), (x - half, y)]), Paint::Solid(pick(k as u32)), come);
             }
         }
-        DecorStyle::Wall | DecorStyle::Plaster | DecorStyle::Campus => {}
+        DecorStyle::Wall | DecorStyle::Plaster | DecorStyle::Campus | DecorStyle::Classroom | DecorStyle::Church | DecorStyle::Village | DecorStyle::Street => {}
         DecorStyle::Blobs => {
             for i in 0..n {
                 let r = |j| rnd(d.seed, i, j);

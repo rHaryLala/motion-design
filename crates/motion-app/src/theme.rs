@@ -143,7 +143,7 @@ pub fn kind_icon(k: &Kind) -> Icon {
         Kind::Decor(_) => Icon::Spark,
         Kind::Label(_) => Icon::Tag,
         Kind::Banner(_) => Icon::Badge,
-        Kind::Toon(_) => Icon::Spark,
+        Kind::Toon(_) => Icon::Person,
         Kind::Pass(_) => Icon::Swap,
         Kind::Block(_) => Icon::Block,
         Kind::Camera(_) => Icon::Film,
@@ -178,6 +178,7 @@ pub enum Icon {
     Film,
     Globe,
     Spark,
+    Person,
     Diamond,
     DiamondFull,
     Swap,
@@ -432,6 +433,12 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, c: Color32) {
             line(&[(3.5, 12.0), (20.5, 12.0)]);
             arc(6.0, 12.0, 10.4, -55.0, 55.0);
             arc(18.0, 12.0, 10.4, 125.0, 235.0);
+        }
+        Icon::Person => {
+            p.circle_stroke(at(12.0, 7.5), 4.6 * k, st);
+            arc(12.0, 22.5, 8.6, -160.0, -20.0);
+            p.circle_filled(at(10.3, 7.2), 1.0 * k, c);
+            p.circle_filled(at(13.7, 7.2), 1.0 * k, c);
         }
         Icon::Spark => {
             for (x, y, r) in [(10.0, 13.0, 7.5), (18.5, 6.0, 3.8)] {

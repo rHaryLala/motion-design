@@ -24,6 +24,7 @@ mod passes;
 mod reel;
 mod school;
 mod stories;
+mod toons;
 
 pub struct Template {
     pub name: &'static str,
@@ -38,7 +39,7 @@ pub const BLUE: Color = Color::hex(0x2246D2);
 /// Famille des modèles qu'on lâche sur une vidéo.
 pub const ON_FILM: &str = "À poser sur ta vidéo";
 
-pub const GROUPS: [&str; 8] = ["Université Zurcher", ON_FILM, "Intros de logo", "Hooks", "Histoires", "Affiches", "Titres", "News"];
+pub const GROUPS: [&str; 9] = ["Université Zurcher", ON_FILM, "Intros de logo", "Hooks", "Histoires", "Dessin animé", "Affiches", "Titres", "News"];
 
 pub const ALL: &[Template] = &[
     Template {
@@ -331,6 +332,24 @@ pub const ALL: &[Template] = &[
         about: "Comme un documentaire",
         group: "Histoires",
         build: |a| project("Chapitres", a, &[stories::chapter, stories::scene_one, stories::next]),
+    },
+    Template {
+        name: "Un nouvel ami",
+        about: "Trois scènes en dessin animé : il est seul, quelqu'un lui parle, ils sont ensemble",
+        group: "Dessin animé",
+        build: |a| project("Un nouvel ami", a, &[toons::alone, toons::hello, toons::friends]),
+    },
+    Template {
+        name: "Question en classe",
+        about: "Le professeur demande, une élève répond",
+        group: "Dessin animé",
+        build: |a| project("Question en classe", a, &[toons::asks, toons::answers]),
+    },
+    Template {
+        name: "Invitation au culte",
+        about: "Du village à l'église, avec le jour et l'heure",
+        group: "Dessin animé",
+        build: |a| project("Invitation au culte", a, &[toons::invites, toons::church]),
     },
     Template {
         name: "Affiches animées",
@@ -1574,7 +1593,7 @@ mod tests {
     }
 
     fn new_ones() -> impl Iterator<Item = (&'static Template, Project)> {
-        let mine = ALL.iter().filter(|t| GROUPS[..5].contains(&t.group));
+        let mine = ALL.iter().filter(|t| GROUPS[..6].contains(&t.group));
         mine.flat_map(|t| Aspect::ALL.map(|(a, _)| (t, (t.build)(a))))
     }
 

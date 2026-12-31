@@ -5,6 +5,7 @@ pub mod color;
 pub mod export;
 pub mod field;
 pub mod film;
+pub mod folk;
 pub mod group;
 pub mod help;
 pub mod home;

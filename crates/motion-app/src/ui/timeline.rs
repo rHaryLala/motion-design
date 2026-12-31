@@ -744,6 +744,15 @@ fn drops(app: &mut App, ui: &mut Ui, foot: f32, g: Grid, track: Rect, ax: Axis, 
     match dropped(ui, full, ok) {
         Some((Drag::Element(e), _)) => app.insert_at(e, (t * 20.0).round() / 20.0, row),
         Some((Drag::Template(i), _)) => app.template_at(i, t),
+        Some((Drag::Folk(id), _)) => {
+            app.seek((t * 20.0).round() / 20.0);
+            app.add_person(id, None);
+        }
+        // Une action commence là où on la lâche.
+        Some((d, _)) if d.is_play() && under.is_some() => {
+            app.seek(t);
+            app.drop_on(under.unwrap().id, d);
+        }
         // Sur un clip de caméra, il en change le mouvement ; ailleurs il en pose un autre.
         Some((Drag::Camera(m), _)) => match under.filter(|o| app.doc.project.layer(o.id).is_some_and(|l| matches!(l.kind, Kind::Camera(_)))) {
             Some(o) => {
@@ -1182,6 +1191,7 @@ fn block(app: &mut App, ui: &mut Ui, o: &Place, r: Rect, (foot, g): (f32, Grid),
         k.on_hover_text("Image clé : clic pour y aller, glisser pour la décaler");
     }
     camera::keys(app, ui, id, bar, zone, ax);
+    super::folk::marks(app, ui, &l, bar, zone, ax);
     if let Some(f) = change {
         app.doc.sel = Some(id);
         if let Some(l) = app.doc.layer_mut() {

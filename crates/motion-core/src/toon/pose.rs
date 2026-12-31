@@ -3,9 +3,9 @@
 //! Tout se compte depuis le sol : `x` avance vers la droite, `y` descend. Les distances sont celles d'un adulte ; chaque
 //! personnage les prend à ses proportions, ce qui rend une action valable pour tous.
 
-use super::{Act, Beat, Mood, Stance, ToonProps};
-use serde::{Deserialize, Serialize};
+use super::{Act, Beat, Mood, Stance, ToonProps, acts};
 use crate::Within;
+use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
 /// Longueurs du bras et de la jambe.
@@ -15,12 +15,33 @@ pub const LEG: f32 = 201.0;
 pub const HIP: f32 = -215.0;
 pub const SHOULDER: f32 = -425.0;
 
-/// Tour complet de deux pas, et longueur d'un pas.
-const CYCLE: f32 = 0.86;
-const STRIDE: f32 = 165.0;
-/// Part du tour où le pied touche le sol.
-const PLANT: f32 = 0.58;
-const BLEND: f32 = 0.34;
+/// Une façon d'avancer : durée de deux pas, longueur d'un pas, part du tour où le pied touche le sol, et part de course.
+#[derive(Clone, Copy)]
+pub(super) struct Pace {
+    cycle: f32,
+    stride: f32,
+    plant: f32,
+    run: f32,
+}
+
+impl Pace {
+    fn speed(self) -> f32 {
+        // Posé, un pied recule de `2 · stride · plant` en `plant` tours.
+        2.0 * self.stride / self.cycle
+    }
+}
+
+impl Act {
+    pub(super) fn pace(self) -> Option<Pace> {
+        match self {
+            Act::Walk => Some(Pace { cycle: 0.86, stride: 165.0, plant: 0.58, run: 0.0 }),
+            Act::Run => Some(Pace { cycle: 0.56, stride: 235.0, plant: 0.36, run: 1.0 }),
+            _ => None,
+        }
+    }
+}
+
+pub(super) const BLEND: f32 = 0.34;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Face {
@@ -70,6 +91,10 @@ pub struct Pose {
     pub feet: [[f32; 2]; 2],
     /// Pointe relevée, en degrés.
     pub toes: [f32; 2],
+    /// Bascule du corps entier autour de ses pieds, en degrés.
+    #[serde(default)]
+    pub roll: f32,
+    #[serde(skip)]
     pub face: Face,
 }
 
@@ -99,7 +124,7 @@ fn dice(a: u32, b: u32) -> f32 {
 }
 
 const FACE: usize = 14;
-const BODY: usize = 24;
+const BODY: usize = 25;
 
 impl Face {
     fn list(&self) -> [f32; FACE] {
@@ -121,15 +146,17 @@ impl Face {
             Mood::Angry => Face { eyes: 0.86, lid: 0.9, iris: 0.8, brow: -0.35, frown: 1.0, smile: -0.75, open: 0.3, wide: 0.95, teeth: 1.0, ..calm },
             Mood::Shy => Face { eyes: 0.72, lid: -0.35, look: [0.75, 0.45], brow: 0.35, frown: -0.6, smile: 0.35, wide: 0.42, blush: 1.0, ..calm },
             Mood::Sad => Face { eyes: 0.78, lid: -0.8, look: [0.0, 0.35], iris: 1.12, brow: 0.25, frown: -1.1, smile: -0.85, wide: 0.62, tear: 1.0, ..calm },
+            Mood::Proud => Face { eyes: 0.62, lid: 0.1, cheek: 0.25, brow: 0.7, smile: 0.95, wide: 0.95, look: [0.2, 0.0], blush: 0.2, ..calm },
+            Mood::Tired => Face { eyes: 0.42, lid: -0.25, look: [0.0, 0.3], brow: -0.1, frown: -0.35, smile: -0.25, wide: 0.6, ..calm },
+            Mood::Scared => Face { eyes: 1.2, iris: 0.55, lid: -0.1, brow: 0.9, frown: -0.9, smile: -0.7, open: 0.34, wide: 0.95, teeth: 1.0, ..calm },
             Mood::Laugh => Face { eyes: 0.0, cheek: 1.0, brow: 0.9, smile: 1.0, open: 1.1, wide: 1.15, teeth: 1.0, blush: 0.55, tear: 0.5, ..calm },
         }
     }
 }
 
 /// Chemin parcouru en marchant, `t` secondes après le premier pas. Le départ est doux.
-fn walked(t: f32) -> f32 {
-    // Posé, un pied recule de `2 · STRIDE · PLANT` en `PLANT` tours.
-    let speed = 2.0 * STRIDE / CYCLE;
+fn walked(pace: Pace, t: f32) -> f32 {
+    let speed = pace.speed();
     let t = t.max(0.0);
     speed * if t < BLEND { t * t / (2.0 * BLEND) } else { t - BLEND / 2.0 }
 }
@@ -137,13 +164,14 @@ fn walked(t: f32) -> f32 {
 /// Où l'ont mené ses marches, à l'instant `t`.
 pub fn travel(p: &ToonProps, t: f32) -> f32 {
     let mut x = 0.0;
-    for (i, b) in p.acts.iter().enumerate().filter(|(_, b)| b.act == Act::Walk && b.at < t) {
+    for (i, b) in p.acts.iter().enumerate().filter(|(_, b)| b.act.pace().is_some() && b.at < t) {
         let end = p.acts.get(i + 1).map_or(f32::MAX, |n| n.at);
         let way = if b.left { -1.0 } else { 1.0 };
-        x += way * walked(t.min(end) - b.at);
+        let pace = b.act.pace().unwrap();
+        x += way * walked(pace, t.min(end) - b.at);
         // Il finit son élan au lieu de s'arrêter net.
         if t > end {
-            let speed = 2.0 * STRIDE / CYCLE * ((end - b.at) / BLEND).min(1.0);
+            let speed = pace.speed() * ((end - b.at) / BLEND).min(1.0);
             let k = ((t - end) / BLEND).min(1.0);
             x += way * speed * BLEND * (k - k * k / 2.0);
         }
@@ -156,7 +184,7 @@ impl Pose {
         let p = self;
         let [[a, b], [c, d]] = p.hands;
         let [[e, f], [g, h]] = p.feet;
-        [p.x, p.y, p.crouch, p.stretch * 100.0, p.lean, p.head, p.turn * 100.0, p.nod, a, b, c, d, p.elbows[0] * 100.0, p.elbows[1] * 100.0, p.wrists[0], p.wrists[1], p.fingers[0], p.fingers[1], e, f, g, h, p.toes[0], p.toes[1]]
+        [p.x, p.y, p.crouch, p.stretch * 100.0, p.lean, p.head, p.turn * 100.0, p.nod, a, b, c, d, p.elbows[0] * 100.0, p.elbows[1] * 100.0, p.wrists[0], p.wrists[1], p.fingers[0], p.fingers[1], e, f, g, h, p.toes[0], p.toes[1], p.roll]
     }
 
     fn of(v: [f32; BODY], face: Face) -> Pose {
@@ -175,6 +203,7 @@ impl Pose {
             fingers: [v[16], v[17]],
             feet: [[v[18], v[19]], [v[20], v[21]]],
             toes: [v[22], v[23]],
+            roll: v[24],
             face,
         }
     }
@@ -194,31 +223,35 @@ impl Pose {
         }
     }
 
-    fn walk(t: f32, way: f32) -> Pose {
-        let turn = t / CYCLE;
-        let mut p = Pose { turn: 0.9 * way, stretch: 1.0, lean: 4.0 * way, ..Pose::default() };
+    fn walk(pace: Pace, t: f32, way: f32) -> Pose {
+        let Pace { cycle, stride, plant, run } = pace;
+        let turn = t / cycle;
+        let mut p = Pose { turn: 0.9 * way, stretch: 1.0, lean: mix(4.0, 13.0, run) * way, ..Pose::default() };
         for i in 0..2 {
             let f = (turn + i as f32 * 0.5).rem_euclid(1.0);
             // Posé, le pied recule d'autant que le corps avance.
-            let reach = 2.0 * STRIDE * PLANT;
-            if f < PLANT {
-                p.feet[i] = [reach * (0.5 - f / PLANT) * way, 0.0];
-                p.toes[i] = 16.0 * (1.0 - f / 0.08).max(0.0) - 26.0 * ramp(f, PLANT * 0.72, PLANT);
+            let reach = 2.0 * stride * plant;
+            if f < plant {
+                p.feet[i] = [reach * (0.5 - f / plant) * way, 0.0];
+                p.toes[i] = 16.0 * (1.0 - f / 0.08).max(0.0) - 26.0 * ramp(f, plant * 0.72, plant);
             } else {
-                let k = (f - PLANT) / (1.0 - PLANT);
-                p.feet[i] = [reach * (-0.5 + smooth(k)) * way, -58.0 * (k * PI).sin().powf(0.9)];
+                let k = (f - plant) / (1.0 - plant);
+                p.feet[i] = [reach * (-0.5 + smooth(k)) * way, -mix(58.0, 118.0, run) * (k * PI).sin().powf(0.9)];
                 p.toes[i] = mix(-26.0, 16.0, smooth(k));
             }
             // Chaque bras part à l'opposé de la jambe du même côté.
             let swing = (TAU * (f + 0.02)).cos() * way;
-            p.hands[i] = [-swing * 105.0 + 10.0 * way, 218.0 - swing.abs() * 38.0];
-            p.elbows[i] = -0.55 * way;
+            let ran = [-swing * 96.0 + 48.0 * way, 116.0 + swing * way * 52.0];
+            p.hands[i] = blend([-swing * 105.0 + 10.0 * way, 218.0 - swing.abs() * 38.0], ran, run);
+            p.elbows[i] = -mix(0.55, 1.0, run) * way;
             p.wrists[i] = -swing * 12.0;
         }
         let bob = (2.0 * TAU * (turn - 0.06)).cos();
         p.crouch = 17.0 + bob * 9.0;
         p.head = (2.0 * TAU * (turn - 0.16)).sin() * 2.2;
         p.nod = bob * 4.0;
+        // En courant, il y a un instant où aucun pied ne touche le sol.
+        p.y = -run * 22.0 * (0.5 - 0.5 * bob);
         p
     }
 
@@ -283,10 +316,12 @@ impl Pose {
     }
 
     /// Passe par chaque pose enregistrée, sans à-coup et sans la dépasser.
-    fn own(all: &[Stance], t: f32, again: bool) -> Pose {
+    fn own(all: &[Stance], t: f32, again: Option<f32>) -> Pose {
         let (Some(first), Some(last)) = (all.first(), all.last()) else { return Pose::rest(t) };
-        let long = last.at - first.at;
-        let t = if again && long > 0.05 { first.at + (t - first.at).rem_euclid(long) } else { t };
+        // Sur une boucle, l'instant où l'on revient.
+        let back = again.map_or(first.at, |a| a.max(first.at));
+        let long = last.at - back;
+        let t = if again.is_some() && long > 0.05 && t > last.at { back + (t - back).rem_euclid(long) } else { t };
         let i = all.partition_point(|s| s.at <= t);
         if i == 0 || i == all.len() {
             return if i == 0 { first.pose } else { last.pose };
@@ -296,7 +331,7 @@ impl Pose {
         let step = (tb - ta).max(1e-3);
         let k = ((t - ta) / step).clamp(0.0, 1.0);
         // Sur une boucle, la dernière pose est aussi la première.
-        let ring = again && all.len() > 2;
+        let ring = again.is_some() && back == first.at && all.len() > 2;
         let before = if i >= 2 { Some(at(i - 2)) } else { ring.then(|| at(all.len() - 2)).map(|(t, v)| (t - long, v)) };
         let after = if i + 1 < all.len() { Some(at(i + 1)) } else { ring.then(|| at(1)).map(|(t, v)| (t + long, v)) };
         let v = std::array::from_fn(|c| {
@@ -315,21 +350,32 @@ impl Pose {
         let way = if b.left { -1.0 } else { 1.0 };
         match b.act {
             Act::Rest => Pose::rest(t),
-            Act::Walk => Pose::walk(t, way),
+            Act::Walk | Act::Run => Pose::walk(b.act.pace().unwrap(), t, way),
             Act::Wave => Pose::wave(t, b.left),
             Act::Jump => Pose::jump(t),
             Act::Point => Pose::point(t, b.left),
-            Act::Own => Pose::own(&b.poses, t, b.again),
+            Act::Own => Pose::own(&b.poses, t, b.again.then_some(0.0)),
+            a => {
+                let (all, again) = acts::ready(a).unwrap();
+                let p = Pose::own(all, t, *again);
+                if b.left { acts::mirrored(&p) } else { p }
+            }
         }
     }
 
-    pub fn at(p: &ToonProps, t: f32) -> Pose {
-        // Les gestes, chacun fondu dans le suivant.
+    /// Les gestes seuls, chacun fondu dans le suivant : ni humeur, ni trajet.
+    pub(super) fn body(p: &ToonProps, t: f32) -> Pose {
         let mut body = Pose::rest(t).values();
-        for (n, b) in p.acts.iter().enumerate().filter(|(_, b)| b.at <= t) {
-            let k = if n == 0 { 1.0 } else { ramp(t, b.at, b.at + BLEND) };
-            body = blend(body, Pose::act(b, t - b.at).values(), k);
+        for (n, b) in p.acts.iter().enumerate().filter(|(n, b)| *n == 0 || b.at <= t) {
+            let k = if n == 0 || b.ease < 1e-3 { 1.0 } else { ramp(t, b.at, b.at + b.ease) };
+            body = blend(body, Pose::act(b, (t - b.at).max(0.0)).values(), k);
         }
+        Pose::of(body, Face::default())
+    }
+
+    /// La pose à l'instant `t` du personnage. `loud` : le niveau de sa voix, de 0 à 1.
+    pub(super) fn at(p: &ToonProps, t: f32, loud: f32) -> Pose {
+        let body = Pose::body(p, t).values();
         let mut face = Face::mood(Mood::Calm).list();
         for (n, m) in p.moods.iter().enumerate().filter(|(_, m)| m.at <= t) {
             let k = if n == 0 { 1.0 } else { ramp(t, m.at, m.at + 0.2) };
@@ -360,7 +406,15 @@ impl Pose {
             f.wide = mix(f.wide, f.wide * (0.72 + 0.3 * (t * 11.0).sin().abs()), speak);
             f.teeth = mix(f.teeth, 0.7, speak);
         }
+        if loud > 0.0 {
+            // Une vraie voix : la bouche suit son niveau, et s'arrondit de temps en temps.
+            let k = (loud * 7.0).min(1.0);
+            f.open = mix(f.open, 0.1 + 0.95 * loud.powf(0.8), k);
+            f.wide = mix(f.wide, f.wide * (0.74 + 0.3 * (t * 8.0).sin().abs()), k);
+            f.teeth = mix(f.teeth, 0.75, k);
+        }
         let mut q = Pose::of(body, f);
+        q.nod += loud * 5.0;
         q.nod += speak * (t * 9.0).sin() * 3.0;
         // Ce que le visage fait au reste du corps.
         match mood {
@@ -378,6 +432,8 @@ impl Pose {
             Mood::Sad => q.nod += 15.0 * ramp(since, 0.0, 0.5),
             Mood::Angry => (q.nod, q.lean) = (q.nod + 7.0 * ramp(since, 0.0, 0.2), q.lean * 1.2),
             Mood::Shy => q.head += 7.0 * ramp(since, 0.0, 0.4),
+            Mood::Tired => (q.nod, q.crouch) = (q.nod + 9.0 * ramp(since, 0.0, 0.6), q.crouch + 5.0 * ramp(since, 0.0, 0.6)),
+            Mood::Scared => q.x += (t * TAU * 9.0).sin() * 2.5,
             _ => {}
         }
         q.x += travel(p, t);

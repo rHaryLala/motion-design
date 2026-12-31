@@ -10,6 +10,7 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::kit::FAMILIES;
 use motion_core::presets::{LoopPreset, Preset};
+use motion_core::toon::{self, Act, Looks, Mood, Stance, ToonProps};
 use motion_core::{
     Aspect, BannerStyle, Camera, Color, DecorStyle, Fill, Hook, Kind, Move, Pace, PhotoLook, Pose, Project, Ramp, Scene, Sfx, ShapeKind, Transition, TransitionKind, templates,
 };
@@ -21,6 +22,7 @@ pub enum Tab {
     Scenes,
     #[default]
     Elements,
+    Folk,
     Passes,
     Motion,
     Effects,
@@ -67,8 +69,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     Frame::new().inner_margin(Margin { left: 12, right: 6, top: 10, bottom: 0 }).show(ui, |ui| {
         // Deux rangées : ce qu'on pose dans la vidéo, puis ce qui l'anime et l'habille.
         let tabs: [&[(Tab, &str)]; 2] = [
-            &[(Tab::Scenes, "Modèles"), (Tab::Elements, "Éléments"), (Tab::Passes, "Transitions")],
-            &[(Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Sounds, "Sons"), (Tab::Captions, "Sous-titres")],
+            &[(Tab::Scenes, "Modèles"), (Tab::Elements, "Éléments"), (Tab::Folk, "Personnages"), (Tab::Sounds, "Sons")],
+            &[(Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Passes, "Transitions"), (Tab::Captions, "Sous-titres")],
         ];
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width() - 6.0);
@@ -92,6 +94,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             match app.library.tab {
                 Tab::Scenes => scenes(app, ui),
                 Tab::Elements => elements(app, ui),
+                Tab::Folk => folk(app, ui),
                 Tab::Passes => passes(app, ui),
                 Tab::Motion => motion(app, ui),
                 Tab::Effects => effects(app, ui),
@@ -163,12 +166,63 @@ fn elements(app: &mut App, ui: &mut Ui) {
         let list: Vec<Drag> = list.map(|s| Drag::Element(Element::Shape(s.0))).collect();
         group(app, ui, name, &list);
     }
-    let mut decors: Vec<Drag> = DecorStyle::ALL.iter().map(|d| Drag::Element(Element::Decor(d.0))).collect();
+    let mut decors: Vec<Drag> = DecorStyle::ALL.iter().filter(|d| !d.0.is_place()).map(|d| Drag::Element(Element::Decor(d.0))).collect();
     decors.push(Drag::Element(Element::Globe));
     decors.insert(0, Drag::Element(Element::Ground));
     group(app, ui, "Fond et décors animés", &decors);
     let objects: Vec<Drag> = (0..templates::OBJECTS.len()).map(|i| Drag::Element(Element::Object(i))).collect();
     group(app, ui, "Objets détourés", &objects);
+}
+
+/// Tout pour raconter une histoire en dessin animé : des gens, ce qu'ils font, ce qu'ils ressentent, et où.
+fn folk(app: &mut App, ui: &mut Ui) {
+    app.folk.open();
+    hint(ui, "Clique sur quelqu'un pour le poser. Tout se change à droite : peau, yeux, cheveux, tenue, taille…");
+    let people: Vec<Drag> = (0..toon::people().len()).map(|i| Drag::Element(Element::Toon(i))).collect();
+    let mine: Vec<Drag> = app.folk.people.iter().map(|p| Drag::Folk(p.id)).collect();
+    if !mine.is_empty() {
+        group(app, ui, "Mes personnages", &mine);
+    }
+    group(app, ui, "Personnages", &people);
+    ui.add_space(6.0);
+    ui.label(strong("Actions", 13.5));
+    hint(ui, "Place la tête de lecture, puis clique : ton personnage le fait à partir de là, jusqu'à l'action suivante. Pour inventer la tienne, tire ses mains et ses pieds sur l'image.");
+    let own: Vec<Drag> = app.folk.acts.iter().map(|a| Drag::Own(a.id)).collect();
+    if !own.is_empty() {
+        group(app, ui, "Mes actions", &own);
+    }
+    group(app, ui, "", &Act::ALL.map(|a| Drag::Act(a.0)));
+    group(app, ui, "Expressions", &Mood::ALL.map(|m| Drag::Mood(m.0)));
+    let places: Vec<Drag> = DecorStyle::ALL.iter().filter(|d| d.0.is_place()).map(|d| Drag::Element(Element::Decor(d.0))).collect();
+    group(app, ui, "Lieux", &places);
+    hint(ui, "Une photo ou une vidéo à toi, une couleur ou un dégradé font aussi un arrière-plan : voir « Éléments ».");
+    group(app, ui, "Pour raconter", &[Element::Bubble, Element::Strip].map(Drag::Element));
+}
+
+/// Ce qu'on fait d'un personnage ou d'une action qu'on a gardés.
+fn folk_menu(app: &mut App, ui: &mut Ui, item: Drag) {
+    ui.set_min_width(210.0);
+    let key = ui.scope_id().with(("nom", item));
+    let mut name = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| app.item_name(item));
+    let r = ui.add(TextEdit::singleline(&mut name).desired_width(200.0));
+    let done = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    if ui.button("Renommer").clicked() || done {
+        app.rename_folk(item, name);
+        ui.data_mut(|d| d.remove::<String>(key));
+        return ui.close();
+    }
+    ui.data_mut(|d| d.insert_temp(key, name));
+    ui.separator();
+    let sure = ui.scope_id().with(("retirer", item));
+    let asked = ui.data(|d| d.get_temp(sure)).unwrap_or(false);
+    let b = ui.button(if asked { "Oui, le retirer de la liste" } else { "Retirer de la liste…" });
+    if b.on_hover_text("Tes projets ne changent pas").clicked() {
+        if asked {
+            app.forget_folk(item);
+            ui.close();
+        }
+        ui.data_mut(|d| d.insert_temp(sure, true));
+    }
 }
 
 /// Trois grands boutons pour faire entrer ses propres fichiers.
@@ -434,7 +488,7 @@ fn caption(ui: &Ui, r: Rect, img: Rect, s: &str, on: bool) -> bool {
 
 /// Clic ou début de glissement sur une tuile.
 fn act(app: &mut App, ui: &Ui, resp: &Response, item: Drag, tip: &str) {
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, app.mine.name(item)));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, app.item_name(item)));
     resp.dnd_set_drag_payload(item);
     if resp.hovered() && !DragAndDrop::has_any_payload(ui.ctx()) {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
@@ -453,16 +507,24 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         return;
     }
     let img = Rect::from_min_size(r.min, size);
-    let label = item.label();
+    let label = app.item_name(item);
     let key = format!("demo:{item:?}");
-    let p = app.library.demos.entry(key.clone()).or_insert_with(|| Arc::new(demo(item))).clone();
+    let own = match item {
+        Drag::Folk(id) => app.folk.person(id).map(|p| acted(p.looks.clone(), p.main, item, &[])),
+        Drag::Own(id) => app.folk.act(id).map(|a| {
+            let (_, looks, main) = toon::people().swap_remove(0);
+            acted(looks, main, item, &a.poses)
+        }),
+        _ => None,
+    };
+    let p = app.library.demos.entry(key.clone()).or_insert_with(|| Arc::new(own.unwrap_or_else(|| demo(item)))).clone();
     let w = (size.x * app.ppp) as u32;
     let mut tex = {
         let p = p.clone();
         app.thumbs.get(&app.engine, &format!("{key}:{w}"), || (p, still(item), w))
     };
     let moves = !matches!(item, Drag::Effect(e) if !matches!(e, Effect::Shine | Effect::Marker | Effect::Steady | Effect::Center | Effect::Wipe) && !e.paces())
-        && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Logo | Element::Title | Element::Text));
+        && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Logo | Element::Title | Element::Text | Element::Toon(_) | Element::Strip) | Drag::Folk(_));
     if resp.hovered() && moves {
         let n = (p.duration() * FPS) as usize;
         for k in 0..n {
@@ -493,6 +555,9 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         _ => "",
     };
     act(app, ui, &resp, item, tip);
+    if matches!(item, Drag::Folk(_) | Drag::Own(_)) {
+        resp.context_menu(|ui| folk_menu(app, ui, item));
+    }
 }
 
 const DEMO: f64 = 1.7;
@@ -519,6 +584,9 @@ fn still(item: Drag) -> f64 {
             };
             LEAD + k.length() as f64 * q
         }
+        Drag::Act(toon::Act::Walk) => 0.5,
+        Drag::Act(toon::Act::Run) => 0.62,
+        Drag::Act(toon::Act::Jump) => 0.48,
         Drag::Effect(Effect::Shine) => 0.45,
         Drag::Effect(Effect::Center | Effect::Wipe) => 0.25,
         Drag::Effect(Effect::Steady) => 0.17,
@@ -857,6 +925,43 @@ fn joined(mut p: Project, kind: TransitionKind) -> Project {
 }
 
 /// Petit projet qui montre un élément, une animation ou un effet.
+/// Une vignette où quelqu'un joue : en pied, ou de près pour une expression.
+fn acted(looks: Looks, main: Color, item: Drag, poses: &[Stance]) -> Project {
+    let (w, h) = (TILE.0 * 3.0, TILE.1 * 3.0);
+    let mut p = Project::empty("demo", w as u32, h as u32);
+    p.scenes.push(Scene::new(1, "demo", DEMO, Fill::solid(Color::hex(0xBFDCE6))));
+    p.next_id = 3;
+    let near = matches!(item, Drag::Mood(_));
+    // La tenue d'une grande coiffure ne sort pas de sa case.
+    let k = if near { 0.62 } else { 0.335 };
+    let mut t = ToonProps::new(looks, 5);
+    let mut x = w / 2.0;
+    match item {
+        Drag::Act(a) => {
+            t.acts[0].act = a;
+            // Il traverse sa vignette.
+            x += match a {
+                Act::Walk => -95.0,
+                Act::Run => -190.0,
+                _ => 0.0,
+            };
+        }
+        Drag::Mood(m) => t.moods[0].mood = m,
+        Drag::Own(_) => {
+            let from = poses.first().map_or(0.0, |s| s.at);
+            let poses = poses.iter().map(|s| Stance { at: s.at - from, ..*s }).collect();
+            t.acts[0] = toon::Beat { poses, again: true, ease: 0.0, ..toon::Beat::new(0.0, Act::Own, false) };
+        }
+        _ => {}
+    }
+    let mut l = motion_core::Layer::new(2, "demo", Kind::Toon(Box::new(t)), 0.0, DEMO);
+    l.fill = Fill::solid(main);
+    l.scale = motion_core::vec2(k, k).into();
+    l.pos = motion_core::vec2(x, if near { h * 0.53 + 190.0 * k } else { h * 0.93 - 410.0 * k }).into();
+    p.scenes[0].layers.push(l);
+    p
+}
+
 fn demo(item: Drag) -> Project {
     let (w, h) = (TILE.0 as u32 * 3, TILE.1 as u32 * 3);
     let mut p = Project::empty("demo", w, h);
@@ -895,6 +1000,14 @@ fn demo(item: Drag) -> Project {
     if item == Drag::Element(Element::Adjust) {
         return coloured(p);
     }
+    if let Drag::Element(Element::Toon(i)) = item {
+        let (_, looks, main) = toon::people().swap_remove(i);
+        return acted(looks, main, item, &[]);
+    }
+    if let Drag::Act(_) | Drag::Mood(_) = item {
+        let (_, looks, main) = toon::people().swap_remove(if let Drag::Mood(_) = item { 1 } else { 0 });
+        return acted(looks, main, item, &[]);
+    }
     let mut d = Doc::new(p, None);
     let photo = matches!(item, Drag::Effect(Effect::Print | Effect::Mono | Effect::Cutout));
     let el = match item {
@@ -928,6 +1041,10 @@ fn demo(item: Drag) -> Project {
                 i.look = PhotoLook::default();
             }
         }
+        Kind::Shape(s) if el == Element::Strip => {
+            s.size.map(|s| s.x = w as f32 * 0.8);
+            l.pos.v = motion_core::vec2(w as f32 / 2.0, h as f32 / 2.0);
+        }
         Kind::Shape(s) => {
             let k = if matches!(el, Element::Shape(ShapeKind::Cross)) { 2.6 } else { 1.5 };
             s.size.map(|s| *s = motion_core::vec2(s.x * k, s.y * k));
@@ -960,6 +1077,7 @@ fn demo(item: Drag) -> Project {
             // Une matière et des hachures se reconnaissent à leur grain, pas à leur couleur.
             DecorStyle::Wall | DecorStyle::Plaster => c.scale = 0.5,
             DecorStyle::Hatch => c.count = 60,
+            s if s.is_place() => {}
             DecorStyle::Dots => (c.count, c.scale) = (11, 1.6),
             _ => {
                 (c.count, c.scale) = (c.count / 2 + 2, 2.2);
@@ -998,5 +1116,27 @@ fn demo(item: Drag) -> Project {
     if let Some(s) = &mut l.shine {
         (s.delay, s.sweep) = (0.1, 0.8);
     }
+    // Le fond de la vignette passe sous le décor.
+    if matches!(item, Drag::Element(Element::Decor(_) | Element::Ground)) {
+        d.scene_mut().layers.sort_by_key(|l| l.id == id);
+    }
     d.project
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un décor, un lieu ou un personnage se voit dans sa vignette, par-dessus son fond.
+    #[test]
+    fn a_person_and_a_place_fill_their_tile() {
+        let places = DecorStyle::ALL.iter().map(|d| Element::Decor(d.0));
+        for e in places.chain([Element::Ground, Element::Toon(0), Element::Bubble, Element::Strip]) {
+            let p = demo(Drag::Element(e));
+            let o = motion_core::render::Options::fit(&p, 160);
+            let all = motion_core::render::render(&p, 1.2, &o);
+            let ink = all.pixels().iter().filter(|q| q.red().abs_diff(0x26).max(q.green().abs_diff(0x26)) > 12).count();
+            assert!(ink > 60, "{} : {ink}, {:?}", e.label(), p.scenes[0].layers.iter().map(|l| (&l.name, l.start, l.end)).collect::<Vec<_>>());
+        }
+    }
 }

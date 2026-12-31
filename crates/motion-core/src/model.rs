@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 25;
+pub const FORMAT_VERSION: u32 = 26;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -534,10 +534,12 @@ pub enum ShapeKind {
     Corners,
     Handles,
     Scribble,
+    /// Bulle de bande dessinée. Biseau : où pointe sa queue, de -1, à gauche, à 1.
+    Bubble,
 }
 
 impl ShapeKind {
-    pub const ALL: [(ShapeKind, &'static str); 17] = [
+    pub const ALL: [(ShapeKind, &'static str); 18] = [
         (ShapeKind::Rect, "Rectangle"),
         (ShapeKind::Ellipse, "Cercle"),
         (ShapeKind::Triangle, "Triangle"),
@@ -555,6 +557,7 @@ impl ShapeKind {
         (ShapeKind::Corners, "Coins"),
         (ShapeKind::Handles, "Cadre à poignées"),
         (ShapeKind::Scribble, "Gribouillis"),
+        (ShapeKind::Bubble, "Bulle"),
     ];
 
     /// Un petit signe d'affiche, qui se dessine morceau par morceau.
@@ -896,10 +899,14 @@ pub enum DecorStyle {
     Wall,
     Plaster,
     Campus,
+    Classroom,
+    Church,
+    Village,
+    Street,
 }
 
 impl DecorStyle {
-    pub const ALL: [(DecorStyle, &'static str); 14] = [
+    pub const ALL: [(DecorStyle, &'static str); 18] = [
         (DecorStyle::Blobs, "Dégradé vivant"),
         (DecorStyle::Particles, "Particules"),
         (DecorStyle::Confetti, "Confettis"),
@@ -913,10 +920,19 @@ impl DecorStyle {
         (DecorStyle::Diamonds, "Losanges"),
         (DecorStyle::Wall, "Mur usé"),
         (DecorStyle::Plaster, "Plâtre"),
-        (DecorStyle::Campus, "Campus dessiné"),
+        (DecorStyle::Campus, "Campus"),
+        (DecorStyle::Classroom, "Salle de classe"),
+        (DecorStyle::Church, "Église"),
+        (DecorStyle::Village, "Village"),
+        (DecorStyle::Street, "Rue"),
     ];
 
     /// Une matière qui remplit son cadre, plutôt qu'un nombre d'éléments.
+    /// Vrai pour un lieu dessiné, qui remplit l'image et n'a pas de réglage.
+    pub fn is_place(self) -> bool {
+        matches!(self, DecorStyle::Campus | DecorStyle::Classroom | DecorStyle::Church | DecorStyle::Village | DecorStyle::Street)
+    }
+
     pub fn is_matter(self) -> bool {
         matches!(self, DecorStyle::Wall | DecorStyle::Plaster)
     }
@@ -1438,6 +1454,9 @@ impl Layer {
         }
         if let Kind::Block(b) = &mut self.kind {
             b.from -= dt;
+        }
+        if let Kind::Toon(p) = &mut self.kind {
+            p.skip -= dt as f32;
         }
         self.start = start;
         self.shift_keys(dt);

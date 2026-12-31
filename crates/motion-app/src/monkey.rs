@@ -96,6 +96,21 @@ impl Monkey {
             self.app.start(p, None);
             self.app.doc.sel = self.app.doc.project.series[0].screens[0].slots.first().map(|s| s.id);
         }
+        if self.dice.up_to(2) == 0 {
+            // Quelqu'un, avec quelques actions et une pose à la main.
+            let all = motion_core::toon::people().len();
+            self.app.insert(crate::doc::Element::Toon(self.dice.up_to(all)), None);
+            for _ in 0..self.dice.up_to(4) {
+                let a = self.dice.one(&motion_core::toon::Act::ALL).0;
+                let (t, u) = (self.dice.unit() * 5.0, self.dice.unit() * 5.0);
+                if let Some(p) = self.app.doc.layer_mut().and_then(crate::folk::toon_mut) {
+                    p.put_act(t, motion_core::toon::Beat::new(0.0, a, false));
+                    p.seize(u).lean = 12.0;
+                }
+            }
+            self.app.library.tab = crate::ui::library::Tab::Folk;
+            self.past.push("personnage".into());
+        }
         if self.dice.up_to(3) == 0 {
             self.past.push("étalonnage".into());
             self.app.grade_space(true);
