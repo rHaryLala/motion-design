@@ -1,6 +1,7 @@
 //! Les lignes d'une liste : on les écrit, on en ajoute, on les range, et la mise en page suit.
 
 use super::inspector::{color_row, font_picker, label, num, section, wide_button};
+use crate::ui::spell;
 use crate::app::App;
 use crate::theme::*;
 use eframe::egui::*;
@@ -225,7 +226,7 @@ fn rows(ui: &mut Ui, id: u64, l: &mut List) -> Option<Next> {
             let (enter, shift, back) = ui.input(|i| (i.key_pressed(Key::Enter), i.modifiers.shift, i.key_pressed(Key::Backspace)));
             let lines = item.text.lines().count().max(1);
             let e = TextEdit::multiline(&mut item.text).id(field).desired_rows(lines).hint_text("Écris ici").margin(Margin::symmetric(6, 5));
-            let out = e.desired_width(ui.available_width() - 36.0).show(ui);
+            let out = e.desired_width(ui.available_width() - 36.0).layouter(&mut spell::lay(None, true)).show(ui);
             if out.response.changed() && !(enter && shift) {
                 parted = Some((i, old.clone()));
             }
@@ -241,6 +242,7 @@ fn rows(ui: &mut Ui, id: u64, l: &mut List) -> Option<Next> {
                 gone = Some(i);
             }
         });
+        spell::under(ui, &mut item.text);
         mids.push(r.response.rect);
         if hand == Some(key) {
             ui.painter().rect_stroke(r.response.rect.expand2(vec2(2.0, 1.0)), 5, Stroke::new(1.0, LIME), StrokeKind::Outside);

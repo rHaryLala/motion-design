@@ -2,6 +2,7 @@
 
 use motion_core::Within;
 use super::{group, camera, captions, film, listing, passage, screens, sounds};
+use crate::ui::spell;
 use crate::app::{App, Pick};
 use crate::doc::{Drag, Effect, Element};
 use crate::join::spread;
@@ -1092,9 +1093,10 @@ fn progress(ui: &mut Ui, name: &str, part: f32) {
 
 fn text(ui: &mut Ui, t: &mut TextProps, focus: &mut bool, name: &mut String) {
     let old = t.text.replace('\n', " ");
-    let e = TextEdit::multiline(&mut t.text).desired_rows(2).desired_width(f32::INFINITY).font(FontId::proportional(15.0));
+    let mut lay = spell::lay(Some(15.0), true);
+    let e = TextEdit::multiline(&mut t.text).desired_rows(2).desired_width(f32::INFINITY).font(FontId::proportional(15.0)).layouter(&mut lay);
     let out = e.show(ui);
-    if out.response.changed() && *name == old {
+    if (spell::under(ui, &mut t.text) || out.response.changed()) && *name == old {
         // Le calque porte le nom de son texte tant qu'on ne l'a pas renommé.
         *name = t.text.replace('\n', " ");
     }
@@ -1189,7 +1191,8 @@ fn turning(ui: &mut Ui, t: &mut TextProps, now: f64, len: f64) {
         ui.label(weak("Une année ou un nombre qui tourne, comme un compteur.").size(12.0));
         return;
     };
-    ui.add(TextEdit::singleline(&mut n.text).desired_width(f32::INFINITY));
+    ui.add(TextEdit::singleline(&mut n.text).desired_width(f32::INFINITY).layouter(&mut spell::lay(None, false)));
+    spell::under(ui, &mut n.text);
     num(ui, "Commence à", &mut n.at, 0.0..=len as f32, 1.0, " s");
     n.at = n.at.within(0.0, len as f32);
     num(ui, "Durée", &mut n.dur, 0.1..=5.0, 1.0, " s");
@@ -1220,15 +1223,16 @@ fn tag(ui: &mut Ui, k: &mut LabelProps, name: &mut String, focus: &mut bool, own
     let old = k.title.replace('\n', " ");
     let first = Element::Label.label();
     let e = TextEdit::multiline(&mut k.title).desired_rows(1).desired_width(f32::INFINITY).font(FontId::proportional(15.0));
-    let out = e.hint_text("Titre").show(ui);
-    if out.response.changed() && (*name == old || name == first) {
+    let out = e.hint_text("Titre").layouter(&mut spell::lay(Some(15.0), true)).show(ui);
+    if (spell::under(ui, &mut k.title) || out.response.changed()) && (*name == old || name == first) {
         *name = k.title.replace('\n', " ");
     }
     if std::mem::take(focus) {
         select_all(ui, out, &k.title);
     }
     let e = TextEdit::singleline(&mut k.note).desired_width(f32::INFINITY).font(FontId::proportional(13.5));
-    ui.add(e.hint_text("Seconde ligne"));
+    ui.add(e.hint_text("Seconde ligne").layouter(&mut spell::lay(Some(13.5), false)));
+    spell::under(ui, &mut k.note);
     face(ui, &mut k.font, &mut k.weight);
     if num(ui, "Taille", &mut k.size, 10.0..=300.0, 1.0, "") {
         k.size = k.size.max(4.0);
@@ -1253,8 +1257,8 @@ fn banner(ui: &mut Ui, b: &mut BannerProps, name: &mut String, focus: &mut bool,
     let live = b.style == BannerStyle::Live;
     let old = b.name.clone();
     let e = TextEdit::singleline(&mut b.name).desired_width(f32::INFINITY).font(FontId::proportional(15.0));
-    let out = e.hint_text(if live { "Titre" } else { "Prénom Nom" }).show(ui);
-    if out.response.changed() && *name == old {
+    let out = e.hint_text(if live { "Titre" } else { "Prénom Nom" }).layouter(&mut spell::lay(Some(15.0), false)).show(ui);
+    if (spell::under(ui, &mut b.name) || out.response.changed()) && *name == old {
         *name = b.name.clone();
     }
     if std::mem::take(focus) {
@@ -1262,7 +1266,8 @@ fn banner(ui: &mut Ui, b: &mut BannerProps, name: &mut String, focus: &mut bool,
     }
     let line = |ui: &mut Ui, s: &mut String, hint: &str| {
         let e = TextEdit::singleline(s).desired_width(f32::INFINITY).font(FontId::proportional(13.5));
-        let out = e.hint_text(hint).show(ui);
+        let out = e.hint_text(hint).layouter(&mut spell::lay(Some(13.5), false)).show(ui);
+        spell::under(ui, s);
         // On passe d'une ligne à l'autre avec Tab, et on écrit aussitôt à la place de l'exemple.
         if out.response.gained_focus() && ui.input(|i| i.key_pressed(Key::Tab)) {
             select_all(ui, out, s);
@@ -1929,7 +1934,8 @@ fn texts(app: &mut App, ui: &mut Ui, of: Option<&[u64]>) {
                 let old = t.text.replace('\n', " ");
                 let rows = t.text.lines().count().max(1);
                 let e = TextEdit::multiline(&mut t.text).id_salt(id).desired_rows(rows).desired_width(f32::INFINITY);
-                let new = ui.add(e).changed().then(|| t.text.clone());
+                let typed = ui.add(e.layouter(&mut spell::lay(None, true))).changed();
+                let new = (spell::under(ui, &mut t.text) || typed).then(|| t.text.clone());
                 if new.is_some() && l.name == old {
                     l.name = t.text.replace('\n', " ");
                 }
@@ -1949,10 +1955,12 @@ fn texts(app: &mut App, ui: &mut Ui, of: Option<&[u64]>) {
                 let l = app.doc.scene_mut().layer_mut(id).unwrap();
                 let Kind::Banner(b) = &mut l.kind else { continue };
                 let old = b.name.clone();
-                if ui.add(TextEdit::singleline(&mut b.name).id_salt(id).desired_width(f32::INFINITY)).changed() && l.name == old {
+                let typed = ui.add(TextEdit::singleline(&mut b.name).id_salt(id).desired_width(f32::INFINITY).layouter(&mut spell::lay(None, false))).changed();
+                if (spell::under(ui, &mut b.name) || typed) && l.name == old {
                     l.name = b.name.clone();
                 }
-                ui.add(TextEdit::singleline(&mut b.role).id_salt((id, "fonction")).desired_width(f32::INFINITY));
+                ui.add(TextEdit::singleline(&mut b.role).id_salt((id, "fonction")).desired_width(f32::INFINITY).layouter(&mut spell::lay(None, false)));
+                spell::under(ui, &mut b.role);
             }
         });
     }

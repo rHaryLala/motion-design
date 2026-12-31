@@ -9,6 +9,8 @@ pub mod block;
 pub mod camera;
 pub mod captions;
 pub mod center;
+pub mod check;
+pub mod spell;
 pub mod cloud;
 pub mod cue;
 pub mod cut;

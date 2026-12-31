@@ -2,6 +2,7 @@
 
 use super::inspector::{section, wide_button};
 use super::listing::{ROW, added, aim_at, drop_at, grip, sight};
+use crate::ui::spell;
 use crate::app::App;
 use crate::theme::*;
 use eframe::egui::*;
@@ -137,7 +138,8 @@ fn lines(ui: &mut Ui, id: usize, s: &Series, rows: &mut Vec<Row>, seen: &mut Opt
                     let writing = ui.memory(|m| m.has_focus(field));
                     let (enter, shift, back) = ui.input(|i| (i.key_pressed(Key::Enter), i.modifiers.shift, i.key_pressed(Key::Backspace)));
                     let e = TextEdit::multiline(text).id(field).desired_rows(old.lines().count().max(1)).hint_text(HINTS[t.min(1)]);
-                    let r = e.margin(Margin::symmetric(6, 5)).desired_width(f32::INFINITY).show(ui).response;
+                    let r = e.margin(Margin::symmetric(6, 5)).desired_width(f32::INFINITY).layouter(&mut spell::lay(None, true)).show(ui).response;
+                    spell::under(ui, text);
                     if r.changed() && !(enter && shift) {
                         parted = Some(((i, t), old.clone()));
                     }

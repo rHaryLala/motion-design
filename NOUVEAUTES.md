@@ -2,6 +2,11 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.15.0
+
+- « Vérifier d'abord », dans la fenêtre d'export : Hetsika regarde toute la vidéo et te montre ce qui mérite un dernier regard. Un texte resté du modèle, trop petit, trop court ou caché par les boutons de TikTok, un son trop fort, une image floue, un écran noir oublié… « Voir » t'y emmène, « Corriger » le règle. Rien ne t'empêche d'exporter
+- Correcteur d'orthographe hors ligne, en français, en anglais et en malgache : le mot douteux est souligné, et un clic écrit le bon. Le « + » ajoute un nom à ton dictionnaire
+
 ## 1.14.0
 
 - « Montage automatique », sur l'accueil : dépose tes vidéos et ta musique, écris le titre. Hetsika choisit un passage net dans chaque vidéo et coupe sur les temps. Tout se modifie ensuite dans la timeline

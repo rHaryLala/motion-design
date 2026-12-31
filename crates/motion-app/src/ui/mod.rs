@@ -1,6 +1,7 @@
 pub mod camera;
 pub mod captions;
 mod care;
+pub mod check;
 pub mod color;
 pub mod export;
 pub mod field;
@@ -20,6 +21,7 @@ pub mod reel;
 pub mod retouch;
 pub mod rub;
 pub mod sounds;
+pub mod spell;
 pub mod stage;
 pub mod timeline;
 pub mod update;

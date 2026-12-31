@@ -2546,6 +2546,9 @@ pub struct Project {
     /// Suites d'écrans qui s'allongent toutes seules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub series: Vec<crate::series::Series>,
+    /// Remarques d'avant publication qu'on a choisi d'ignorer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waived: Vec<String>,
     pub next_id: u64,
 }
 
@@ -2557,6 +2560,7 @@ impl PartialEq for Project {
             && self.tint == o.tint
             && self.links == o.links
             && self.series == o.series
+            && self.waived == o.waived
             && self.sounds == o.sounds
             && self.audios.keys().eq(o.audios.keys())
             && self.care == o.care
@@ -2699,6 +2703,7 @@ impl Project {
             tint: None,
             links: Vec::new(),
             series: Vec::new(),
+            waived: Vec::new(),
             next_id: 1,
         }
     }

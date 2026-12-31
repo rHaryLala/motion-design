@@ -173,6 +173,10 @@ fn settings(app: &mut App, ui: &mut Ui) {
         if primary(ui, "Lancer l'export", 34.0).clicked() {
             start(app, path, ui.ctx());
         }
+        let tip = "Textes oubliés, fautes, son trop fort, images floues… un dernier regard sur toute la vidéo";
+        if !app.export.still && ui.add(Button::new("Vérifier d'abord").min_size(vec2(120.0, 34.0))).on_hover_text(tip).clicked() {
+            crate::ui::check::open(app, ui.ctx());
+        }
         if ui.add(Button::new("Fermer").min_size(vec2(70.0, 34.0))).clicked() {
             app.dialog = Dialog::None;
         }

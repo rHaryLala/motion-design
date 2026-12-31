@@ -11,7 +11,7 @@ use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, color, export, help, home, inspector, library, montage, power, retouch, sounds, stage, timeline, update, voice};
+use crate::ui::{captions, check, color, export, help, home, inspector, library, montage, power, retouch, sounds, stage, timeline, update, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -126,6 +126,8 @@ pub enum Next {
 pub enum Dialog {
     None,
     Export,
+    /// Ce qui mérite un dernier regard avant de publier.
+    Check,
     Unsaved(Next),
     Shortcuts,
     Retouch,
@@ -261,6 +263,7 @@ pub struct App {
     /// Ses personnages et ses actions.
     pub folk: crate::folk::State,
     pub export: export::State,
+    pub check: check::State,
     pub home: home::State,
     pub update: update::State,
     pub dialog: Dialog,
@@ -405,6 +408,7 @@ impl App {
             mine: Default::default(),
             folk: Default::default(),
             export: Default::default(),
+            check: Default::default(),
             home: home::State::new(),
             update: update::State::new(&cc.egui_ctx),
             power: power::State::start(),
@@ -471,6 +475,7 @@ impl App {
         self.timeline = Default::default();
         self.views.clear();
         self.export.path = None;
+        self.check = Default::default();
         self.dialog = Dialog::None;
         (self.retouch, self.voice, self.montage, self.cut_for) = (None, None, None, None);
         self.time = 0.0;
@@ -2013,6 +2018,7 @@ impl App {
         match &self.dialog {
             Dialog::None => {}
             Dialog::Export => export::show(self, ctx),
+            Dialog::Check => check::show(self, ctx),
             Dialog::Unsaved(next) => {
                 let next = next.clone();
                 self.unsaved_dialog(ctx, next);
@@ -2491,6 +2497,7 @@ impl App {
             self.fail(e);
         }
         self.export.poll(&self.engine, &ctx);
+        check::poll(self, &ctx);
         if self.quit {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }

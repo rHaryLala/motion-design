@@ -15,7 +15,7 @@ pub enum Page {
     Resolve,
 }
 
-const HINTS: [&str; 33] = [
+const HINTS: [&str; 35] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
@@ -25,6 +25,8 @@ const HINTS: [&str; 33] = [
     "« Titre dans le décor » : glisse cet effet sur un titre posé sur une vidéo. Il passe derrière les immeubles, les arbres ou une personne.",
     "Un clic sur un modèle dans la timeline choisit tous ses calques, et Suppr les enlève tous. Pour un seul, clique-le dans l'image, ou Alt+clic.",
     "Double-clique sur un texte pour l'écrire.",
+    "Un mot souligné en rouge est peut-être mal écrit : clique sur le bon mot, sous le champ, ou sur « + » s'il est juste.",
+    "Avant de publier : Exporter, puis « Vérifier d'abord ». Textes oubliés, son trop fort, image floue… « Voir » t'emmène au bon moment.",
     "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
     "« Sous-titres automatiques » : le logiciel écoute la voix et écrit ce qu'elle dit. Clique sur un texte pour le corriger, tire les blocs de la timeline pour changer leur moment.",
     "Clique sur la musique, puis « Quand quelqu'un parle », « Baisser ce son » : elle descend sous la voix, puis remonte. Un double-clic sur un son pose un point de volume, à tirer.",

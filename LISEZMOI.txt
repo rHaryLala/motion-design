@@ -53,7 +53,8 @@ POUR COMMENCER
 7. Ajoute ta musique : clique tout en bas de la timeline, ou glisse le fichier depuis l'Explorateur.
 8. Clique sur « Sous-titres automatiques », en haut de la timeline : le logiciel écrit ce que dit la voix.
 9. Clique sur une vidéo ou un son où quelqu'un parle, puis sur « Améliorer la voix ».
-10. Clique sur Exporter : la vidéo, avec son, va dans ton dossier Vidéos.
+10. Clique sur Exporter, puis sur « Vérifier d'abord » : Hetsika te montre ce que tu as peut-être oublié.
+11. Lance l'export : la vidéo, avec son, va dans ton dossier Vidéos.
 
 TU CONNAIS PREMIERE PRO OU AFTER EFFECTS ?
 Les touches que tu connais marchent ici : C et V pour la lame et la sélection, Ctrl+K pour couper, Q et W pour rogner,
@@ -470,6 +471,24 @@ Pour que la musique baisse toute seule sous la voix : clique sur la musique, pui
 « Baisser ce son ». Si tu déplaces la voix, la baisse la suit. « Transformer en images clés » permet de tout retoucher.
 La musique est rangée dans le projet : tu peux déplacer le fichier d'origine.
 Pour publier ta vidéo, utilise une musique dont tu as les droits.
+
+VÉRIFIER AVANT DE PUBLIER
+Dans la fenêtre d'export, « Vérifier d'abord » regarde toute la vidéo, sur ton ordinateur, et fait une courte liste :
+- les textes : resté du modèle, mal écrit, trop petit pour un téléphone, trop vite parti, peu visible sur son fond, coupé
+  par le bord ou, en vertical, caché par les boutons de TikTok et de Reels ;
+- les images : vidéo introuvable, floue ou trop agrandie, photo d'exemple oubliée, écran noir entre deux plans ;
+- le son : trop fort, trop faible, coupé net à la fin, musique qui couvre la voix.
+Un rond plein est à régler, un rond vide est à toi de voir. « Voir » t'emmène au bon moment, le calque déjà choisi.
+« Corriger » n'apparaît que si la solution est sûre, et Ctrl+Z l'annule. La croix ignore la remarque pour ce projet.
+Rien n'est bloqué : tu peux toujours exporter.
+
+L'ORTHOGRAPHE
+Un mot douteux est souligné en rouge quand tu t'arrêtes d'écrire. Clique sur le bon mot, juste dessous.
+Le correcteur connaît le français, l'anglais et le malgache, sans Internet, et trouve seul la langue de chaque texte.
+Il ne change jamais rien tout seul. Le « + » ajoute un nom ou un mot à ton dictionnaire, pour tous tes projets.
+Il cherche les mots mal écrits, pas les fautes d'accord : « les étudiant » lui échappe. En malgache, il est plus
+prudent, car aucune liste libre ne donne tous les mots.
+Dictionnaires : français, Grammalecte (licence MPL 2.0) ; anglais, SCOWL (licences MIT et BSD).
 
 CARTE GRAPHIQUE OU PROCESSEUR
 Avant d'exporter, clique sur « Régler… » à côté de « Calcul ». Le même réglage est derrière le bouton « ? ».

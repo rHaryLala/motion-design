@@ -722,6 +722,7 @@ fn write(app: &mut App, ui: &mut Ui, all: &[Shown], i: usize, at: Rect, font: &F
     let mut inner = ui.new_child(UiBuilder::new().max_rect(at));
     let out = TextEdit::multiline(&mut text)
         .id(id)
+        .layouter(&mut crate::ui::spell::lay(Some(font.size), true))
         .font(font.clone())
         .frame(Frame::NONE)
         .margin(Margin::ZERO)

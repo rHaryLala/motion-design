@@ -686,7 +686,7 @@ impl Biquad {
 const STEP: usize = RATE as usize / 10;
 
 /// Énergie perçue de chaque dixième de seconde (norme ITU-R BS.1770, à 48 kHz).
-fn weigh(pcm: &[[i16; 2]]) -> Vec<f32> {
+pub(crate) fn weigh(pcm: &[[i16; 2]]) -> Vec<f32> {
     let still = |b, a| Biquad { b, a, z: [[0.0; 2]; 2] };
     let mut head = still([1.535_124_9, -2.691_696_2, 1.198_392_8], [-1.690_659_3, 0.732_480_77]);
     let mut low = still([1.0, -2.0, 1.0], [-1.990_047_5, 0.990_072_25]);
@@ -697,12 +697,12 @@ fn weigh(pcm: &[[i16; 2]]) -> Vec<f32> {
     pcm.chunks(STEP).map(one).collect()
 }
 
-fn lufs(energy: f32) -> f32 {
+pub(crate) fn lufs(energy: f32) -> f32 {
     db(energy) - 0.691
 }
 
 /// Volume d'ensemble, en LUFS, silences exceptés, et seuil sous lequel personne ne parle.
-fn loudness(steps: &[f32]) -> Option<(f32, f32)> {
+pub(crate) fn loudness(steps: &[f32]) -> Option<(f32, f32)> {
     let blocks: Vec<f32> = steps.windows(4.min(steps.len().max(1))).map(|w| w.iter().sum::<f32>() / w.len() as f32).collect();
     let mean = |least: f32| {
         let (n, sum) = blocks.iter().filter(|e| lufs(**e) > least).fold((0, 0.0f64), |(n, s), e| (n + 1, s + *e as f64));
