@@ -6,17 +6,72 @@ use crate::theme::*;
 use eframe::egui::*;
 use motion_core::audio::Mix;
 use motion_core::export::{CANCELLED, Format, Level, Progress, SIDES, Settings, run, snapshot};
-use motion_core::Project;
+use motion_core::{Aspect, Project};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 struct Job {
-    progress: Arc<Progress>,
+    /// Une par fichier, dans l'ordre où ils sont écrits.
+    progress: Vec<Arc<Progress>>,
+    /// Celui qu'on écrit.
+    at: Arc<AtomicUsize>,
     result: Arc<Mutex<Option<Result<(), String>>>>,
     since: Instant,
-    path: PathBuf,
+    paths: Vec<PathBuf>,
+}
+
+/// Un format qu'on peut exporter, avec sa mise en page.
+struct Choice {
+    aspect: Aspect,
+    on: bool,
+    project: Arc<Project>,
+    key: String,
+}
+
+#[derive(Default)]
+pub struct Shapes(Vec<Choice>);
+
+impl Shapes {
+    /// Le montage dans ses trois formats. Celui où l'on travaille est seul choisi.
+    pub fn of(p: &Project, now: Aspect) -> Shapes {
+        static OPENED: AtomicUsize = AtomicUsize::new(0);
+        let n = OPENED.fetch_add(1, Relaxed);
+        Shapes([Aspect::Wide, Aspect::Tall, Aspect::Square].map(|a| Choice {
+            aspect: a,
+            on: a == now,
+            project: Arc::new(if a == now { p.clone() } else { p.turned(a) }),
+            key: format!("export:{n}:{a:?}"),
+        }).into())
+    }
+
+    fn chosen(&self) -> impl Iterator<Item = &Choice> {
+        self.0.iter().filter(|s| s.on)
+    }
+}
+
+fn short(a: Aspect) -> (&'static str, &'static str) {
+    match a {
+        Aspect::Wide => ("16:9", "YouTube, TV"),
+        Aspect::Tall => ("9:16", "Reels, TikTok"),
+        Aspect::Square => ("1:1", "Carré"),
+    }
+}
+
+/// Les fichiers à écrire : un seul prend le nom choisi, plusieurs y ajoutent leur format.
+fn files(path: &Path, shapes: &[Aspect]) -> Vec<PathBuf> {
+    if shapes.len() == 1 {
+        return vec![path.to_path_buf()];
+    }
+    let (dir, ext) = (path.parent().unwrap_or(Path::new("")), path.extension().unwrap_or_default().to_string_lossy());
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let tail = |a| match a {
+        Aspect::Wide => "large 16-9",
+        Aspect::Tall => "vertical 9-16",
+        Aspect::Square => "carré 1-1",
+    };
+    shapes.iter().map(|a| free_path(dir, &format!("{stem} - {}", tail(*a)), &ext)).collect()
 }
 
 #[derive(Default)]
@@ -25,8 +80,9 @@ pub struct State {
     pub settings: Settings,
     /// Une seule image, celle qui est affichée.
     still: bool,
+    pub shapes: Shapes,
     job: Option<Job>,
-    done: Option<Result<PathBuf, String>>,
+    done: Option<Result<Vec<PathBuf>, String>>,
 }
 
 impl State {
@@ -37,7 +93,7 @@ impl State {
         let r = j.result.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(r) = r {
             self.done = match r {
-                Ok(()) => Some(Ok(j.path.clone())),
+                Ok(()) => Some(Ok(j.paths.clone())),
                 Err(e) if e == CANCELLED => None,
                 Err(e) => Some(Err(e)),
             };
@@ -109,10 +165,14 @@ pub fn show(app: &mut App, ctx: &Context) {
         app.dialog = Dialog::None;
         app.export.done = None;
     }
+    if app.dialog != Dialog::Export {
+        app.export.shapes = Shapes::default();
+    }
 }
 
 fn settings(app: &mut App, ui: &mut Ui) {
     ui.label(strong("Exporter", 20.0));
+    shapes(app, ui);
     let e = &mut app.export;
     let was_png = e.png();
     let mut kind = match (e.png(), e.still) {
@@ -147,16 +207,22 @@ fn settings(app: &mut App, ui: &mut Ui) {
     }
     let png = e.png();
     let path = e.path.get_or_insert_with(|| default_path(&app.doc.project, png)).clone();
-    ui.label(weak("Fichier"));
+    let picked: Vec<Aspect> = app.export.shapes.chosen().map(|s| s.aspect).collect();
+    let many = picked.len() > 1;
+    ui.label(weak(if many { "Fichiers" } else { "Fichier" }));
     ui.horizontal(|ui| {
         if ui.button("Changer…").clicked() {
             app.ask_export_path(path.clone(), png);
         }
-        ui.add(Label::new(path.display().to_string()).truncate()).on_hover_text(path.display().to_string());
+        let list = files(&path, &picked);
+        let tip = list.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
+        let text = if many { format!("{} fichiers dans {}", list.len(), path.parent().unwrap_or(&path).display()) } else { tip.clone() };
+        ui.add(Label::new(text).truncate()).on_hover_text(tip);
     });
-    let (w, h) = app.export.settings.size(&app.doc.project);
+    let sizes: Vec<String> = app.export.shapes.chosen().map(|s| app.export.settings.size(&s.project)).map(|(w, h)| format!("{w} × {h}")).collect();
+    let size = sizes.join(", ");
     let info = if app.export.still {
-        format!("{w} × {h} pixels")
+        format!("{size} pixels")
     } else {
         let n = app.doc.project.frame_count(app.export.settings.fps);
         let sound = match (Mix::is_mute(&app.doc.project), png) {
@@ -164,14 +230,15 @@ fn settings(app: &mut App, ui: &mut Ui) {
             (_, false) => "avec le son",
             _ => "son à part (son.wav)",
         };
-        format!("{w} × {h} pixels, {:.1} s, {n} images, {sound}", app.doc.project.duration())
+        format!("{size} pixels, {:.1} s, {n} images, {sound}", app.doc.project.duration())
     };
     ui.label(weak(info));
     crate::ui::power::row(app, ui);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if primary(ui, "Lancer l'export", 34.0).clicked() {
-            start(app, path, ui.ctx());
+        let name = if many { format!("Exporter les {} formats", picked.len()) } else { "Lancer l'export".into() };
+        if primary(ui, &name, 34.0).clicked() {
+            start(app, &path, ui.ctx());
         }
         let tip = "Textes oubliés, fautes, son trop fort, images floues… un dernier regard sur toute la vidéo";
         if !app.export.still && ui.add(Button::new("Vérifier d'abord").min_size(vec2(120.0, 34.0))).on_hover_text(tip).clicked() {
@@ -183,60 +250,137 @@ fn settings(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn start(app: &mut App, path: PathBuf, ctx: &Context) {
-    let progress = Arc::new(Progress::default());
+/// Le montage dans ses trois formats, côte à côte. On coche ceux qu'on veut.
+fn shapes(app: &mut App, ui: &mut Ui) {
+    ui.label(weak("Formats à exporter"));
+    const HIGH: f32 = 128.0;
+    let total: f32 = app.export.shapes.0.iter().map(|s| s.project.width as f32 / s.project.height as f32).sum();
+    let gap = 12.0;
+    let count = app.export.shapes.0.len().max(1) as f32;
+    let high = ((ui.available_width() - gap * (count - 1.0) - 1.0) / total.max(0.1)).min(HIGH).floor();
+    let only = app.export.shapes.chosen().count() == 1;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for i in 0..app.export.shapes.0.len() {
+            let s = &app.export.shapes.0[i];
+            let (a, on, key, p) = (s.aspect, s.on, s.key.clone(), s.project.clone());
+            let size = vec2((high * p.width as f32 / p.height as f32).round(), high);
+            let (r, resp) = ui.allocate_exact_size(vec2(size.x, high + 38.0), Sense::click());
+            let img = Rect::from_min_size(r.min, size);
+            let wide = (size.x * ui.pixels_per_point()).round() as u32;
+            let time = app.time;
+            ui.painter().rect_filled(img, 6, Color32::BLACK);
+            match app.thumbs.get(&app.engine, &format!("{key}:{wide}"), || (p, time, wide)) {
+                Some(t) => {
+                    let shade = if on { Color32::WHITE } else { Color32::from_gray(120) };
+                    ui.painter().image(t.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), shade);
+                }
+                None => ui.ctx().request_repaint_after(std::time::Duration::from_millis(60)),
+            }
+            if on || resp.hovered() {
+                ui.painter().rect_stroke(img, 6, Stroke::new(2.0, if on { LIME } else { LINE }), StrokeKind::Outside);
+            }
+            let (name, note) = short(a);
+            let mark = Rect::from_min_size(pos2(img.left(), img.bottom() + 9.0), Vec2::splat(15.0));
+            if on {
+                ui.painter().rect_filled(mark, 4, LIME);
+                let c = mark.center();
+                let tick = vec![c + vec2(-4.0, 0.5), c + vec2(-1.0, 3.5), c + vec2(4.0, -3.0)];
+                ui.painter().add(Shape::line(tick, Stroke::new(2.0, BG)));
+            } else {
+                ui.painter().rect_stroke(mark, 4, Stroke::new(1.5, WEAK), StrokeKind::Inside);
+            }
+            let x = mark.right() + 6.0;
+            ui.painter().text(pos2(x, mark.center().y), Align2::LEFT_CENTER, name, FontId::new(13.0, bold()), TEXT);
+            ui.painter().text(pos2(img.left(), mark.bottom() + 9.0), Align2::LEFT_CENTER, note, FontId::proportional(11.0), WEAK);
+            resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, format!("{name} {note}")));
+            // Il en reste toujours un.
+            if resp.clicked() && !(on && only) {
+                app.export.shapes.0[i].on = !on;
+            }
+        }
+    });
+}
+
+fn start(app: &mut App, path: &Path, ctx: &Context) {
+    let picked: Vec<Aspect> = app.export.shapes.chosen().map(|s| s.aspect).collect();
+    let paths = files(path, &picked);
+    let progress: Vec<Arc<Progress>> = paths.iter().map(|_| Arc::default()).collect();
+    let at = Arc::new(AtomicUsize::new(0));
+    let work: Vec<_> = app.export.shapes.chosen().map(|s| s.project.clone()).zip(paths.clone()).zip(progress.clone()).collect();
     let result = Arc::new(Mutex::new(None));
-    let (p, s, t) = (app.doc.project.clone(), app.export.settings.clone(), app.time);
+    let (s, t) = (app.export.settings.clone(), app.time);
     let still = app.export.still;
-    let (pr, re, pa, ctx) = (progress.clone(), result.clone(), path.clone(), ctx.clone());
+    let (now, re, ctx) = (at.clone(), result.clone(), ctx.clone());
     app.engine.pause(true);
     std::thread::spawn(move || {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(d) = pa.parent() {
-                std::fs::create_dir_all(d).map_err(|e| format!("Dossier inaccessible : {e}"))?;
+            for (i, ((p, pa), pr)) in work.iter().enumerate() {
+                now.store(i, Relaxed);
+                if pr.cancel.load(Relaxed) {
+                    return Err(CANCELLED.into());
+                }
+                if let Some(d) = pa.parent() {
+                    std::fs::create_dir_all(d).map_err(|e| format!("Dossier inaccessible : {e}"))?;
+                }
+                match (still, s.format) {
+                    (true, _) => snapshot(p, t, &s, pa),
+                    // Une suite d'images va dans son propre dossier.
+                    (_, Format::Png) => run(p, &s, &pa.with_extension(""), pr),
+                    _ => run(p, &s, pa, pr),
+                }?;
             }
-            match (still, s.format) {
-                (true, _) => snapshot(&p, t, &s, &pa),
-                // Une suite d'images va dans son propre dossier.
-                (_, Format::Png) => run(&p, &s, &pa.with_extension(""), &pr),
-                _ => run(&p, &s, &pa, &pr),
-            }
+            Ok(())
         }));
         let r = r.unwrap_or_else(|_| Err("L'export s'est arrêté sur une erreur interne.".into()));
         *re.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
         ctx.request_repaint();
     });
-    app.export.job = Some(Job { progress, result, since: Instant::now(), path });
+    app.export.job = Some(Job { progress, at, result, since: Instant::now(), paths });
 }
 
 fn running(app: &mut App, ui: &mut Ui) {
     let j = app.export.job.as_ref().unwrap();
-    let (done, total) = (j.progress.done.load(Relaxed), j.progress.total.load(Relaxed).max(1));
-    let cutting = j.progress.cutting.load(Relaxed) as f32 / 1000.0;
-    let f = if cutting > 0.0 { cutting } else { done as f32 / total as f32 };
+    let (at, count) = (j.at.load(Relaxed).min(j.progress.len() - 1), j.progress.len());
+    let now = &j.progress[at];
+    let (done, total) = (now.done.load(Relaxed), now.total.load(Relaxed).max(1));
+    let cutting = now.cutting.load(Relaxed) as f32 / 1000.0;
+    let f = if cutting > 0.0 { cutting } else { (at as f32 + done as f32 / total as f32) / count as f32 };
     ui.label(strong(if cutting > 0.0 { "Détourage en cours" } else { "Export en cours" }, 20.0));
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
     ui.painter().rect_filled(r, 6, ui.visuals().extreme_bg_color);
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * f, r.height())), 6, LIME);
     let s = j.since.elapsed().as_secs_f32();
-    let eta = if done > 5 { left(s / f - s) } else { "préparation…".into() };
+    if count > 1 {
+        let name = j.paths[at].file_name().unwrap_or_default().to_string_lossy().into_owned();
+        ui.add(Label::new(format!("Fichier {} sur {count} : {name}", at + 1)).truncate());
+    }
+    let eta = if done > 5 || at > 0 { left(s / f - s) } else { "préparation…".into() };
     ui.label(match cutting {
         c if c > 0.0 => format!("{:.0} %, l'export commence ensuite tout seul", c * 100.0),
         _ => format!("Image {done} sur {total}, {eta}"),
     });
     if ui.button("Annuler l'export").clicked() {
-        j.progress.cancel.store(true, Relaxed);
+        j.progress.iter().for_each(|p| p.cancel.store(true, Relaxed));
     }
 }
 
 fn finished(app: &mut App, ui: &mut Ui) {
     let mut close = false;
     match app.export.done.as_ref().unwrap() {
-        Ok(p) => {
+        Ok(list) => {
             // Une suite d'images est rangée dans un dossier du même nom.
-            let shown = if p.exists() { p.clone() } else { p.with_extension("") };
-            ui.label(strong("C'est prêt", 20.0));
-            ui.add(Label::new(shown.display().to_string()).wrap());
+            let all: Vec<PathBuf> = list.iter().map(|p| if p.exists() { p.clone() } else { p.with_extension("") }).collect();
+            let shown = all[0].clone();
+            let title = match (all.len(), app.export.still) {
+                (1, _) => "C'est prêt".into(),
+                (n, true) => format!("Tes {n} images sont prêtes"),
+                (n, _) => format!("Tes {n} vidéos sont prêtes"),
+            };
+            ui.label(strong(title, 20.0));
+            for p in &all {
+                ui.add(Label::new(p.display().to_string()).wrap());
+            }
             ui.horizontal(|ui| {
                 if primary(ui, "Ouvrir le dossier", 34.0).clicked() {
                     reveal(&shown);
@@ -265,6 +409,47 @@ fn finished(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_shapes_have_their_own_names() {
+        let p = Path::new("/nulle-part/Culte.mp4");
+        assert_eq!(files(p, &[Aspect::Tall]), [p]);
+        let all = files(p, &[Aspect::Wide, Aspect::Tall, Aspect::Square]);
+        assert_eq!(all, ["Culte - large 16-9.mp4", "Culte - vertical 9-16.mp4", "Culte - carré 1-1.mp4"].map(|n| Path::new("/nulle-part").join(n)));
+    }
+
+    #[test]
+    fn the_three_shapes_are_written_in_one_go() {
+        use crate::monkey::Monkey;
+        let mut m = Monkey::new(8);
+        let l = m.app.doc.project.scenes[0].layers.first().cloned();
+        let mut p = Project::fresh(Aspect::Wide);
+        p.scenes[0].layers.extend(l);
+        m.app.start(p, None);
+        let d = std::env::temp_dir().join(format!("motion-formats-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        m.app.open_export();
+        m.app.doc.project.scenes[0].duration = 0.4;
+        let e = &mut m.app.export;
+        e.shapes = Shapes::of(&m.app.doc.project, Aspect::Wide);
+        assert_eq!(e.shapes.chosen().count(), 1);
+        e.shapes.0.iter_mut().for_each(|s| s.on = true);
+        e.settings.side = 360;
+        let ctx = Context::default();
+        start(&mut m.app, &d.join("a.mp4"), &ctx);
+        let from = Instant::now();
+        while m.app.export.busy() {
+            assert!(from.elapsed().as_secs() < 90, "trop long");
+            m.app.export.poll(&m.app.engine, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let made = m.app.export.done.take().unwrap().unwrap();
+        assert_eq!(made.len(), 3);
+        assert!(made.iter().all(|p| p.metadata().unwrap().len() > 500));
+        // Le montage lui-même n'a pas bougé.
+        assert_eq!(m.app.doc.aspect(), Aspect::Wide);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn an_existing_file_is_never_proposed() {

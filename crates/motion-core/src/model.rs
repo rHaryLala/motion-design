@@ -1161,6 +1161,9 @@ pub struct Layer {
     pub exit: Option<Motion>,
     #[serde(default)]
     pub motion_blur: bool,
+    /// Sa place dans les autres formats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forms: Option<Box<crate::forms::Forms>>,
     /// Pour un calque sorti d'un bloc le temps du dessin : ce qu'on en voit.
     #[serde(skip)]
     pub held: Option<Held>,
@@ -1312,6 +1315,7 @@ impl Layer {
             repeat: None,
             exit: None,
             motion_blur: false,
+            forms: None,
             held: None,
         }
     }
@@ -1506,6 +1510,7 @@ impl Layer {
     }
 
     pub fn shift_keys(&mut self, dt: f64) {
+        self.forms.iter_mut().for_each(|f| f.shift(dt));
         for prop in Prop::ALL {
             let p = self.props_mut();
             with_prop!(p, prop, a => a.shift_keys(dt), ())

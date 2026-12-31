@@ -194,6 +194,12 @@ impl Monkey {
                 self.past.push(format!("texte {s:?}"));
                 self.show(vec![Event::Text(s.into())], Modifiers::NONE);
             }
+            _ if self.dice.up_to(3) == 0 => {
+                let a = self.dice.one(&[Aspect::Wide, Aspect::Tall, Aspect::Square]);
+                self.past.push(format!("format {a:?}"));
+                self.app.reshape(a);
+                self.show(vec![], held);
+            }
             _ => {
                 let y = self.dice.unit() * 400.0 - 200.0;
                 self.past.push(format!("molette {y:.0} {held:?}"));

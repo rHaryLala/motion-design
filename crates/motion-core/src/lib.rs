@@ -18,6 +18,7 @@ mod cuts;
 mod detail;
 pub mod export;
 pub mod follow;
+pub mod forms;
 pub mod geom;
 pub mod globe;
 pub mod gpu;

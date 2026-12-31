@@ -11,6 +11,7 @@ pub use draw::area;
 pub(crate) use draw::draw;
 pub use look::{Look, SIZES, Style};
 
+use crate::forms::Frame;
 use crate::listen::Heard;
 use crate::model::Project;
 use crate::text;
@@ -41,6 +42,9 @@ pub struct Track {
     /// Vrai dès qu'un bloc a été déplacé, coupé ou fusionné à la main : changer de style ne redécoupe plus.
     #[serde(default)]
     pub arranged: bool,
+    /// Leur place dans les autres formats : celle de tous, puis celles des sous-titres réglés à part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) forms: Vec<(crate::forms::Size, Vec<(Option<u64>, crate::forms::Frame)>)>,
 }
 
 fn yes() -> bool {
@@ -92,7 +96,7 @@ const NEW: f64 = 2.0;
 
 impl Track {
     pub fn new(w: u32, h: u32) -> Track {
-        Track { items: Vec::new(), look: Look::new(Style::Film, w, h), shown: true, locked: false, arranged: false }
+        Track { items: Vec::new(), look: Look::new(Style::Film, w, h), shown: true, locked: false, arranged: false, forms: Vec::new() }
     }
 
     pub fn get(&self, id: u64) -> Option<&Caption> {
@@ -237,6 +241,27 @@ fn retime(old: &[&str], said: &[[f64; 2]], new: &[&str], (from, to): (f64, f64))
         }
     }
     out
+}
+
+impl Track {
+    /// Change de format. Ce qu'on avait réglé dans celui-ci revient ; sinon, chaque réglage prend la valeur prévue.
+    pub(crate) fn turn(&mut self, from: crate::forms::Size, to: crate::forms::Size) {
+        let mut all = vec![(None, Frame::of(&self.look))];
+        all.extend(self.items.iter().filter_map(|c| Some((Some(c.id), Frame::of(c.look.as_ref()?)))));
+        self.forms.retain(|f| f.0 != from);
+        self.forms.push((from, all));
+        self.forms.sort_by_key(|f| f.0);
+        let known = self.forms.iter().find(|f| f.0 == to).map_or(Vec::new(), |f| f.1.clone());
+        let give = |look: &mut Look, id: Option<u64>| match known.iter().find(|k| k.0 == id) {
+            Some((_, spot)) => spot.give(look),
+            None => look.fit(from, to),
+        };
+        give(&mut self.look, None);
+        for c in &mut self.items {
+            let id = c.id;
+            c.look.iter_mut().for_each(|l| give(l, Some(id)));
+        }
+    }
 }
 
 impl Project {

@@ -210,13 +210,11 @@ pub fn testimony(b: &mut Build, _: u32) {
     l.scale.keys = vec![key(0.0, vec2(1.0, 1.0), Ease::Linear), key(end, vec2(1.04, 1.04), Ease::Linear)];
     b.hit(Sfx::LongWhoosh, 0.3, 0.0);
     b.plane(0.15);
-    if b.a != Aspect::Wide {
-        // En hauteur, le nom est posé sur le buste : une ombre monte du bas.
-        let l = b.shape("Ombre", ShapeKind::Rect, w * 1.1, h * 0.46, DEEP, w / 2.0, h * 0.8);
-        l.fill = Fill::linear(DEEP.alpha(0), DEEP, 90.0);
-        l.still = true;
-        b.plane(0.0);
-    }
+    // En hauteur, le nom est posé sur le buste : une ombre monte du bas. En large, elle reste sous l'image.
+    let l = b.shape("Ombre", ShapeKind::Rect, w * 1.1, h * 0.46, DEEP, w / 2.0, h * if b.a == Aspect::Wide { 1.8 } else { 0.8 });
+    l.fill = Fill::linear(DEEP.alpha(0), DEEP, 90.0);
+    l.still = true;
+    b.plane(0.0);
     let (x, y, size, fit) = b.by((80.0, 520.0, 82.0, 920.0), (130.0, 455.0, 78.0, 900.0), (64.0, 300.0, 60.0, 960.0));
     let l = b.text("“", SERIF, 700, size * 3.2, GOLD, x - size * 0.1, y - size * b.by(2.2, 2.5, 1.75));
     tune(l, Align::Left, 0.0, 400.0);
@@ -265,9 +263,11 @@ pub fn life(b: &mut Build, i: u32) {
     duo(l, NIGHT, if i % 2 == 0 { Color::hex(0x8FA9FF) } else { Color::hex(0xE9EDF7) }, 0.25);
     b.veil(Fill::linear(DEEP.alpha(90), DEEP.alpha(170), 90.0));
     let size = b.by(360.0, 430.0, 330.0);
+    // Autant de lignes dans tous les formats : celles de trop sont hors de l'image.
     let rows = b.by(2i32, 1, 1);
-    for r in -rows..=rows {
-        let y = h / 2.0 + r as f32 * size * 0.92;
+    for r in -2..=2i32 {
+        let far = if r.abs() > rows { h * 0.6 } else { size * 0.92 };
+        let y = h / 2.0 + r as f32 * far;
         let l = b.text(word, BIG, 400, size, Color::WHITE, w / 2.0, y);
         tune(l, Align::Center, 0.0, w * 0.86);
         if r == 0 {

@@ -15,12 +15,13 @@ pub enum Page {
     Resolve,
 }
 
-const HINTS: [&str; 35] = [
+const HINTS: [&str; 36] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
     "Plusieurs clips à la fois : tire un cadre autour d'eux dans le vide de la timeline, ou clique en tenant Maj. Ils se déplacent, se coupent et s'effacent ensemble.",
     "« Lier » (Ctrl+L) les garde toujours ensemble. « Fusionner » (Ctrl+G) en fait un seul bloc, avec ses propres effets : double-clique dessus pour l'ouvrir.",
+    "« Format », en haut, refait la mise en page pour YouTube, TikTok ou un carré, et chaque format garde ses retouches. À l'export, coche ceux que tu veux : ils sortent tous d'un coup.",
     "« Montage automatique », sur l'accueil : dépose tes vidéos et ta musique, écris un titre. Hetsika coupe sur les temps, et tout se modifie ensuite dans la timeline.",
     "« Titre dans le décor » : glisse cet effet sur un titre posé sur une vidéo. Il passe derrière les immeubles, les arbres ou une personne.",
     "Un clic sur un modèle dans la timeline choisit tous ses calques, et Suppr les enlève tous. Pour un seul, clique-le dans l'image, ou Alt+clic.",

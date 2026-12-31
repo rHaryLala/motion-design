@@ -6,6 +6,7 @@
 
 use crate::Within;
 use crate::block::Block;
+use crate::forms::Size;
 use crate::list::{ListItem, ListStyle, Words};
 use crate::model::*;
 use crate::presets::{Motion, Preset};
@@ -63,6 +64,21 @@ pub struct Screen {
     /// Même au plus petit, le texte se lit mal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crowded: bool,
+    /// Sa mise en page dans les autres formats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) forms: Vec<(Size, Page)>,
+}
+
+/// La mise en page d'un écran dans un format.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Page {
+    zone: [f32; 4],
+    anchor: f32,
+    middle: bool,
+    gap: f32,
+    beside: bool,
+    /// Taille, place et mots de chaque texte.
+    slots: Vec<(f32, Option<[f32; 2]>, String)>,
 }
 
 /// Comment une ligne collée se partage entre les textes d'un écran.
@@ -85,6 +101,9 @@ pub struct Series {
     /// Barres d'avancement : gauche, milieu en hauteur, droite, épaisseur.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bars: Option<[f32; 4]>,
+    /// Leur place dans les autres formats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) forms: Vec<(Size, [f32; 4])>,
 }
 
 /// Un écran voulu : celui qui portait ce numéro, ou un nouveau, et ses textes.
@@ -245,7 +264,122 @@ fn is_pass(l: &Layer) -> bool {
     matches!(l.kind, Kind::Pass(_))
 }
 
+impl Screen {
+    fn page(&self) -> Page {
+        let slots = self.slots.iter().map(|s| (s.size, s.at, s.text.clone())).collect();
+        Page { zone: self.zone, anchor: self.anchor, middle: self.middle, gap: self.gap, beside: self.beside, slots }
+    }
+
+    /// Prend cette mise en page. Vrai si ses textes ne sont plus ceux pour qui elle a été faite.
+    fn take(&mut self, p: &Page) -> bool {
+        (self.zone, self.anchor, self.middle, self.gap, self.beside) = (p.zone, p.anchor, p.middle, p.gap, p.beside);
+        let mut new = self.slots.len() != p.slots.len();
+        for (s, (size, at, text)) in self.slots.iter_mut().zip(&p.slots) {
+            (s.size, s.at) = (*size, *at);
+            new |= !same(&s.text, text);
+        }
+        new
+    }
+}
+
+fn put<T>(list: &mut Vec<(Size, T)>, size: Size, v: T) {
+    list.retain(|e| e.0 != size);
+    list.push((size, v));
+    list.sort_by_key(|e| e.0);
+}
+
+impl Series {
+    /// Retient la mise en page de la même suite, dessinée pour un autre format.
+    pub(crate) fn learn(&mut self, o: &Series, size: Size) {
+        for (s, t) in self.screens.iter_mut().zip(&o.screens) {
+            put(&mut s.forms, size, t.page());
+        }
+        if let Some(b) = o.bars {
+            put(&mut self.forms, size, b);
+        }
+    }
+
+    /// Vrai si elle ne connaît pas encore d'autre format.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.screens.iter().all(|s| s.forms.is_empty())
+    }
+
+    /// Reprend ce que son modèle sait des autres formats, s'il a la même mise en page.
+    pub(crate) fn recall(&mut self, model: &Series) {
+        for (i, s) in self.screens.iter_mut().enumerate() {
+            let like = model.screens.iter().find(|m| m.zone == s.zone && m.look == s.look).or(model.screens.get(i)).or(model.screens.last());
+            if let Some(m) = like.filter(|m| m.zone == s.zone) {
+                s.forms.clone_from(&m.forms);
+            }
+        }
+        if self.bars == model.bars {
+            self.forms.clone_from(&model.forms);
+        }
+    }
+}
+
 impl Project {
+    /// Les suites prennent leur mise en page dans ce format.
+    pub(crate) fn turn_series(&mut self, from: Size, to: Size) {
+        let (w, h) = (to.0 as f32, to.1 as f32);
+        for i in 0..self.series.len() {
+            let mut s = self.series[i].clone();
+            for c in &mut s.screens {
+                let now = c.page();
+                put(&mut c.forms, from, now);
+                let known = c.forms.iter().find(|f| f.0 == to).map(|f| f.1.clone());
+                let new = match &known {
+                    Some(p) => c.take(p),
+                    None => {
+                        (c.zone, c.anchor, c.middle) = ([w * 0.08, h * 0.14, w * 0.92, h * 0.8], h * 0.47, true);
+                        c.slots.iter_mut().for_each(|s| s.at = None);
+                        true
+                    }
+                };
+                if new {
+                    if known.is_none() {
+                        // Calculée pour ce format, la place des calques ne vient pas de la personne.
+                        let ids: Vec<u64> = c.slots.iter().map(|s| s.id).collect();
+                        for id in ids {
+                            if let Some(l) = self.part_of(id).and_then(|p| self.part_mut(p).layer_mut(id)) {
+                                l.scale = vec2(1.0, 1.0).into();
+                            }
+                        }
+                    }
+                    self.lay_screen(c);
+                }
+            }
+            if let Some(b) = s.bars {
+                put(&mut s.forms, from, b);
+                let zone = s.forms.iter().find(|f| f.0 == to).map_or([w * 0.08, h * 0.06, w * 0.92, b[3]], |f| f.1);
+                s.bars = Some(zone);
+                self.turn_bars(&s, zone);
+            }
+            self.series[i] = s;
+        }
+    }
+
+    fn turn_bars(&mut self, s: &Series, zone: [f32; 4]) {
+        for (k, c) in s.screens.iter().enumerate() {
+            let Some(l) = c.steps.and_then(|id| self.part_of(id).and_then(|p| self.part_mut(p).layer_mut(id))) else { continue };
+            let long = l.len();
+            let Some(b) = l.block_mut() else { continue };
+            let some = Fill::solid(Color::WHITE);
+            let new = bars(0, zone, (s.screens.len(), k), long, (some.clone(), some), &mut || 0);
+            let new = new.block().unwrap();
+            if new.layers.len() != b.layers.len() {
+                continue;
+            }
+            (b.pivot, b.area) = (new.pivot, new.area);
+            for (a, n) in b.layers.iter_mut().zip(&new.layers) {
+                a.pos.clone_from(&n.pos);
+                if let (Kind::Shape(a), Kind::Shape(n)) = (&mut a.kind, &n.kind) {
+                    (a.size, a.radius) = (n.size.clone(), n.radius);
+                }
+            }
+        }
+    }
+
     /// Oublie les écrans dont les textes n'existent plus sur la timeline, et remet les autres dans l'ordre du temps.
     pub(crate) fn tidy_series(&mut self) {
         if self.series.is_empty() {

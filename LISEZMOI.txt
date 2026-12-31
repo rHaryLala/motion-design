@@ -472,6 +472,15 @@ Pour que la musique baisse toute seule sous la voix : clique sur la musique, pui
 La musique est rangée dans le projet : tu peux déplacer le fichier d'origine.
 Pour publier ta vidéo, utilise une musique dont tu as les droits.
 
+TOUS LES FORMATS
+Le menu « Format », en haut, passe ta vidéo en 16:9, en vertical ou en carré, et refait la mise en page :
+- un modèle prend sa vraie version dans ce format, avec tes textes, tes photos et tes couleurs ;
+- ce que tu as posé toi-même garde son côté et reste lisible sur un téléphone ; un titre trop large passe à la ligne ;
+- en vertical, rien n'est posé tout en bas, là où TikTok et Reels mettent leurs boutons.
+Chaque format garde ses retouches : déplace un titre en vertical, il ne bouge pas en 16:9. Un texte corrigé l'est partout.
+Une image que tu as composée avec beaucoup d'éléments peut demander une petite retouche dans l'autre format.
+Dans la fenêtre d'export, coche les formats voulus : Hetsika écrit un fichier pour chacun.
+
 VÉRIFIER AVANT DE PUBLIER
 Dans la fenêtre d'export, « Vérifier d'abord » regarde toute la vidéo, sur ton ordinateur, et fait une courte liste :
 - les textes : resté du modèle, mal écrit, trop petit pour un téléphone, trop vite parti, peu visible sur son fond, coupé

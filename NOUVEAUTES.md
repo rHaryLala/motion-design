@@ -2,6 +2,12 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.16.0
+
+- Changer de format refait la mise en page : un lower third reste en bas à gauche, à une taille lisible sur téléphone, au-dessus des boutons de TikTok. Les modèles prennent leur vraie version verticale, carrée ou large, avec tes textes et tes photos
+- Chaque format garde ses retouches : ce que tu déplaces en vertical ne bouge pas en 16:9. Un texte corrigé l'est partout
+- La fenêtre d'export montre les trois formats côte à côte : coche ceux que tu veux, ils sont exportés l'un après l'autre
+
 ## 1.15.0
 
 - « Vérifier d'abord », dans la fenêtre d'export : Hetsika regarde toute la vidéo et te montre ce qui mérite un dernier regard. Un texte resté du modèle, trop petit, trop court ou caché par les boutons de TikTok, un son trop fort, une image floue, un écran noir oublié… « Voir » t'y emmène, « Corriger » le règle. Rien ne t'empêche d'exporter

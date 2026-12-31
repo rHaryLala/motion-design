@@ -865,7 +865,7 @@ impl Build<'_> {
 
     /// Commence une suite d'écrans.
     fn series(&mut self, name: &str, share: Share, total: Option<u64>) {
-        self.p.series.push(Series { name: name.into(), screens: Vec::new(), total, share, bars: None });
+        self.p.series.push(Series { name: name.into(), screens: Vec::new(), total, share, bars: None, forms: Vec::new() });
     }
 
     /// La scène est un écran de la dernière suite. `texts` : ses textes et leur taille voulue, déjà en place.
@@ -1195,7 +1195,8 @@ fn echo(b: &mut Build, _: u32) {
     const ORANGE: Color = Color::hex(0xFF7A1A);
     b.scene("Écho", 4.0, Fill::solid(Color::hex(0x101014)), TransitionKind::Zoom, Dir::Up);
     let size = if b.a == Aspect::Wide { 250.0 } else { 230.0 };
-    let rows = (b.h / (size * 0.92)).ceil() as i32 + 1;
+    // Autant de rangées dans tous les formats : en large, les dernières sont hors de l'image.
+    let rows = 11i32;
     let mid = rows / 2;
     let (cx, cy, w) = (b.w / 2.0, b.h / 2.0, b.w);
     for r in 0..rows {

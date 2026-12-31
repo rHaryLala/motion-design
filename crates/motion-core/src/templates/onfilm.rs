@@ -213,6 +213,10 @@ pub fn words(b: &mut Build, _: u32) {
     let (y0, y1) = b.by((1120.0, 1370.0), (330.0, 610.0), (590.0, 800.0));
     if flat {
         shade(b, Side::Below(y0 - size * 1.1 - b.h * 0.25));
+        // La seconde ombre du format large attend hors de l'image.
+        shade(b, Side::Right);
+        let w = b.w;
+        b.s.layers.iter_mut().rev().take(2).for_each(|l| l.pos.v.x += w * 2.0);
     } else {
         shade(b, Side::Left);
         shade(b, Side::Right);

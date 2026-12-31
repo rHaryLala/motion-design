@@ -233,10 +233,12 @@ fn the_link_survives_copies_and_a_new_format() {
     let led = other.layers().filter_map(|l| l.follow.as_ref()).map(|f| f.on).collect::<Vec<_>>();
     assert!(led.len() == 2 && led[0] != led[1] && led.iter().all(|id| ids.contains(id)));
     seek(&other);
-    // Le rond est toujours sur le carré, dans une vidéo rétrécie et centrée.
-    let k = 1080.0 / 1920.0;
+    // Le rond est toujours sur le carré, dans une vidéo centrée, aussi grande que le permettent les marges.
+    let film = other.layer(led[1]).unwrap();
+    let (k, c) = (film.scale.v.x, film.pos.v);
+    assert!((1200.0 * k - 972.0).abs() < 1.0 && (c.x - 540.0).abs() < 1.0 && (c.y - 960.0).abs() < 1.0, "{k} {c:?}");
     let (x, y) = square(30.0);
-    let want = (540.0 + (x - 0.5) * 1200.0 * k, 960.0 + (y - 0.5) * 680.0 * k);
+    let want = (c.x + (x - 0.5) * 1200.0 * k, c.y + (y - 0.5) * 680.0 * k);
     assert!(off(&other, 6.0 + 30.3 / 60.0, want) < 8.0);
 }
 

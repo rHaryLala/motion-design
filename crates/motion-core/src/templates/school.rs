@@ -385,8 +385,14 @@ pub fn wall(b: &mut Build, _: u32) {
         }
         y += rh + g;
     }
-    // En route, deux cases changent d'image.
     let last = spots.len() - 1;
+    // Le format vertical a plus de cases : ici, elles attendent hors de l'image.
+    for k in i..9 {
+        let (p, blue, my) = [(Baobabs, false, 0.0), (Gate, true, 0.9), (FaceD, true, -0.7), (Church, false, -0.2)][k % 4];
+        tile(b, p, blue, (0.0, height * 2.0, 500.0, height * 2.0 + 340.0), my, 1.0, None);
+        b.plane(SEATS[k % SEATS.len()]);
+    }
+    // En route, deux cases changent d'image.
     let (swap, my) = b.by((FaceB, -0.7), (FaceA, -0.55), (Church, -0.55));
     tile(b, swap, false, spots[0], my, 1.0, Some((Dir::Down, 2.1)));
     b.plane(SEATS[0]);

@@ -1828,8 +1828,8 @@ impl Doc {
     // ------------------------------------------------------------ modèles
 
     fn template(&self, i: usize) -> Project {
-        let mut p = (templates::ALL[i].build)(self.aspect());
-        p.set_size(self.project.width, self.project.height);
+        let mut p = templates::ALL[i].make(self.aspect());
+        p.turn(self.project.width, self.project.height);
         p
     }
 

@@ -1680,6 +1680,14 @@ impl App {
 
     // ------------------------------------------------------------ clavier
 
+    /// Passe à un autre format, avec sa mise en page.
+    pub fn reshape(&mut self, a: Aspect) {
+        let (w, h) = a.size();
+        self.outside();
+        self.doc.project.turn(w, h);
+        self.seek(self.time);
+    }
+
     pub fn open_export(&mut self) {
         if self.open {
             self.outside();
@@ -1688,6 +1696,7 @@ impl App {
             // Un film où rien ne remplit l'image est fait pour être posé sur autre chose.
             let p = &self.doc.project;
             self.export.settings.transparent = !p.scenes[0].layers.iter().any(|l| l.visible && crate::track::fills(p, l));
+            self.export.shapes = export::Shapes::of(p, self.doc.aspect());
             self.dialog = Dialog::Export;
         }
     }
@@ -1994,10 +2003,8 @@ impl App {
             ui.menu_button(format!("Format : {label}"), |ui| {
                 for (a, name) in Aspect::ALL {
                     if ui.selectable_label(a == now, name).clicked() {
-                        let (w, h) = a.size();
-                        self.outside();
-                        self.doc.project.set_size(w, h);
-                                        ui.close();
+                        self.reshape(a);
+                        ui.close();
                     }
                 }
             });

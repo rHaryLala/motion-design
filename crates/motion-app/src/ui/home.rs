@@ -208,7 +208,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.spacing_mut().item_spacing = vec2(18.0, 16.0);
                     for (i, t) in templates::ALL.iter().enumerate().filter(|(_, t)| t.group == g) {
                         if card(app, ui, i, a, size) {
-                            chosen = Some((t.build)(a));
+                            chosen = Some(t.make(a));
                         }
                     }
                 });

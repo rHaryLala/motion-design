@@ -69,7 +69,7 @@ impl Project {
     /// Les calques d'un autre projet, adaptés au format et décalés de `t`, sans les poser. Ses images, ses bruitages
     /// et ses sous-titres rejoignent ce projet.
     fn take_in(&mut self, mut other: Project, t: f64) -> Vec<Layer> {
-        other.set_size(self.width, self.height);
+        other.turn(self.width, self.height);
         other.unroll();
         let mut asset_ids = BTreeMap::new();
         for (id, a) in std::mem::take(&mut other.assets) {
