@@ -23,6 +23,7 @@ pub mod grade;
 pub mod label;
 pub mod links;
 pub mod series;
+pub mod toon;
 pub mod list;
 pub mod listen;
 pub mod model;

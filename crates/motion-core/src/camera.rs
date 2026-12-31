@@ -590,7 +590,7 @@ impl Scene {
 
     /// Un calque qui touche les bords de l'image ne doit pas les montrer quand la caméra bouge.
     fn hide_edges(&self, c: &Camera, long: f64, (p, part): (&Pose, f32), e: &mut Eye, l: &Layer, w: f32, h: f32) {
-        if matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_) | Kind::Globe(_)) {
+        if matches!(l.kind, Kind::Text(_) | Kind::Label(_) | Kind::Banner(_) | Kind::Globe(_) | Kind::Toon(_)) {
             return;
         }
         if let Some(b) = backdrop(l, w, h) {

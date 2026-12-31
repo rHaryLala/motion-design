@@ -484,7 +484,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             Some(film::Ask::Apply(d)) => act = Some(Act::Apply(d)),
         }
         match &mut l.kind {
-            Kind::Pass(_) | Kind::Camera(_) | Kind::Ground | Kind::Adjust(_) => {}
+            Kind::Pass(_) | Kind::Camera(_) | Kind::Ground | Kind::Adjust(_) | Kind::Toon(_) => {}
             Kind::Block(b) if b.list.is_some() => {
                 ui.add_space(4.0);
                 if wide_button(ui, &say("Séparer en calques (Ctrl+Maj+G)")) {
@@ -678,6 +678,7 @@ fn layer(app: &mut App, ui: &mut Ui) {
             let name = match l.kind {
                 Kind::Label(_) => "Bandeau",
                 Kind::Banner(_) => "Couleur du bandeau",
+                Kind::Toon(_) => "Couleur du haut",
                 _ => "Couleur",
             };
             section(ui, name, |ui| fill(ui, &mut l.fill, at, &sw, "Vide"));

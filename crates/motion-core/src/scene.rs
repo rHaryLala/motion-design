@@ -146,6 +146,7 @@ pub fn content_area(l: &Layer, t: f64) -> Box2 {
         Kind::Decor(d) => Box2::centered(d.size.x, d.size.y),
         Kind::Label(p) => p.plan().area,
         Kind::Banner(p) => p.plan().area,
+        Kind::Toon(p) => p.area(t as f32),
         // Un calque de transition n'a pas de place à lui : il agit sur toute l'image.
         Kind::Pass(_) | Kind::Ground | Kind::Camera(_) | Kind::Adjust(_) => Box2::centered(1.0, 1.0),
         Kind::Block(b) => Box2::new(b.area[0], b.area[1], b.area[2].max(b.area[0] + 1.0), b.area[3].max(b.area[1] + 1.0)),
@@ -387,6 +388,10 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
             }
         }
         Kind::Banner(b) => banner_items(&c, b, b.logo.and_then(|id| p.assets.get(&id)), &mut out),
+        Kind::Toon(p) => {
+            let fx = fx_at(&c, &[0; 4], area, area);
+            dabs(&c, crate::toon::figure(p, l.fill.c1.at(t), t as f32), &fx, &mut out);
+        }
     }
     out
 }
@@ -1216,6 +1221,14 @@ pub fn tiles(w: f32, h: f32, n: f32) -> (u32, u32) {
     (count(w), count(h))
 }
 
+/// Des taches de couleur, l'une sur l'autre.
+fn dabs(c: &Ctx, all: Vec<crate::toon::Dab>, fx: &Fx, out: &mut Vec<Item>) {
+    for d in all {
+        let area = Box2::of_path(&d.path);
+        push(c, Geom::Path(Arc::new(d.path), false), Paint::Solid(d.color), area, c.area, c.area, fx, 0.0, out);
+    }
+}
+
 fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
     use std::f32::consts::TAU;
     let fx = {
@@ -1231,6 +1244,9 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
     let two = c.l.fill.mode != FillMode::Solid;
     let t = c.t as f32 * d.speed;
     let u = w.min(h) / 1080.0;
+    if d.style == DecorStyle::Campus {
+        return dabs(c, crate::toon::place::campus(w, h, c1, t), &fx, out);
+    }
     if d.style.is_matter() {
         let asset = if d.style == DecorStyle::Wall { texture::WALL.clone() } else { texture::PLASTER.clone() };
         // Une matière qui bouge change de morceau, comme une pellicule image par image.
@@ -1470,7 +1486,7 @@ fn decor_items(c: &Ctx, d: &DecorProps, out: &mut Vec<Item>) {
                 put(polygon(&[(x, y - half), (x + half, y), (x, y + half), (x - half, y)]), Paint::Solid(pick(k as u32)), come);
             }
         }
-        DecorStyle::Wall | DecorStyle::Plaster => {}
+        DecorStyle::Wall | DecorStyle::Plaster | DecorStyle::Campus => {}
         DecorStyle::Blobs => {
             for i in 0..n {
                 let r = |j| rnd(d.seed, i, j);

@@ -1012,7 +1012,7 @@ fn layer<S: Surface>(dst: &mut S, p: &Project, s: &Scene, l: &Layer, t: f64, bar
     // Un voile de couleur sur toute l'image reste le même, net ou flou.
     let veil = lens.eye.is_some() && camera::veils(l, view.w, view.h);
     let blur = l.blur.at(t).max(0.0) * k + if veil { 0.0 } else { lens.blur * view.k };
-    let layered = l.stroke.is_some() || l.extrude.is_some() || matches!(l.kind, Kind::Globe(_) | Kind::Label(_) | Kind::Banner(_));
+    let layered = l.stroke.is_some() || l.extrude.is_some() || matches!(l.kind, Kind::Globe(_) | Kind::Label(_) | Kind::Banner(_) | Kind::Toon(_));
     let simple = samples.is_empty()
         && sweep.is_none()
         && blur < 0.3

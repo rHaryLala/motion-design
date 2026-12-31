@@ -895,10 +895,11 @@ pub enum DecorStyle {
     Diamonds,
     Wall,
     Plaster,
+    Campus,
 }
 
 impl DecorStyle {
-    pub const ALL: [(DecorStyle, &'static str); 13] = [
+    pub const ALL: [(DecorStyle, &'static str); 14] = [
         (DecorStyle::Blobs, "Dégradé vivant"),
         (DecorStyle::Particles, "Particules"),
         (DecorStyle::Confetti, "Confettis"),
@@ -912,6 +913,7 @@ impl DecorStyle {
         (DecorStyle::Diamonds, "Losanges"),
         (DecorStyle::Wall, "Mur usé"),
         (DecorStyle::Plaster, "Plâtre"),
+        (DecorStyle::Campus, "Campus dessiné"),
     ];
 
     /// Une matière qui remplit son cadre, plutôt qu'un nombre d'éléments.
@@ -947,6 +949,8 @@ pub enum Kind {
     Decor(DecorProps),
     Label(LabelProps),
     Banner(BannerProps),
+    /// Personnage dessiné. Son `fill` est la couleur de son haut.
+    Toon(Box<crate::toon::ToonProps>),
     /// Calque de transition : il mélange ce qu'il y a sous lui avant et après son milieu. Sa durée est celle du calque.
     Pass(Transition),
     /// Fond qui remplit toute l'image : son `fill`. Aucune caméra ne le fait bouger.
@@ -2468,6 +2472,7 @@ fn heal(l: &mut Layer) {
     match &mut l.kind {
         Kind::Label(p) => p.sanitize(),
         Kind::Banner(p) => p.sanitize(),
+        Kind::Toon(p) => p.sanitize(),
         Kind::Image(i) => {
             i.center.iter_mut().for_each(Center::sanitize);
             i.steady.iter_mut().for_each(Steady::sanitize);

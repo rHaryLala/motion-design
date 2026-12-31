@@ -977,7 +977,7 @@ fn demo(item: Drag) -> Project {
             l.block_mut().unwrap().pivot = l.pos.v;
             d.project.set_list(id, list);
         }
-        Kind::Pass(_) => {}
+        Kind::Pass(_) | Kind::Toon(_) => {}
     }
     if !fixed {
         d.apply(id, item, 0.0);
