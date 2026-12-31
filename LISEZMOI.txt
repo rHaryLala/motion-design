@@ -325,6 +325,23 @@ Relis toujours avant de publier : le logiciel se trompe sur les noms propres, et
 de la musique forte ou plusieurs personnes à la fois. Il n'écrit pas le malgache et ne traduit pas.
 « Refaire l'écoute » recommence tout ; tes corrections sont alors perdues, et Ctrl+Z les ramène.
 
+COUPER UNE VIDÉO PAR SON TEXTE
+Pour une interview, un témoignage, une annonce : on monte en lisant. En français et en anglais, sans Internet.
+1. Mets ta vidéo, ou l'enregistrement d'une voix, dans le projet.
+2. À gauche, onglet « Paroles », puis « Écrire ce qui est dit ». Tu peux continuer à travailler.
+3. Glisse sur des mots, puis Suppr : ils quittent la vidéo. L'image, le son et les sous-titres se rapprochent.
+Un double-clic prend toute la phrase ; Maj+clic va jusqu'au mot cliqué. Un clic sur un mot y amène la vidéo.
+Rien n'est perdu : un passage retiré reste barré, et un clic dessus le remet à sa place. Ta vidéo d'origine n'est
+jamais modifiée.
+« Enlever les silences… » montre en rouge ceux qui vont partir et le temps gagné. Règle leur durée, clique sur un
+silence pour le garder, puis « Enlever ». Une musique, des applaudissements ou un silence où tu as posé un titre
+restent.
+La musique, les titres et les plans posés sur la vidéo raccourcissent sans être coupés. Un titre posé seulement sur
+le passage retiré part avec lui, et le logiciel le dit. Pour qu'un son ou une autre caméra soit coupé avec la voix,
+choisis-les ensemble et lie-les (Ctrl+L).
+Réécoute les coupes avant de publier : l'écoute peut se tromper sur un mot, et une image filmée d'un seul plan saute
+un peu à chaque coupe. Un plan de coupe posé par-dessus le cache.
+
 LES AFFICHES ANIMÉES, SUR TA VOIX
 Modèles « Affiches animées » et « Affiches Zurcher » : six affiches qui suivent une phrase, mot par mot.
 Tes photos : clique sur l'image d'une affiche et choisis la tienne. Elle se détoure toute seule en quelques

@@ -43,7 +43,9 @@ pub mod relief;
 pub mod pace;
 pub mod render;
 pub mod rhythm;
+mod ripple;
 pub mod scene;
+pub mod script;
 pub mod kit;
 pub mod sfx;
 pub mod steady;
@@ -63,6 +65,8 @@ pub mod wipe;
 mod within;
 
 pub use within::Within;
+pub use ripple::Lost;
+pub use script::Script;
 pub use anim::{Anim, Ease, Key, Lerp};
 pub use audio::{Audio, Sound};
 pub use banner::{BannerProps, BannerStyle};

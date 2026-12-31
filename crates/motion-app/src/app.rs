@@ -12,7 +12,7 @@ use crate::own;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, check, color, export, help, home, inspector, library, montage, power, retouch, sounds, stage, timeline, update, voice};
+use crate::ui::{captions, check, color, export, help, home, inspector, library, montage, power, retouch, sounds, stage, timeline, update, voice, words};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -264,6 +264,7 @@ pub struct App {
     /// Réglage à montrer à droite, demandé au clavier.
     pub show: Option<&'static [&'static str]>,
     pub captions: captions::State,
+    pub words: words::State,
     /// Voix qu'on est en train d'écouter pour la sous-titrer.
     pub listening: Option<Listening>,
     /// Fichier dont on écoute l'original, pour comparer avec la voix améliorée.
@@ -413,6 +414,7 @@ impl App {
             help: Default::default(),
             show: None,
             captions: Default::default(),
+            words: Default::default(),
             listening: None,
             raw: None,
             mine: Default::default(),
@@ -474,7 +476,7 @@ impl App {
         self.settle_keep();
         self.keep = keep::State::of(&p, path.as_deref());
         self.engine.close();
-        (self.listening, self.captions) = (None, Default::default());
+        (self.listening, self.captions, self.words) = (None, Default::default(), Default::default());
         self.doc = Doc::new(p, path);
         self.doc.tidy();
         self.thumbs.forget_files();

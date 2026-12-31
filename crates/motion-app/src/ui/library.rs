@@ -1,6 +1,6 @@
 //! Bibliothèque : tout ce qu'on peut glisser sur l'image ou dans la timeline.
 
-use super::captions;
+use super::{captions, words};
 use super::home::{round_corners, template_image};
 use crate::app::{App, Pick, Then};
 use crate::doc::{Doc, Drag, Effect, Element, Media};
@@ -28,6 +28,7 @@ pub enum Tab {
     Effects,
     Sounds,
     Captions,
+    Words,
 }
 
 pub struct State {
@@ -67,19 +68,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let area = ui.max_rect();
     app.library.area = Some(area);
     Frame::new().inner_margin(Margin { left: 12, right: 6, top: 10, bottom: 0 }).show(ui, |ui| {
-        // Deux rangées : ce qu'on pose dans la vidéo, puis ce qui l'anime et l'habille.
-        let tabs: [&[(Tab, &str)]; 2] = [
+        // Ce qu'on pose dans la vidéo, ce qui l'anime et l'habille, et ce qui y est dit.
+        let tabs: [&[(Tab, &str)]; 3] = [
             &[(Tab::Scenes, "Modèles"), (Tab::Elements, "Éléments"), (Tab::Folk, "Personnages"), (Tab::Sounds, "Sons")],
-            &[(Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Passes, "Transitions"), (Tab::Captions, "Sous-titres")],
+            &[(Tab::Motion, "Animer"), (Tab::Effects, "Effets"), (Tab::Passes, "Transitions")],
+            &[(Tab::Captions, "Sous-titres"), (Tab::Words, "Paroles")],
         ];
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width() - 6.0);
             ui.spacing_mut().item_spacing.y = 3.0;
             tabs.iter().for_each(|row| _ = segmented(ui, &mut app.library.tab, row));
         });
-        if app.library.tab == Tab::Captions && app.doc.inside() {
+        if matches!(app.library.tab, Tab::Captions | Tab::Words) && app.doc.inside() {
             ui.add_space(8.0);
-            hint(ui, "Les sous-titres suivent toute la vidéo, pas un seul bloc.");
+            hint(ui, "Les sous-titres et les paroles suivent toute la vidéo, pas un seul bloc.");
             if ui.button("Revenir à la vidéo").clicked() {
                 app.outside();
             }
@@ -87,6 +89,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         if app.library.tab == Tab::Captions {
             return captions::tab(app, ui);
+        }
+        if app.library.tab == Tab::Words {
+            return words::tab(app, ui);
         }
         let part = (app.library.tab as u8, app.library.own);
         ScrollArea::vertical().id_salt(part).auto_shrink([false, false]).show(ui, |ui| {
@@ -99,7 +104,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Tab::Motion => motion(app, ui),
                 Tab::Effects => effects(app, ui),
                 Tab::Sounds => sounds(app, ui),
-                Tab::Captions => {}
+                Tab::Captions | Tab::Words => {}
             }
             ui.add_space(12.0);
         });

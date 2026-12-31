@@ -1,5 +1,6 @@
 pub mod camera;
 pub mod captions;
+pub mod words;
 mod care;
 pub mod check;
 pub mod color;

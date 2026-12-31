@@ -74,7 +74,7 @@ fn chosen(app: &App, s: &Shown) -> bool {
     app.doc.sel == Some(s.id) && app.doc.piece == s.piece
 }
 
-fn clock(t: f64) -> String {
+pub(super) fn clock(t: f64) -> String {
     format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0).replace('.', ",")
 }
 
@@ -227,7 +227,7 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, area: Rect, track: Rect, ax: Axis
 }
 
 /// Avancée de l'écoute, avec de quoi l'arrêter.
-fn progress(app: &mut App, ui: &mut Ui, r: Rect) {
+pub(super) fn progress(app: &mut App, ui: &mut Ui, r: Rect) {
     let Some(l) = &app.listening else { return };
     let x = l.progress();
     let p = ui.painter();
@@ -953,6 +953,10 @@ pub fn button(app: &mut App, ui: &mut Ui, of: Source) {
     let b = Button::new(if busy { "Écoute en cours…" } else { "Sous-titres automatiques" }).min_size(vec2(ui.available_width(), 30.0));
     if ui.add_enabled(!busy, b).on_hover_text("Écoute la voix et écrit ce qu'elle dit, en français ou en anglais").clicked() {
         app.caption_voice(of);
+    }
+    let b = ui.add_enabled(!busy, Button::new("Couper par le texte").min_size(vec2(ui.available_width(), 30.0)));
+    if b.on_hover_text("Écrit tout ce qui est dit : efface une phrase, et elle quitte la vidéo").clicked() {
+        app.open_words(of);
     }
 }
 

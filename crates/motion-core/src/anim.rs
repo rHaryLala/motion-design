@@ -235,6 +235,17 @@ impl<T: Lerp> Anim<T> {
         }
     }
 
+    /// Change l'instant de chaque image clé. De celles qui tombent au même endroit, il reste la dernière.
+    pub(crate) fn time_keys(&mut self, f: &dyn Fn(f64) -> f64) {
+        let old: Vec<f64> = self.keys.iter().map(|k| k.t).collect();
+        self.keys.iter_mut().for_each(|k| k.t = f(k.t));
+        for i in (1..old.len()).rev() {
+            if old[i] > old[i - 1] && self.keys[i].t - self.keys[i - 1].t < 1e-6 {
+                self.keys.remove(i - 1);
+            }
+        }
+    }
+
     pub fn map(&mut self, mut f: impl FnMut(&mut T)) {
         f(&mut self.v);
         for k in &mut self.keys {

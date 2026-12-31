@@ -15,7 +15,7 @@ pub enum Page {
     Resolve,
 }
 
-const HINTS: [&str; 37] = [
+const HINTS: [&str; 38] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
@@ -31,6 +31,7 @@ const HINTS: [&str; 37] = [
     "Avant de publier : Exporter, puis « Vérifier d'abord ». Textes oubliés, son trop fort, image floue… « Voir » t'emmène au bon moment.",
     "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
     "« Sous-titres automatiques » : le logiciel écoute la voix et écrit ce qu'elle dit. Clique sur un texte pour le corriger, tire les blocs de la timeline pour changer leur moment.",
+    "« Paroles » : tout ce qui est dit s'écrit à gauche. Glisse sur une phrase, puis Suppr, et elle quitte la vidéo ; un clic sur un passage barré le remet. « Enlever les silences » les montre avant de les retirer.",
     "Clique sur la musique, puis « Quand quelqu'un parle », « Baisser ce son » : elle descend sous la voix, puis remonte. Un double-clic sur un son pose un point de volume, à tirer.",
     "« Améliorer la voix », sur un son ou une vidéo : le bruit et l'écho s'en vont, le volume devient égal. « Avant » et « Après » comparent pendant la lecture.",
     "Glisse une vidéo sur la ligne des sons, en bas : seul son son est gardé. « Séparer le son », d'un clic droit, garde les deux.",
@@ -109,6 +110,7 @@ const PREMIERE: &[Row] = &[
     ("Atténuation automatique (ducking)", "Choisis la musique, puis « Quand quelqu'un parle », à droite."),
     ("Dissocier l'audio et la vidéo", "Clic droit sur la vidéo, « Séparer le son ». Lie-les ensuite si tu veux qu'ils restent ensemble."),
     ("Transcrire, créer des sous-titres", "Onglet « Sous-titres ». Leur piste est en haut de la timeline."),
+    ("Montage basé sur le texte", "Onglet « Paroles ». Le texte retiré reste barré : un clic le remet."),
     ("Objets graphiques essentiels", "Onglets « Éléments » pour les titres, « Modèles » pour les modèles prêts."),
     ("Proxies, rendu de la séquence", "Tout seul. Le trait vert de la règle montre ce qui est prêt."),
     ("Couleur Lumetri", "« Étalonnage », en haut : bases, roues, courbes, couleur visée, styles et finition."),

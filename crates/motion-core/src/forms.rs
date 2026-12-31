@@ -57,15 +57,15 @@ impl Forms {
         self.list.sort_by_key(|e| e.size);
     }
 
-    /// Les images clés du calque ont été décalées : celles des autres formats aussi.
-    pub(crate) fn shift(&mut self, dt: f64) {
+    /// Les images clés du calque ont changé d'instant : celles des autres formats aussi.
+    pub(crate) fn time(&mut self, f: &dyn Fn(f64) -> f64) {
         for e in &mut self.list {
-            e.place.pos.shift_keys(dt);
-            e.place.scale.shift_keys(dt);
-            e.place.rot.shift_keys(dt);
+            e.place.pos.time_keys(f);
+            e.place.scale.time_keys(f);
+            e.place.rot.time_keys(f);
             match &mut e.place.gauge {
-                Gauge::Shape { size, .. } | Gauge::Image { size, .. } => size.shift_keys(dt),
-                Gauge::Camera { path, .. } => path.shift_keys(dt),
+                Gauge::Shape { size, .. } | Gauge::Image { size, .. } => size.time_keys(f),
+                Gauge::Camera { path, .. } => path.time_keys(f),
                 _ => {}
             }
         }

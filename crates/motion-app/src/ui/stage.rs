@@ -1319,6 +1319,7 @@ pub fn layer_menu(app: &mut App, ui: &mut Ui) {
     if let Some(k) = take {
         if let Some(of) = asset {
             item("Sous-titres automatiques", &mut |a| a.caption_voice(Source::Video(of)));
+            item("Couper par le texte", &mut |a| a.open_words(Source::Video(of)));
         }
         item(if k.muted { "Remettre le son" } else { "Couper le son" }, &mut |a| {
             if let Some(k) = a.doc.layer_mut().and_then(|l| l.take_mut()) {

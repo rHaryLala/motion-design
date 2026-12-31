@@ -17,7 +17,8 @@ use crate::listen::Heard;
 use crate::model::Project;
 use crate::text;
 use cut::Word;
-use place::{Passage, Spot, TOUCH};
+pub(crate) use place::Passage;
+use place::{Spot, TOUCH};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -326,6 +327,11 @@ impl Project {
             }
         }
         out
+    }
+
+    /// Là où passe cette voix, dans l'ordre de la vidéo.
+    pub(crate) fn voice_passages(&self, of: Source) -> Vec<Passage> {
+        self.passages().into_iter().filter(|p| p.of == Some(of)).collect()
     }
 
     /// Partie d'une voix utilisée dans la vidéo, avec un peu de marge : rallonger un clip ne demande pas de réécouter.
@@ -791,6 +797,12 @@ fn find(text: &str, wanted: &str) -> Vec<Range<usize>> {
         }
     }
     out
+}
+
+/// Les textes à l'écran, pour les essais d'à côté.
+#[cfg(test)]
+pub(crate) fn list_for_tests(p: &Project) -> Vec<String> {
+    p.subtitles().into_iter().map(|s| s.text).collect()
 }
 
 #[cfg(test)]

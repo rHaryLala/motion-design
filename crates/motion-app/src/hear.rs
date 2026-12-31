@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::ui::library::Tab;
 use eframe::egui::Context;
 use motion_core::listen::{self, Heard, Job};
-use motion_core::{Audio, Kind, Source, Video};
+use motion_core::{Audio, Kind, Script, Source, Video};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -14,7 +14,7 @@ pub enum Voice {
     Film(Arc<Video>),
 }
 
-type Words = Result<Vec<Heard>, String>;
+type Words = Result<(Vec<Heard>, Script), String>;
 
 /// Une écoute en cours. L'abandonner l'arrête.
 pub struct Hearing {
@@ -35,7 +35,12 @@ impl Hearing {
                     None => "Cette vidéo n'a pas de son".into(),
                 }),
             };
-            _ = tx.send(sound.and_then(|a| listen::listen(&a, span, &own)));
+            let heard = |a: Arc<Audio>| {
+                let words = listen::listen(&a, span, &own)?;
+                let page = Script::write(&words, &a, span);
+                Ok((words, page))
+            };
+            _ = tx.send(sound.and_then(heard));
             ctx.request_repaint();
         });
         Hearing { job, words }
@@ -73,8 +78,17 @@ pub struct Speaker {
     pub done: bool,
 }
 
-/// Les voix qu'on est en train de sous-titrer.
+/// Ce qu'on fait des mots entendus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Goal {
+    Captions,
+    /// La page des paroles, pour monter la vidéo par son texte.
+    Words,
+}
+
+/// Les voix qu'on est en train d'écouter.
 pub struct Listening {
+    goal: Goal,
     pub now: Speaker,
     rest: Vec<Speaker>,
     ear: Hearing,
@@ -116,7 +130,19 @@ impl App {
     pub fn write_captions(&mut self, list: Vec<Speaker>) {
         self.outside();
         self.listening = None;
-        self.next_voice(list, 0);
+        self.next_voice(list, 0, Goal::Captions);
+    }
+
+    /// Écoute cette voix pour écrire sa page de paroles.
+    pub fn write_words(&mut self, of: Source) {
+        match self.speakers().into_iter().find(|s| s.of == of) {
+            Some(s) => {
+                self.outside();
+                self.listening = None;
+                self.next_voice(vec![s], 0, Goal::Words);
+            }
+            None => self.fail("On n'entend rien ici : il n'y a pas de voix à écouter"),
+        }
     }
 
     /// La seule voix visée, celle d'une vidéo ou d'un son.
@@ -127,9 +153,14 @@ impl App {
         }
     }
 
-    fn next_voice(&mut self, mut rest: Vec<Speaker>, written: usize) {
+    fn next_voice(&mut self, mut rest: Vec<Speaker>, mut written: usize, goal: Goal) {
         while !rest.is_empty() {
             let now = rest.remove(0);
+            // Déjà écoutée pour ses paroles : ses sous-titres s'écrivent tout de suite.
+            if goal == Goal::Captions && !now.done && let Some(s) = self.doc.project.whole_script(now.of).cloned() {
+                written += self.write_down(&now, &s.words(), written == 0);
+                continue;
+            }
             let p = &self.doc.project;
             let voice = match now.of {
                 Source::Video(id) => p.videos.get(&id).cloned().map(Voice::Film),
@@ -138,7 +169,7 @@ impl App {
             // La voix a pu être retirée pendant qu'on écoutait les autres.
             if let (Some(v), Some(span)) = (voice, p.voice_span(now.of)) {
                 let ear = Hearing::start(v, span, &self.ctx);
-                self.listening = Some(Listening { now, rest, ear, written });
+                self.listening = Some(Listening { goal, now, rest, ear, written });
                 return;
             }
         }
@@ -161,8 +192,8 @@ impl App {
             return;
         }
         let Some(words) = self.listening.as_ref().and_then(|l| l.ear.done()) else { return };
-        let Some(Listening { now, rest, written, .. }) = self.listening.take() else { return };
-        let words = match words {
+        let Some(Listening { goal, now, rest, written, .. }) = self.listening.take() else { return };
+        let (words, page) = match words {
             Ok(w) => w,
             Err(e) => return self.fail(e),
         };
@@ -171,23 +202,32 @@ impl App {
             if words.is_empty() {
                 self.fail(format!("Personne ne parle dans « {} », ou le bruit couvre la voix", now.name));
             } else {
-                self.doc.commit();
-                n = self.doc.project.caption_words(now.of, &words);
-                self.library.tab = Tab::Captions;
-                // Les réglages du style s'ouvrent, et l'image montre déjà un sous-titre : le premier de tous ceux qu'on vient d'écrire.
-                let all = self.doc.project.subtitles();
-                let ours = |id: u64| self.doc.project.captions.as_ref().and_then(|t| t.get(id)).is_some_and(|c| c.of == Some(now.of));
-                if let Some(s) = all.into_iter().find(|s| ours(s.id)).filter(|_| written == 0) {
-                    if !self.reading() {
-                        self.show_caption(&s);
-                    }
-                    self.doc.pick(&s);
+                self.doc.learn(now.of, page);
+                if goal == Goal::Captions {
+                    n = self.write_down(&now, &words, written == 0);
                 }
             }
         }
         if n > 0 || !rest.is_empty() {
-            self.next_voice(rest, written + n);
+            self.next_voice(rest, written + n, goal);
         }
+    }
+
+    /// Fait des sous-titres avec ces mots. `first` : les premiers qu'on écrit, l'un d'eux se montre.
+    fn write_down(&mut self, now: &Speaker, words: &[Heard], first: bool) -> usize {
+        self.doc.commit();
+        let n = self.doc.project.caption_words(now.of, words);
+        self.library.tab = Tab::Captions;
+        // Les réglages du style s'ouvrent, et l'image montre déjà un sous-titre : le premier de tous ceux qu'on vient d'écrire.
+        let all = self.doc.project.subtitles();
+        let ours = |id: u64| self.doc.project.captions.as_ref().and_then(|t| t.get(id)).is_some_and(|c| c.of == Some(now.of));
+        if let Some(s) = all.into_iter().find(|s| ours(s.id)).filter(|_| first) {
+            if !self.reading() {
+                self.show_caption(&s);
+            }
+            self.doc.pick(&s);
+        }
+        n
     }
 }
 
@@ -214,10 +254,11 @@ mod tests {
         let a = Arc::new(Audio::decode("voix", std::fs::read(at).unwrap()).unwrap());
         let h = Hearing::start(Voice::Sound(a.clone()), (0.0, a.duration()), &ctx);
         assert!(h.done().is_none());
-        let words = wait(&h).unwrap();
+        let (words, page) = wait(&h).unwrap();
+        assert_eq!(page.words().len(), words.len());
         assert!(words.len() > 5 && words.iter().all(|w| w.to <= a.duration() + 0.1));
         assert!((h.progress() - 1.0).abs() < 1e-6);
         let hush = Arc::new(Audio::decode("silence", motion_core::audio::wav(&vec![[0, 0]; 24_000], 8_000)).unwrap());
-        assert!(wait(&Hearing::start(Voice::Sound(hush), (0.0, 3.0), &ctx)).unwrap().is_empty());
+        assert!(wait(&Hearing::start(Voice::Sound(hush), (0.0, 3.0), &ctx)).unwrap().0.is_empty());
     }
 }

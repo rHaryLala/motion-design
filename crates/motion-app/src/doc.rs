@@ -1815,6 +1815,32 @@ impl Doc {
         lanes.into_iter().map(|l| l.0).collect()
     }
 
+    /// Les autres sons. Les morceaux d'un même fichier qui se suivent partagent une ligne : une voix coupée en reste une.
+    pub fn sound_lanes(&self) -> Vec<Vec<u64>> {
+        struct Lane {
+            audio: u64,
+            ids: Vec<u64>,
+            spans: Vec<(f64, f64)>,
+            last: f64,
+        }
+        let video = self.project.duration();
+        let mut lanes: Vec<Lane> = Vec::new();
+        for s in self.project.sounds.iter().filter(|s| s.cue.is_none()) {
+            let (a, b) = (s.start, s.end().min(video).max(s.start));
+            let free = |l: &&mut Lane| {
+                l.audio == s.audio && (a >= l.last - 1e-6 || l.spans.iter().all(|(x, y)| b <= x + 1e-6 || a >= y - 1e-6))
+            };
+            if let Some(l) = lanes.iter_mut().find(free) {
+                l.ids.push(s.id);
+                l.spans.push((a, b));
+                l.last = l.last.max(b);
+            } else {
+                lanes.push(Lane { audio: s.audio, ids: vec![s.id], spans: vec![(a, b)], last: b });
+            }
+        }
+        lanes.into_iter().map(|l| l.ids).collect()
+    }
+
     /// En boucle, un son dure jusqu'à la fin de la vidéo, même si elle s'allonge.
     pub fn loop_sound(&mut self, id: u64, on: bool) {
         let Some(total) = self.project.sounds.iter().find(|s| s.id == id).map(|s| self.sound_length(s)) else { return };
@@ -2929,6 +2955,21 @@ mod tests {
         let e = cue_on(&mut d, Sfx::Click, None, 0.2);
         d.add_sound(noise(1.0), None, 0.0);
         assert_eq!(d.cue_lanes(), [vec![a, b, e], vec![c]]);
+    }
+
+    /// Une voix coupée au couteau reste sur sa ligne ; un morceau posé par-dessus un autre a la sienne.
+    #[test]
+    fn the_pieces_of_a_sound_share_one_line() {
+        let mut d = doc();
+        d.project.scenes[0].duration = 20.0;
+        let mut one = |audio: u64, start: f64, len: f64| {
+            let mut s = Sound::new(d.project.new_id(), audio, &noise(1.0), start);
+            s.len = len;
+            d.project.sounds.push(s);
+            d.project.sounds.last().unwrap().id
+        };
+        let (a, music, b, c, over) = (one(7, 0.0, 2.0), one(8, 0.0, 9.0), one(7, 4.0, 2.0), one(7, 2.0, 2.0), one(7, 5.0, 3.0));
+        assert_eq!(d.sound_lanes(), [vec![a, b, c], vec![music], vec![over]]);
     }
 
     /// Une voix de dix secondes, un mot par demi-seconde.

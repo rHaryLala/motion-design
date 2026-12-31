@@ -1510,17 +1510,22 @@ impl Layer {
     }
 
     pub fn shift_keys(&mut self, dt: f64) {
-        self.forms.iter_mut().for_each(|f| f.shift(dt));
+        self.time_keys(&|t| t + dt);
+    }
+
+    /// Change l'instant de toutes les images clés. `f` garde leur ordre.
+    pub(crate) fn time_keys(&mut self, f: &dyn Fn(f64) -> f64) {
+        self.forms.iter_mut().for_each(|m| m.time(f));
         for prop in Prop::ALL {
             let p = self.props_mut();
-            with_prop!(p, prop, a => a.shift_keys(dt), ())
+            with_prop!(p, prop, a => a.time_keys(f), ())
         }
         if let Kind::Text(t) = &mut self.kind {
-            t.spoken.iter_mut().for_each(|t| *t += dt as f32);
+            t.spoken.iter_mut().for_each(|t| *t = f(*t as f64) as f32);
         }
         if let Kind::Camera(Rig { camera: Some(c), .. }) = &mut self.kind {
-            c.path.shift_keys(dt);
-            c.focus.iter_mut().for_each(|f| f.t += dt);
+            c.path.time_keys(f);
+            c.focus.iter_mut().for_each(|k| k.t = f(k.t));
         }
     }
 
@@ -2547,6 +2552,9 @@ pub struct Project {
     /// Voix améliorées : le réglage de chaque fichier son ou vidéo. Il vaut pour tous ses morceaux.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub care: BTreeMap<u64, Care>,
+    /// Ce qui est dit dans chaque fichier son ou vidéo déjà écouté, mot à mot.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scripts: BTreeMap<u64, Arc<crate::script::Script>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captions: Option<Track>,
     /// Couleur donnée au modèle entier.
@@ -2576,6 +2584,7 @@ impl PartialEq for Project {
             && self.sounds == o.sounds
             && self.audios.keys().eq(o.audios.keys())
             && self.care == o.care
+            && self.scripts == o.scripts
     }
 }
 
@@ -2711,6 +2720,7 @@ impl Project {
             audios: BTreeMap::new(),
             videos: BTreeMap::new(),
             care: BTreeMap::new(),
+            scripts: BTreeMap::new(),
             captions: None,
             tint: None,
             links: Vec::new(),
@@ -3101,6 +3111,8 @@ impl Project {
         }
         self.care.retain(|id, _| self.audios.contains_key(id) || self.videos.contains_key(id));
         self.care.values_mut().for_each(Care::sanitize);
+        self.scripts.retain(|id, _| self.audios.contains_key(id) || self.videos.contains_key(id));
+        self.scripts.values_mut().for_each(|s| Arc::make_mut(s).sanitize());
         self.sounds.retain(|s| self.audios.contains_key(&s.audio));
         self.sounds.iter_mut().for_each(Sound::sanitize);
         self.captions.iter_mut().for_each(Track::sanitize);

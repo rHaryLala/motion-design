@@ -28,6 +28,7 @@ mod theme;
 mod tie;
 mod track;
 mod ui;
+mod words;
 
 use eframe::egui::ViewportBuilder;
 

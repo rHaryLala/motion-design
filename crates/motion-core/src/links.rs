@@ -53,6 +53,20 @@ impl Project {
     }
 }
 
+/// Des groupes qui ont maintenant un clip en commun n'en font qu'un.
+pub(crate) fn merge_shared(all: &mut Vec<Vec<u64>>) {
+    let mut out: Vec<Vec<u64>> = Vec::new();
+    for mut g in std::mem::take(all) {
+        while let Some(i) = out.iter().position(|o| o.iter().any(|id| g.contains(id))) {
+            g.extend(out.remove(i));
+        }
+        g.sort_unstable();
+        g.dedup();
+        out.push(g);
+    }
+    *all = out;
+}
+
 #[cfg(test)]
 mod tests {
     use crate::model::{Aspect, Kind, Layer, Project, ShapeKind, ShapeProps};

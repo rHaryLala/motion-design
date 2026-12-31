@@ -30,8 +30,7 @@ const EMPTY: f32 = 34.0;
 
 /// Hauteur réservée en bas de la timeline.
 pub fn height(app: &App, room: f32) -> f32 {
-    let plain = app.doc.project.sounds.iter().filter(|s| s.cue.is_none()).count();
-    match plain + app.doc.cue_lanes().len() {
+    match app.doc.sound_lanes().len() + app.doc.cue_lanes().len() {
         0 => EMPTY,
         n => (n as f32 * ROW + 6.0).min((room * 0.55).max(ROW + 6.0)),
     }
@@ -59,13 +58,12 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, area: Rect, track: Rect, ax: Axis
         let mut ui = ui.new_child(UiBuilder::new().max_rect(area.shrink2(vec2(0.0, 3.0))));
         ScrollArea::vertical().id_salt("sons").auto_shrink([false, false]).show(&mut ui, |ui| {
             let lanes = app.doc.cue_lanes();
-            let plain = app.doc.project.sounds.iter().filter(|s| s.cue.is_none()).map(|s| s.id);
-            let ids: Vec<u64> = plain.collect();
+            let plain = app.doc.sound_lanes();
             for (i, l) in lanes.iter().enumerate() {
                 cues(app, ui, l, track, ax, i);
             }
-            for (i, id) in ids.into_iter().enumerate() {
-                row(app, ui, id, track, ax, i == 0 && lanes.is_empty());
+            for (i, ids) in plain.iter().enumerate() {
+                row(app, ui, ids, track, ax, i == 0 && lanes.is_empty());
             }
         });
     }
@@ -401,14 +399,18 @@ fn cue_panel(app: &mut App, ui: &mut Ui, s: &mut Sound) {
     }
 }
 
-fn row(app: &mut App, ui: &mut Ui, id: u64, track: Rect, ax: Axis, first: bool) {
+/// Un son, ou les morceaux d'un même son, sur une ligne.
+fn row(app: &mut App, ui: &mut Ui, ids: &[u64], track: Rect, ax: Axis, first: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    let Some(s) = app.doc.sound_mut(id).cloned() else { return };
-    net(app, ui, &s, r, ax);
+    let list: Vec<Sound> = app.doc.project.sounds.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
+    let Some(s) = list.first() else { return };
+    let id = s.id;
+    list.iter().for_each(|s| net(app, ui, s, r, ax));
     if !ui.is_rect_visible(r) {
         return;
     }
-    let on = app.doc.has(id);
+    let on = list.iter().any(|s| app.doc.has(s.id));
+    let silent = list.iter().all(|s| s.muted);
     let p = ui.painter().clone();
     if on {
         p.rect_filled(Rect::from_min_max(r.min + vec2(4.0, 1.0), pos2(track.right() + 6.0, r.bottom() - 1.0)), 6, Color32::from_rgb(0x2C, 0x2E, 0x22));
@@ -421,7 +423,7 @@ fn row(app: &mut App, ui: &mut Ui, id: u64, track: Rect, ax: Axis, first: bool) 
         b.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
         b.on_hover_text(tip).clicked()
     };
-    let (ic, c) = if s.muted { (Icon::SpeakerOff, LIME) } else { (Icon::Speaker, Color32::from_gray(96)) };
+    let (ic, c) = if silent { (Icon::SpeakerOff, LIME) } else { (Icon::Speaker, Color32::from_gray(96)) };
     let mute = button(ui, head.left() + 20.0, ic, "Couper ou remettre ce son", c);
     let more = first && button(ui, head.right() - 14.0, Icon::Plus, "Ajouter un autre son", WEAK);
     let grab = Rect::from_min_max(pos2(head.left() + 34.0, r.top()), pos2(head.right() - 28.0, r.bottom()));
@@ -430,7 +432,7 @@ fn row(app: &mut App, ui: &mut Ui, id: u64, track: Rect, ax: Axis, first: bool) 
         p.rect_filled(grab.shrink2(vec2(0.0, 2.0)), 6, CARD);
     }
     icon(&p, Rect::from_center_size(pos2(head.left() + 47.0, r.center().y), Vec2::splat(16.0)), Icon::Note, SOUND);
-    let c = match (s.muted, on) {
+    let c = match (silent, on) {
         (true, _) => Color32::from_gray(100),
         (_, true) => Color32::WHITE,
         _ => TEXT,
@@ -439,15 +441,20 @@ fn row(app: &mut App, ui: &mut Ui, id: u64, track: Rect, ax: Axis, first: bool) 
     p.with_clip_rect(text.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &s.name, FontId::proportional(12.5), c);
     name.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Son {}", s.name)));
     if name.clicked() && ui.input(|i| i.modifiers.shift || i.modifiers.command) {
-        app.doc.toggle(id);
+        ids.iter().for_each(|id| app.doc.toggle(*id));
     } else if name.clicked() || name.secondary_clicked() && !on {
         app.doc.choose(Some(id));
+        if ids.len() > 1 {
+            app.doc.choose_many(ids.to_vec());
+        }
     }
     name.context_menu(|ui| menu(app, ui, id));
     blank(app, ui, r, track, ax, ("son vide", id));
-    clip(app, ui, &s, r, track, ax, on);
-    if mute && let Some(s) = app.doc.sound_mut(id) {
-        s.muted = !s.muted;
+    for s in &list {
+        clip(app, ui, s, r, track, ax, app.doc.has(s.id));
+    }
+    if mute {
+        app.doc.project.sounds.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.muted = !silent);
     }
     if more {
         app.ask_sound(None);
@@ -471,6 +478,10 @@ fn menu(app: &mut App, ui: &mut Ui, id: u64) {
     }
     if cue.is_none() && let Some(of) = app.doc.sound().map(|s| s.audio) && ui.button(care::offer(app, of)).clicked() {
         care::toggle(app, of);
+        ui.close();
+    }
+    if cue.is_none() && let Some(of) = app.doc.sound().map(|s| s.audio) && ui.button("Couper par le texte").clicked() {
+        app.open_words(Source::Sound(of));
         ui.close();
     }
     let spoken = app.doc.sound().is_some_and(|s| s.voice);
@@ -595,9 +606,10 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
         let len = end - s.start;
         new.start = stick(v, len, snap).unwrap_or(v).within(0.0, (video - MIN_SOUND).max(0.0));
     }
-    // Un bord hors de l'écran n'a pas de poignée.
-    let edge = |x: f32| Rect::from_center_size(pos2(x, r.center().y), vec2(10.0, ROW)).intersect(zone);
-    let left = ui.interact(edge(bar.left()), k_left, sense);
+    // Un bord hors de l'écran, ou d'une barre minuscule, n'a pas de poignée. Contre un voisin, chacun garde la sienne.
+    let wide = bar.width() > 34.0;
+    let edge = |x: f32| if wide { Rect::from_center_size(pos2(x, r.center().y), vec2(10.0, ROW)).intersect(zone) } else { Rect::NOTHING };
+    let left = ui.interact(edge(bar.left() + 3.0), k_left, sense);
     if body.double_clicked() && let Some(at) = body.interact_pointer_pos() {
         let f = app.frame_len();
         let t = ((ax.t(at.x) / f).round() * f - s.start).within(0.0, end - s.start);
@@ -608,7 +620,7 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
         let v = origin(ui, &left, s.start) + moved(&left);
         new.trim_start(snap(v).unwrap_or(v), total);
     }
-    let right = ui.interact(edge(bar.right()), k_right, sense);
+    let right = ui.interact(edge(bar.right() - 3.0), k_right, sense);
     if right.dragged() {
         let v = origin(ui, &right, end) + moved(&right);
         let v = snap(v).unwrap_or(v);
@@ -633,9 +645,10 @@ fn clip(app: &mut App, ui: &mut Ui, s: &Sound, r: Rect, track: Rect, ax: Axis, o
     let points = level(app, ui, &p, s, &dip, bar, seen, ax, on, &mut new);
     let knob = |x: f32, k: Id, tip: &str| {
         let q = Rect::from_center_size(pos2(x, bar.top() + 5.0), vec2(13.0, 13.0)).intersect(zone);
+        let q = if wide { q } else { Rect::NOTHING };
         let k = ui.interact(q, k, sense);
         let hot = k.hovered() || k.dragged();
-        if on || hot || body.hovered() {
+        if wide && (on || hot || body.hovered()) {
             p.circle(pos2(x, bar.top() + 2.0), if hot { 5.0 } else { 3.5 }, Color32::WHITE, Stroke::new(1.0, DARK));
         }
         k.on_hover_cursor(CursorIcon::ResizeHorizontal).on_hover_text(tip)

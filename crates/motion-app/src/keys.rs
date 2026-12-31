@@ -186,6 +186,9 @@ impl App {
                 false
             });
         });
+        if busy {
+            crate::ui::field::whole_words(ctx);
+        }
         let free = !menu && !ctx.input(|i| i.pointer.any_down());
         for d in todo {
             if free {
@@ -254,7 +257,10 @@ impl App {
                 self.seek(self.time);
             }
             Do::Duplicate => self.doc.duplicate(),
+            // Des mots choisis dans la page des paroles, et rien dans la timeline.
+            Do::Delete if self.words_held() => _ = self.drop_words(),
             Do::Delete => self.doc.delete(self.time),
+            Do::Leave if self.words_held() => (self.words.sel, self.words.hush) = (None, None),
             Do::Leave => {
                 let blade = std::mem::take(&mut self.timeline.blade) | std::mem::take(&mut self.timeline.after);
                 let star = self.stage.star.take().map(|s| s.0);

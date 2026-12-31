@@ -4,7 +4,7 @@
 use crate::app::App;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{Context, Id, Pos2, Popup, vec2, PopupCloseBehavior, SetOpenCommand, ViewportCommand};
+use eframe::egui::{Context, Event, Id, Key, Modifiers, Pos2, Popup, vec2, PopupCloseBehavior, SetOpenCommand, ViewportCommand};
 
 /// Champ visé, et la partie du texte qui y était choisie.
 #[derive(Clone, Copy)]
@@ -97,4 +97,60 @@ fn run(ctx: &Context, f: Aimed, what: What) {
         What::All => {}
     }
     ctx.request_repaint();
+}
+
+/// « Effacer le mot suivant » se fait en deux gestes : choisir ce mot, puis l'effacer. D'un seul, egui ferme le logiciel
+/// à la fin d'un texte arabe ou hébreu, dont il compte une lettre de trop.
+pub fn whole_words(ctx: &Context) {
+    let Some(state) = ctx.memory(|m| m.focused()).and_then(|id| TextEditState::load(ctx, id)) else { return };
+    if state.cursor.char_range().is_some_and(|r| !r.is_empty()) {
+        return;
+    }
+    ctx.input_mut(|i| {
+        let word = |e: &Event| matches!(e, Event::Key { key: Key::Delete, pressed: true, modifiers: m, .. } if (m.alt || m.ctrl) && !m.mac_cmd && !m.shift);
+        let Some(at) = i.events.iter().position(word) else { return };
+        let Event::Key { modifiers, .. } = i.events[at] else { return };
+        let press = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        i.events[at] = press(Key::Delete, Modifiers::NONE);
+        i.events.insert(at, press(Key::ArrowRight, modifiers | Modifiers::SHIFT));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::*;
+
+    /// Ce qui reste d'un texte quand on efface le mot suivant, curseur posé à `at`.
+    fn after(text: &str, at: usize) -> String {
+        let ctx = Context::default();
+        crate::theme::setup(&ctx);
+        let (mut s, id) = (text.to_string(), Id::unique("champ"));
+        for k in 0..3 {
+            let events = if k == 2 {
+                vec![Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::CTRL }]
+            } else {
+                vec![]
+            };
+            let _ = ctx.run_ui(RawInput { events, focused: true, ..Default::default() }, |ui| {
+                super::whole_words(ui.ctx());
+                let mut out = TextEdit::singleline(&mut s).id(id).show(ui);
+                if k == 0 {
+                    ui.memory_mut(|m| m.request_focus(id));
+                    let end = out.galley.end().index.0;
+                    out.state.cursor.set_char_range(Some(text::CCursorRange::one(text::CCursor::new(at.min(end)))));
+                    out.state.store(ui.ctx(), id);
+                }
+            });
+        }
+        s
+    }
+
+    #[test]
+    fn the_next_word_goes_and_the_end_of_an_arabic_text_is_safe() {
+        assert_eq!(after("bonjour à tous", 0), " à tous");
+        assert_eq!(after("bonjour à tous", 10), "bonjour à ");
+        for t in ["مم", "٣-", "\u{200F}م", "fin"] {
+            assert_eq!(after(t, 99), t);
+        }
+    }
 }

@@ -2,6 +2,14 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.20.0
+
+- Couper une vidéo par son texte : l'onglet « Paroles » écrit tout ce qui est dit, en français ou en anglais, sans internet. Glisse sur une phrase, puis Suppr : elle quitte la vidéo, et l'image, le son et les sous-titres se rapprochent
+- Rien n'est perdu : un passage retiré reste barré dans le texte, et un clic le remet à sa place
+- « Enlever les silences » les montre d'abord en rouge, avec le temps gagné. Une musique ou un titre n'est jamais coupé en deux : il raccourcit
+- Un son coupé en morceaux garde une seule ligne dans la timeline
+- Correction : effacer un mot à la fin d'un texte arabe ou hébreu fermait le logiciel
+
 ## 1.19.0
 
 - Un nouveau style de sous-titres, « Mots empilés », comme dans les vidéos verticales : des lignes serrées de tailles différentes, un mot fort en jaune lumineux, et chaque mot qui arrive quand il est dit

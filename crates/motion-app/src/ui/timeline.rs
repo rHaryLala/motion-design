@@ -236,6 +236,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     sounds::lane(app, ui, low, track, ax);
     app.timeline.zones = Some(Zones { ax, track, tracks: body, foot, grid, sounds: low });
 
+    // Ce que la page des paroles s'apprête à retirer.
+    for [a, b] in app.doomed() {
+        let r = Rect::from_x_y_ranges(Rangef::new(ax.x(a), ax.x(b)), Rangef::new(all.top() + 12.0, all.bottom())).intersect(Rect::from_x_y_ranges(track.x_range(), all.y_range()));
+        if r.width() > 0.0 {
+            ui.painter().rect_filled(r, 0, REC.gamma_multiply(0.28));
+        }
+    }
+
     // Tête de lecture.
     let x = ax.x(app.time);
     if track.x_range().expand(2.0).contains(x) {

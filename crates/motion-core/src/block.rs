@@ -392,6 +392,7 @@ impl Project {
         }
         self.videos.extend(inner.videos.iter().map(|(id, v)| (*id, v.clone())));
         self.care.clone_from(&inner.care);
+        self.scripts.extend(inner.scripts.iter().map(|(id, s)| (*id, s.clone())));
         self.name.clone_from(&inner.name);
         self.next_id = self.next_id.max(inner.next_id);
         let layers = inner.folded();

@@ -122,6 +122,53 @@ impl Monkey {
             self.past.push(format!("son de {long} s"));
             self.app.doc.add_sound(a, None, 0.0);
         }
+        if self.dice.up_to(2) == 0 {
+            self.talk();
+        }
+    }
+
+    /// Un texte inventé sur une vidéo ou un son du projet, ouvert dans « Paroles ».
+    fn talk(&mut self) {
+        use motion_core::script::{Bit, Kind, Script};
+        use motion_core::Source;
+        let p = &self.app.doc.project;
+        let all: Vec<Source> = p.videos.keys().map(|v| Source::Video(*v)).chain(p.audios.keys().map(|a| Source::Sound(*a))).collect();
+        if all.is_empty() {
+            return;
+        }
+        let of = self.dice.one(&all);
+        let (mut bits, mut from) = (Vec::new(), 0.0);
+        while from < 12.0 {
+            let kind = self.dice.one(&[Kind::Word, Kind::Word, Kind::Word, Kind::Hush, Kind::Noise]);
+            let to = from + 0.02 + self.dice.unit() as f64 * 0.9;
+            let text = if kind == Kind::Word { self.dice.one(&["oui", "Zurcher.", "été", "anticonstitutionnellement-long-mot-sans-fin", "là ?"]) } else { "" };
+            bits.push(Bit { kind, text: text.into(), from, to, said: [from, to] });
+            from = to;
+        }
+        self.past.push(format!("paroles {of:?}"));
+        self.app.doc.learn(of, Script { span: [0.0, from], bits });
+        self.app.open_words(of);
+    }
+
+    /// Retire ou remet des mots, sans passer par la souris.
+    fn cut_words(&mut self) {
+        let Some(of) = self.app.doc.project.scripts.keys().next().copied() else { return self.talk() };
+        let of = if self.app.doc.project.videos.contains_key(&of) { motion_core::Source::Video(of) } else { motion_core::Source::Sound(of) };
+        self.app.outside();
+        let Some(page) = crate::words::Page::new(&self.app.doc.project, of) else { return };
+        let (heard, gone): (Vec<usize>, Vec<usize>) = (0..page.times.len()).partition(|i| page.heard(*i));
+        let back = self.dice.up_to(3) == 0;
+        let mut which = if back { gone } else { heard };
+        let from = self.dice.up_to(which.len());
+        which.drain(..from);
+        which.truncate(1 + self.dice.up_to(9));
+        self.past.push(format!("{} {which:?} de {of:?}", if back { "remet" } else { "retire" }));
+        if which.is_empty() {
+        } else if back {
+            self.app.restore_page(&page, &which);
+        } else {
+            self.app.cut_page(&page, &which);
+        }
     }
 
     pub fn show(&mut self, mut events: Vec<Event>, modifiers: Modifiers) {
@@ -205,6 +252,10 @@ impl Monkey {
                     self.app.model_ready(p, crate::own::To::Here(t));
                     self.app.dialog = crate::app::Dialog::None;
                 }
+                self.show(vec![], held);
+            }
+            _ if self.dice.up_to(3) == 0 => {
+                self.cut_words();
                 self.show(vec![], held);
             }
             _ if self.dice.up_to(3) == 0 => {

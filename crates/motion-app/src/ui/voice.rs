@@ -239,7 +239,7 @@ pub fn show(app: &mut App, ctx: &Context) {
         s.job = None;
         match words {
             Ok(w) => {
-                s.heard = Some(w);
+                s.heard = Some(w.0);
                 taps = s.heard(then);
             }
             Err(e) => s.notice = Some(e),
