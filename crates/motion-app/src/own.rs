@@ -110,8 +110,11 @@ fn write(dir: &Path, name: &str, mut p: Project) -> Result<(PathBuf, Project), S
     let draft = dir.join(format!("{}.part", file_name(name)));
     std::fs::write(&draft, p.to_json()?).map_err(bad)?;
     std::fs::rename(&draft, &to).map_err(bad)?;
-    if let Some(old) = old.filter(|o| *o != to && !same_file(o, &to)) {
-        _ = std::fs::remove_file(old);
+    // Sur Mac, « invité » et « INVITÉ » sont le même fichier, qui garde son ancien nom : on le renomme.
+    match old.filter(|o| *o != to) {
+        Some(old) if same_file(&old, &to) => _ = std::fs::rename(old, &to),
+        Some(old) => _ = std::fs::remove_file(old),
+        None => {}
     }
     Ok((to, to_show(p)))
 }
