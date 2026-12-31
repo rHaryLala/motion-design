@@ -808,6 +808,9 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             });
         }
     });
+    if look.style == Style::Stack {
+        section(ui, "Mots forts", |ui| strong_words(app, ui, &s));
+    }
     section(ui, "Écriture", |ui| {
         face(ui, &mut look.font, &mut look.weight);
         if num(ui, "Taille", &mut look.size, 2.0..=25.0, 100.0, " %") {
@@ -817,6 +820,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         match look.style {
             Style::Color => color_row(ui, "Mot dit", &mut look.accent, &sw),
             Style::Frame => color_row(ui, "Cadre", &mut look.accent, &sw),
+            Style::Stack => color_row(ui, "Mot fort", &mut look.accent, &sw),
             _ => {}
         }
         switch(ui, "Majuscules", &mut look.caps);
@@ -864,6 +868,33 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Les mots de ce sous-titre : un clic met en valeur ou rend ordinaire.
+fn strong_words(app: &mut App, ui: &mut Ui, s: &Shown) {
+    let on = s.strong_words();
+    let mut flip = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        for (i, w) in words(&s.text).into_iter().enumerate() {
+            let lit = on.get(i) == Some(&true);
+            let b = Button::new(RichText::new(w).color(if lit { Color32::BLACK } else { TEXT })).fill(if lit { LIME } else { CARD });
+            let tip = if lit { "Le rendre ordinaire" } else { "Le mettre en valeur" };
+            let b = ui.add(b).on_hover_text(tip);
+            b.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, lit, w));
+            if b.clicked() {
+                flip = Some(i);
+            }
+        }
+    });
+    if let Some(i) = flip {
+        app.doc.project.toggle_strong(s.id, s.piece, i);
+    }
+    if s.strong.is_none() {
+        ui.label(weak("Le logiciel a choisi. Clique sur un mot pour changer."));
+    } else if ui.button("Laisser le logiciel choisir").clicked() {
+        app.doc.project.free_strong(s.id);
+    }
+}
+
 /// Passe à un autre style. Une place choisie à la main est gardée.
 fn turn(old: &Look, style: Style, w: u32, h: u32) -> Look {
     let (was, new) = (Look::new(old.style, w, h), Look::new(style, w, h));
@@ -878,7 +909,7 @@ fn card(app: &mut App, ui: &mut Ui, style: Style, on: bool, size: Vec2) -> bool 
     let p = ui.painter();
     p.rect_filled(img, 6, CARD);
     let px = (size.x * app.ppp).round() as u32;
-    if let Some(t) = app.thumbs.get(&app.engine, &format!("sous-titre:{style:?}:{px}"), || (Arc::new(sample(style)), 0.95, px)) {
+    if let Some(t) = app.thumbs.get(&app.engine, &format!("sous-titre:{style:?}:{px}"), || (Arc::new(sample(style)), moment(style), px)) {
         p.image(t.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
     super::home::round_corners(p, img, 6.0, PANEL);
@@ -892,13 +923,18 @@ fn card(app: &mut App, ui: &mut Ui, style: Style, on: bool, size: Vec2) -> bool 
     resp.clicked()
 }
 
+/// Quand prendre l'exemple : les mots empilés se montrent tous dits.
+fn moment(style: Style) -> f64 {
+    if style == Style::Stack { 1.8 } else { 0.95 }
+}
+
 /// Petite image d'exemple : trois mots, dont le deuxième est en train d'être dit.
 fn sample(style: Style) -> Project {
     let mut p = Project::empty("", 640, 320);
     let sky = Fill::linear(Color::hex(0x6F8FA8), Color::hex(0x2F4A3C), 90.0);
     p.scenes.push(Scene::new(1, "", 3.0, sky));
     let look = Look::new(style, 1920, 1080);
-    let big = if style == Style::Single { 0.3 } else if style.follows() { 0.2 } else { 0.14 };
+    let big = if style == Style::Single { 0.3 } else if style == Style::Stack { 0.24 } else if style.follows() { 0.2 } else { 0.14 };
     let mut t = Track::new(640, 320);
     t.look = Look { size: big, x: 0.5, y: 0.5, width: 0.94, rows: 2, ..look };
     p.captions = Some(t);
@@ -955,7 +991,7 @@ mod tests {
         use motion_core::render::{Options, render};
         let light = |s: Style| {
             let p = sample(s);
-            let img = render(&p, 0.95, &Options::fit(&p, 160));
+            let img = render(&p, moment(s), &Options::fit(&p, 160));
             img.pixels().iter().filter(|c| c.red() > 235 && c.green() > 200).count()
         };
         assert!(Style::ALL.iter().all(|s| light(*s) > 60), "{:?}", Style::ALL.map(light));

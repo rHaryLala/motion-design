@@ -1,6 +1,6 @@
 //! Dessiner les sous-titres, à la même place et avec le même aspect à toutes les tailles d'image.
 
-use super::{Look, Shown, Style, cut};
+use super::{Look, Shown, Style, cut, stack};
 use crate::Ease;
 use crate::geom::Box2;
 use crate::model::*;
@@ -25,7 +25,7 @@ struct Block {
 }
 
 /// Un mot tel qu'il s'écrit : sans point ni virgule quand le style n'en veut pas.
-fn shape(look: &Look, w: &str) -> String {
+pub(super) fn shape(look: &Look, w: &str) -> String {
     let bare = w.trim_end_matches(['.', ',', ';', ':', '…', '\u{a0}']);
     if look.signs || bare.is_empty() { w.into() } else { bare.into() }
 }
@@ -107,7 +107,8 @@ fn compose(p: &Project, look: &Look, s: &Shown, t: f64) -> Option<Block> {
 pub fn area(p: &Project, t: f64) -> Option<(Shown, Box2)> {
     p.captions.as_ref().filter(|c| c.shown)?;
     let s = p.subtitle_at(t)?;
-    let area = compose(p, p.look_of(s.id)?, &s, t)?.area;
+    let look = p.look_of(s.id)?;
+    let area = if look.style == Style::Stack { stack::compose(p, look, &s, t)?.area } else { compose(p, look, &s, t)?.area };
     Some((s, area))
 }
 
@@ -122,6 +123,13 @@ pub(crate) fn draw(dst: &mut Pixmap, p: &Project, t: f64, k: f32) {
     }
     let Some(s) = p.subtitle_at(t) else { return };
     let Some(look) = p.look_of(s.id) else { return };
+    if look.style == Style::Stack {
+        if let Some(b) = stack::compose(p, look, &s, t) {
+            let alpha = if s.joined[1] { 1.0 } else { part(s.end, t, 0.14) };
+            stack::draw(dst, p, look, &b, t, alpha, k);
+        }
+        return;
+    }
     let Some(b) = compose(p, look, &s, t) else { return };
     let em = b.em;
 
@@ -285,7 +293,7 @@ mod tests {
     fn captions_are_read_on_any_background() {
         for style in Style::ALL {
             for back in [Color::WHITE, Color::BLACK, Color::hex(0x808080)] {
-                let p = page(style, "Bonjour", back, Aspect::Wide);
+                let p = page(style, "Nous avançons", back, Aspect::Wide);
                 let o = Options::fit(&p, 1280);
                 let pm = render(&p, 2.0, &o);
                 let (_, a) = area(&p, 2.0).unwrap();

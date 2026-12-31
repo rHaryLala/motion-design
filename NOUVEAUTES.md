@@ -2,6 +2,11 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.19.0
+
+- Un nouveau style de sous-titres, « Mots empilés », comme dans les vidéos verticales : des lignes serrées de tailles différentes, un mot fort en jaune lumineux, et chaque mot qui arrive quand il est dit
+- Le logiciel choisit le mot fort de chaque sous-titre. Pour le changer, clique sur un autre mot dans « Mots forts », à droite
+
 ## 1.18.0
 
 - 73 bruitages plus riches : les souffles ont du corps, traversent de gauche à droite et finissent en douceur ; les impacts frappent net et s'entendent aussi sur un téléphone ; les montées et les aspirations tendent davantage. Les projets déjà enregistrés gardent leurs sons

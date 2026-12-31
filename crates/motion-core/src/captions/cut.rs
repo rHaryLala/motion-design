@@ -42,6 +42,11 @@ fn bare(w: &str) -> String {
     w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
 }
 
+/// Vrai pour un petit mot qui ne dit rien tout seul.
+pub(super) fn weak(w: &str) -> bool {
+    WEAK.contains(&format!(" {} ", bare(w)))
+}
+
 pub(super) fn ends(w: &str) -> bool {
     w.trim_end_matches(['»', '”', '"', ')', '\u{a0}', ' ']).ends_with(['.', '!', '?', '…'])
 }

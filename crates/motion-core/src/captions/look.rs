@@ -18,10 +18,12 @@ pub enum Style {
     Frame,
     /// Sur une bande sombre.
     Band,
+    /// Des lignes serrées de tailles différentes, le mot fort en couleur : comme dans les vidéos verticales.
+    Stack,
 }
 
 impl Style {
-    pub const ALL: [Style; 5] = [Style::Film, Style::Color, Style::Single, Style::Frame, Style::Band];
+    pub const ALL: [Style; 6] = [Style::Film, Style::Stack, Style::Color, Style::Single, Style::Frame, Style::Band];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -30,12 +32,13 @@ impl Style {
             Style::Single => "Un mot à la fois",
             Style::Frame => "Mot encadré",
             Style::Band => "Classique",
+            Style::Stack => "Mots empilés",
         }
     }
 
     /// Vrai si le style suit chaque mot dit.
     pub fn follows(self) -> bool {
-        matches!(self, Style::Color | Style::Single | Style::Frame)
+        matches!(self, Style::Color | Style::Single | Style::Frame | Style::Stack)
     }
 }
 
@@ -118,6 +121,18 @@ impl Look {
             Style::Color => Look { caps: true, ..base },
             Style::Single => Look { size: 0.17, rows: 1, outline: 0.1, ..base },
             Style::Frame => Look { accent: Color::hex(0x232E65), ..base },
+            Style::Stack => Look {
+                font: "Inter Tight".into(),
+                size: 0.14,
+                caps: true,
+                outline: 0.0,
+                shadow: 0.8,
+                // Sous le visage, au-dessus des boutons des réseaux.
+                y: if tall { 0.68 } else { 0.88 },
+                width: if tall { 0.84 } else { 0.5 },
+                rows: 3,
+                ..base
+            },
             Style::Band => Look {
                 font: "Inter".into(),
                 weight: 600,
@@ -176,6 +191,7 @@ impl Look {
             Style::Color | Style::Single => 1.36,
             Style::Frame => 1.52,
             Style::Band => 1.5,
+            Style::Stack => 1.0,
         }
     }
 
@@ -183,6 +199,9 @@ impl Look {
     pub(super) fn props(&self, p: &Project, text: String) -> TextProps {
         let mut t = TextProps::new("", &self.font, self.weight, self.em(p));
         (t.text, t.caps, t.align, t.line_height) = (text, self.caps, Align::Center, self.step());
+        if self.style == Style::Stack {
+            t.tracking = -28.0;
+        }
         t.fit = self.room_width(p);
         t
     }
@@ -203,6 +222,7 @@ impl Look {
             Style::Film | Style::Band => (0, self.rows as usize, self.room_width(p)),
             Style::Color | Style::Frame => (if self.rows > 1 { 4 } else { 5 }, self.rows as usize, self.room_width(p)),
             Style::Single => (4, 1, f32::MAX),
+            Style::Stack => (super::stack::TOGETHER, 4, self.room_width(p)),
         };
         Room { words, rows, width, space }
     }

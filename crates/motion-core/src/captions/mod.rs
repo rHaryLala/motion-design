@@ -5,6 +5,7 @@ mod cut;
 mod draw;
 mod look;
 mod place;
+mod stack;
 
 use crate::Within;
 pub use draw::area;
@@ -66,6 +67,9 @@ pub struct Caption {
     /// Apparence propre à ce sous-titre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// Mots mis en valeur, choisis à la main. Rien : le logiciel choisit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strong: Option<Vec<String>>,
 }
 
 /// Un sous-titre tel qu'il passe dans la vidéo.
@@ -81,6 +85,8 @@ pub struct Shown {
     pub said: Vec<[f64; 2]>,
     /// Vrai s'il touche celui d'avant, celui d'après.
     pub joined: [bool; 2],
+    /// Mots mis en valeur, choisis à la main.
+    pub strong: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,6 +313,7 @@ impl Project {
                 i > 0 && s.start - spots[i - 1].end < TOUCH,
                 spots.get(i + 1).is_some_and(|n| n.start - s.end < TOUCH),
             ],
+            strong: c.strong.clone(),
         }
     }
 
@@ -366,7 +373,7 @@ impl Project {
             let part = &words[r];
             let text = part.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
             let said = align(&text, part);
-            out.push(Caption { id, text, from, to: to.max(from + LEAST), of: Some(of), said, look: None });
+            out.push(Caption { id, text, from, to: to.max(from + LEAST), of: Some(of), said, look: None, strong: None });
         }
         out
     }
@@ -378,6 +385,8 @@ impl Project {
         let look = track.look.clone();
         let mut items = std::mem::take(&mut track.items);
         items.sort_by(|a, b| a.from.total_cmp(&b.from));
+        // Les mots mis en valeur à la main le restent dans le nouveau découpage.
+        let strong: HashMap<u64, Vec<String>> = items.iter().filter_map(|c| Some((c.id, c.strong.clone()?))).collect();
         let mut out = Vec::new();
         let mut open: Vec<(Source, Vec<Heard>, Vec<u64>)> = Vec::new();
         let mut done = Vec::new();
@@ -401,7 +410,21 @@ impl Project {
         }
         done.extend(open);
         for (of, words, ids) in done {
-            out.extend(self.compose(of, &look, &words, &ids));
+            let mut from = 0;
+            for mut c in self.compose(of, &look, &words, &ids) {
+                let n = c.said.len();
+                let was = ids.iter().skip(from).take(n).zip(words.iter().skip(from));
+                let kept = was.filter_map(|(id, w)| Some((strong.get(id)?, plain(&w.text))));
+                let list: Vec<(bool, String)> = kept.map(|(l, w)| (l.contains(&w), w)).collect();
+                if !list.is_empty() {
+                    let chosen: Vec<String> = list.iter().filter(|l| l.0).map(|l| l.1.clone()).collect();
+                    // « Aucun » ne vaut que si tout le bloc vient de sous-titres sans mot fort.
+                    let none = list.len() == n && ids[from..from + n].iter().all(|id| strong[id].is_empty());
+                    c.strong = if chosen.is_empty() && !none { None } else { Some(chosen) };
+                }
+                from += n;
+                out.push(c);
+            }
         }
         self.captions.as_mut().expect("une piste").items = out;
     }
@@ -475,6 +498,7 @@ impl Project {
             let id = self.new_id();
             new.push(take(&c, id, words.end..all, to, c.to));
         }
+        new.iter_mut().for_each(Caption::keep_strong);
         self.captions.as_mut()?.items.splice(k..=k, new);
         let (_, spots, _) = self.spot(id, 0)?;
         let items = &self.captions.as_ref()?.items;
@@ -573,6 +597,8 @@ impl Project {
         let mut b = Caption { id: new, text: part(&c.text, &(k..n)).to_string(), from: u, ..c.clone() };
         b.said = c.said.split_off(k);
         (c.text, c.to) = (part(&c.text, &(0..k)).to_string(), u);
+        c.keep_strong();
+        b.keep_strong();
         track.items.insert(s.item + 1, b);
         track.arranged = true;
         Some(new)
@@ -604,6 +630,9 @@ impl Project {
         let c = &mut track.items[a.item];
         c.text = [c.text.trim_end(), other.text.trim_start()].join(" ").trim().to_string();
         c.said.extend(other.said);
+        if let Some(more) = other.strong {
+            c.strong.get_or_insert_default().extend(more);
+        }
         c.to = end.max(c.from + LEAST);
         if c.said.len() != text::words(&c.text).len() {
             c.said = spread(&text::words(&c.text), c.from, c.to);
@@ -660,7 +689,7 @@ impl Project {
         let (w, h) = (self.width, self.height);
         let track = self.captions.get_or_insert_with(|| Track::new(w, h));
         track.shown = true;
-        track.items.push(Caption { id, text: String::new(), from, to, of, said: Vec::new(), look: None });
+        track.items.push(Caption { id, text: String::new(), from, to, of, said: Vec::new(), look: None, strong: None });
         Some(id)
     }
 
@@ -715,6 +744,7 @@ impl Caption {
             self.said = said;
         }
         self.text = new.to_string();
+        self.keep_strong();
     }
 }
 

@@ -1,4 +1,4 @@
-//! Outil de contrôle : une voix écoutée, puis ses sous-titres dans les cinq styles, sur de vraies photos.
+//! Outil de contrôle : une voix écoutée, puis ses sous-titres dans les six styles, sur de vraies photos.
 //!
 //!     cargo run --release --example soustitres -- voix.m4a tall planche.png 5 300
 //!     cargo run --release --example soustitres -- voix.m4a wide video.mp4 1
@@ -59,7 +59,7 @@ fn main() {
     let cols = num(3, 5);
     let o = Options::fit(&p, num(4, 300));
     let (tw, th) = (o.width + 6, o.height + 6);
-    let mut sheet = tiny_skia::Pixmap::new(tw * cols, th * 5).unwrap();
+    let mut sheet = tiny_skia::Pixmap::new(tw * cols, th * Style::ALL.len() as u32).unwrap();
     sheet.fill(tiny_skia::Color::from_rgba8(90, 90, 100, 255));
     for (r, style) in Style::ALL.into_iter().enumerate() {
         p.restyle(Look::new(style, p.width, p.height));

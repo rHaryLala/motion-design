@@ -212,7 +212,7 @@ mod tests {
         let id = p.new_id();
         let mut track = Track::new(1920, 1080);
         let one = crate::captions::Caption {
-            id, text: "Bonjour".into(), from: 0.2, to: 0.6, of: Some(Source::Video(asset)), said: vec![[0.2, 0.6]], look: None,
+            id, text: "Bonjour".into(), from: 0.2, to: 0.6, of: Some(Source::Video(asset)), said: vec![[0.2, 0.6]], look: None, strong: None,
         };
         track.items.push(one);
         p.captions = Some(track);

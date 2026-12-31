@@ -316,7 +316,9 @@ En français et en anglais ; la langue est reconnue toute seule. Rien ne part su
 Entrée passe au suivant. Le bouton aux deux flèches corrige partout un nom mal écrit.
 Dans la timeline, chaque sous-titre est un bloc : tire ses bords, glisse-le, coupe-le avec la lame.
 « Fusionner » le réunit avec le suivant. « + » en ajoute un, écrit à la main.
-À droite : cinq styles, la police, la taille, la couleur, la place ; pour tous, ou « Seulement celui-ci ».
+À droite : six styles, la police, la taille, la couleur, la place ; pour tous, ou « Seulement celui-ci ».
+« Mots empilés » est fait pour les vidéos verticales : le mot fort est en jaune. Clique sur un mot dans « Mots
+forts » pour en choisir un autre, ou plusieurs.
 Tu peux aussi le tirer directement dans l'image.
 Si tu déplaces, coupes ou ralentis la vidéo, ses sous-titres la suivent.
 Relis toujours avant de publier : le logiciel se trompe sur les noms propres, et davantage quand il y a du bruit,
