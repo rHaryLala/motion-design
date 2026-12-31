@@ -165,6 +165,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if blank_card(ui) {
                     chosen = Some(Project::fresh(app.home.aspect));
                 }
+                if offer_card(ui, Icon::Film, "Montage automatique", "Tes vidéos sur ta musique") {
+                    super::montage::open(app);
+                }
             });
 
             if !app.home.recents.is_empty() {
@@ -243,14 +246,18 @@ fn format_card(ui: &mut Ui, a: Aspect, name: &str, now: &mut Aspect) {
 
 /// Pour partir de zéro, dans le format choisi. Renvoie vrai si on clique.
 fn blank_card(ui: &mut Ui) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(190.0, 58.0), Sense::click());
+    offer_card(ui, Icon::Plus, "Projet vide", "Partir de zéro")
+}
+
+fn offer_card(ui: &mut Ui, picture: Icon, name: &str, about: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(if picture == Icon::Plus { 190.0 } else { 232.0 }, 58.0), Sense::click());
     let p = ui.painter();
     p.rect_stroke(r, 11, Stroke::new(1.5, if resp.hovered() { LIME } else { LINE }), StrokeKind::Inside);
-    icon(p, Rect::from_center_size(r.left_center() + vec2(32.0, 0.0), Vec2::splat(24.0)), Icon::Plus, LIME);
+    icon(p, Rect::from_center_size(r.left_center() + vec2(32.0, 0.0), Vec2::splat(24.0)), picture, LIME);
     let x = r.left() + 62.0;
-    p.text(pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, "Projet vide", FontId::new(14.0, bold()), TEXT);
-    p.text(pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, "Partir de zéro", FontId::proportional(11.5), WEAK);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Projet vide"));
+    p.text(pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, name, FontId::new(14.0, bold()), TEXT);
+    p.text(pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, about, FontId::proportional(11.5), WEAK);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     resp.clicked()
 }
 

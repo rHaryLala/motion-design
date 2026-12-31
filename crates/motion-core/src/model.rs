@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 6 : fond supprimé. 8 : bruitages attachés. 10 : calques qui suivent un objet. 13 : bandeaux de nom, logos en relief.
-pub const FORMAT_VERSION: u32 = 26;
+pub const FORMAT_VERSION: u32 = 27;
 
 // ---------------------------------------------------------------- couleurs
 
@@ -655,6 +655,9 @@ pub struct ImageProps {
     /// Son étalonnage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<Box<Grade>>,
+    /// Elle s'illumine d'un coup, en blanc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash: Option<Flash>,
     /// Partie montrée, une fois le sujet ramené au milieu. Calculée à chaque image.
     #[serde(skip)]
     pub view: Option<[f32; 4]>,
@@ -667,7 +670,100 @@ pub struct BackOf {
     pub asset: u64,
 }
 
+/// Ce qui s'illumine dans une image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlashOn {
+    /// Le sujet d'une photo, les personnes d'une vidéo.
+    #[default]
+    Subject,
+    /// Tout ce qui se découpe sur le ciel.
+    Scenery,
+    All,
+}
+
+/// Un éclair : l'image, ou une partie, devient blanche d'un coup, puis revient.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Flash {
+    pub on: FlashOn,
+    /// Le premier, en secondes depuis le début du calque.
+    pub at: f32,
+    /// Temps entre deux éclairs. 0 : un seul.
+    #[serde(default)]
+    pub every: f32,
+    /// Temps qu'il met à s'éteindre.
+    pub dur: f32,
+    /// Il passe d'une tranche à l'autre, de gauche à droite.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slices: bool,
+}
+
+impl Default for Flash {
+    fn default() -> Flash {
+        Flash { on: FlashOn::Subject, at: 0.4, every: 0.0, dur: 0.35, slices: false }
+    }
+}
+
+impl Flash {
+    /// Tranches d'un éclair qui balaie l'image.
+    pub const SLICES: usize = 6;
+    const RISE: f32 = 0.03;
+    const HOLD: f32 = 0.07;
+    /// Retard d'une tranche sur la précédente.
+    const LATE: f32 = 0.045;
+
+    /// Force de l'éclair à cet instant, de 0 à 1, dans chaque tranche.
+    pub fn levels(&self, t: f32) -> [f32; Flash::SLICES] {
+        std::array::from_fn(|i| self.level(t - if self.slices { i as f32 * Flash::LATE } else { 0.0 }))
+    }
+
+    fn level(&self, t: f32) -> f32 {
+        let since = t - self.at;
+        if since < 0.0 {
+            return 0.0;
+        }
+        let x = if self.every > 0.05 { since % self.every } else { since };
+        let down = ((x - Flash::RISE - Flash::HOLD) / self.dur.max(0.02)).clamp(0.0, 1.0);
+        (x / Flash::RISE).min(1.0) * (1.0 - down * down * (3.0 - 2.0 * down))
+    }
+
+    pub fn lit(&self, t: f32) -> bool {
+        self.levels(t).iter().any(|l| *l > 0.004)
+    }
+
+    /// Ce qu'il faut découper dans l'image pour ne garder que ce qui s'illumine.
+    pub fn cut(&self) -> Option<Cut> {
+        let mode = match self.on {
+            FlashOn::Subject => CutMode::Auto,
+            FlashOn::Scenery => CutMode::Sky,
+            FlashOn::All => return None,
+        };
+        Some(Cut { mode, ..Cut::default() })
+    }
+}
+
+/// Ce qui passe devant un calque glissé dans une image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tuck {
+    /// Tout ce qui se découpe sur le ciel : il est au fond, derrière les immeubles et les arbres.
+    #[default]
+    Sky,
+    /// Le sujet d'une photo, les personnes d'une vidéo.
+    Subject,
+}
+
+impl Tuck {
+    pub fn cut(self) -> Cut {
+        let mode = if self == Tuck::Sky { CutMode::Sky } else { CutMode::Auto };
+        Cut { mode, ..Cut::default() }
+    }
+}
+
 impl ImageProps {
+    /// Vrai s'il faut reconnaître un sujet pour la montrer à l'instant `t` du calque.
+    pub fn seeks(&self, t: f64) -> bool {
+        self.cuts().any(|c| c.mode == CutMode::Auto) || self.cut.is_none() && self.flash.is_some_and(|f| f.on == FlashOn::Subject && f.lit(t as f32))
+    }
+
     /// Tout ce qui y est découpé : la photo elle-même, et les zones de son étalonnage.
     pub fn cuts(&self) -> impl Iterator<Item = &Cut> {
         std::iter::once(&self.cut).chain(self.grade.iter().flat_map(|g| g.cuts()))
@@ -675,7 +771,7 @@ impl ImageProps {
 
     /// Une image entière, sans traitement.
     pub fn new(asset: u64, size: impl Into<Anim<Vec2>>) -> ImageProps {
-        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, steady: None, neat: None, grade: None, view: None }
+        ImageProps { asset, size: size.into(), radius: 0.0, look: PhotoLook::default(), video: None, cut: Cut::default(), mount: None, relief: None, light: false, back_of: None, wipe: None, center: None, steady: None, neat: None, grade: None, flash: None, view: None }
     }
 }
 
@@ -1023,6 +1119,9 @@ pub struct Layer {
     /// Pour un calque de tout le film : il passe sous ceux des scènes qui sont sur une piste plus haute.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub low: bool,
+    /// Glissé dans l'image qui est dessous : une partie de celle-ci repasse devant lui.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuck: Option<Tuck>,
 
     pub pos: Anim<Vec2>,
     /// 1 = 100 %.
@@ -1192,7 +1291,7 @@ impl Layer {
             away: 0.0,
             still: false,
             track: None,
-            low: false,
+            low: false, tuck: None,
             pos: vec2(0.0, 0.0).into(),
             scale: vec2(1.0, 1.0).into(),
             rot: 0.0.into(),
@@ -2278,6 +2377,13 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Vrai si le sujet de cette image passe devant un calque qui s'y est glissé, à cet instant ou un jour.
+    pub fn fronts(&self, l: &Layer, at: Option<f64>) -> bool {
+        let Some(i) = self.index_of(l.id) else { return false };
+        let with = |o: &Layer| at.map_or(o.visible && o.start < l.end && o.end > l.start, |t| o.active_at(t));
+        self.layers[i + 1..].iter().any(|o| o.tuck == Some(Tuck::Subject) && with(o))
+    }
+
     pub fn new(id: u64, name: &str, duration: f64, background: Fill) -> Scene {
         Scene {
             id,
@@ -2634,6 +2740,15 @@ impl Project {
         times: impl Iterator<Item = f64>,
         mut f: impl FnMut(usize, &'a ImageProps, &'a Arc<Video>, Shot),
     ) {
+        self.each_film(times, |i, _, _, _, p, v, shot| f(i, p, v, shot))
+    }
+
+    /// Comme `each_shot`, avec la scène, l'instant où elle en est, et le calque.
+    fn each_film<'a>(
+        &'a self,
+        times: impl Iterator<Item = f64>,
+        mut f: impl FnMut(usize, &'a Scene, f64, &'a Layer, &'a ImageProps, &'a Arc<Video>, Shot),
+    ) {
         for (i, t) in times.enumerate() {
             let Some((k, lt)) = self.locate(t) else { return };
             for (s, lt) in self.shown_at(k, lt) {
@@ -2641,7 +2756,7 @@ impl Project {
                     if let Kind::Image(p) = &l.kind
                         && let (Some(take), Some(v)) = (&p.video, self.videos.get(&p.asset))
                     {
-                        f(i, p, v, take.shot(lt - l.start, v.duration));
+                        f(i, s, lt, l, p, v, take.shot(lt - l.start, v.duration));
                     }
                 }
             }
@@ -2652,8 +2767,8 @@ impl Project {
     pub fn people(&self, times: impl Iterator<Item = f64>) -> BTreeMap<u64, BTreeSet<u32>> {
         let mut out: BTreeMap<u64, BTreeSet<u32>> = self.videos.keys().map(|id| (*id, BTreeSet::new())).collect();
         let times: Vec<f64> = times.collect();
-        self.each_shot(times.iter().copied(), |_, p, v, shot| {
-            if p.cuts().any(|c| c.mode == CutMode::Auto) {
+        self.each_film(times.iter().copied(), |_, s, lt, l, p, v, shot| {
+            if p.seeks(lt - l.start) || s.fronts(l, Some(lt)) {
                 out.entry(p.asset).or_default().extend(v.ranks(shot));
             }
         });
@@ -2719,10 +2834,11 @@ impl Project {
 
     /// Photos dont il faut reconnaître le sujet.
     pub fn subjects(&self) -> Vec<&Arc<Asset>> {
-        let layers = self.layers().filter(|l| l.visible);
+        let layers = self.parts().flat_map(|(_, s)| s.layers.iter().map(move |l| (s, l))).filter(|(_, l)| l.visible);
+        let lit = |i: &ImageProps| i.cut.is_none() && i.flash.is_some_and(|f| f.on == FlashOn::Subject);
         let ids: BTreeSet<u64> = layers
-            .filter_map(|l| match &l.kind {
-                Kind::Image(i) if i.video.is_none() && (i.cuts().any(|c| c.mode == CutMode::Auto) || i.center.as_ref().is_some_and(|c| c.marks.is_empty())) => Some(i.asset),
+            .filter_map(|(s, l)| match &l.kind {
+                Kind::Image(i) if i.video.is_none() && (i.cuts().any(|c| c.mode == CutMode::Auto) || lit(i) || s.fronts(l, None) || i.center.as_ref().is_some_and(|c| c.marks.is_empty())) => Some(i.asset),
                 _ => None,
             })
             .collect();

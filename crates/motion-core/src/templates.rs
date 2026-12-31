@@ -298,6 +298,12 @@ pub const ALL: &[Template] = &[
         build: |a| one("Avant / Après", a, hooks::before),
     },
     Template {
+        name: "Carnet de voyage",
+        about: "Le titre s'allume lettre par lettre derrière le décor, puis tes photos s'enchaînent. Pour une sortie, un camp, une visite",
+        group: "Histoires",
+        build: journal,
+    },
+    Template {
         name: "Rétrospective",
         about: "On traverse tes photos, l'année passe",
         group: "Histoires",
@@ -1345,6 +1351,21 @@ fn morning(b: &mut Build, _: u32) {
 
 const NEWS_RED: Color = Color::hex(0xE1061B);
 const NEWS_DARK: Color = Color::hex(0x07122B);
+
+/// Un film tout monté, avec les photos du campus et du pays. Il se remplit avec les siennes.
+fn journal(a: Aspect) -> Project {
+    use crate::montage::{Film, Seen, Wish, build, look};
+    static SEEN: OnceLock<Vec<Seen>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| {
+        use Picture::*;
+        let all = [Baobabs, Road, Church, Fields, Gate, Campus];
+        all.into_iter().filter_map(|p| look(&Film::Photo(picture(p)), None, &|| true)).collect()
+    });
+    let wish = Wish { line: "Carnet de".into(), title: "Voyage".into(), color: Color::hex(0xE01B24), secs: 11.0, brisk: false, aspect: a };
+    let mut p = build(seen, None, &wish).unwrap_or_else(|| Project::fresh(a));
+    p.name = "Carnet de voyage".into();
+    p
+}
 
 fn breaking(a: Aspect) -> Project {
     let mut p = Project::empty("Breaking news", a.size().0, a.size().1);

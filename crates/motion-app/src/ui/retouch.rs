@@ -77,7 +77,7 @@ impl State {
         let (a, _) = app.doc.picture(layer)?;
         let mask = match c.mode {
             motion_core::CutMode::Keep => return None,
-            motion_core::CutMode::Key | motion_core::CutMode::Paint => None,
+            motion_core::CutMode::Key | motion_core::CutMode::Paint | motion_core::CutMode::Sky => None,
             motion_core::CutMode::Auto => Some(a.mask_ready()?),
         };
         let photo = small(a);

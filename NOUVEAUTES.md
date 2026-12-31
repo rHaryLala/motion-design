@@ -2,6 +2,15 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.14.0
+
+- « Montage automatique », sur l'accueil : dépose tes vidéos et ta musique, écris le titre. Hetsika choisit un passage net dans chaque vidéo et coupe sur les temps. Tout se modifie ensuite dans la timeline
+- « Titre dans le décor » : sur une vidéo aussi, un titre passe derrière les immeubles, les arbres ou une personne
+- « Lettres qui s'allument » : les lettres deviennent blanches l'une après l'autre
+- « Éclair du sujet » : une personne ou un bâtiment devient tout blanc, puis revient
+- Modèle « Carnet de voyage », dans les trois formats, pour une sortie, un camp ou une visite
+- Corrigé : supprimer un modèle choisi en entier dans la timeline n'enlevait qu'un seul calque. Maintenant, tout ce qui est choisi s'en va
+
 ## 1.13.0
 
 - Nouvel onglet « Personnages » : clique sur quelqu'un pour le poser, puis change tout ce que tu veux : peau, yeux, cheveux, tenue, couleurs, taille, lunettes, enfant ou adulte. « Garder » le range dans « Mes personnages »

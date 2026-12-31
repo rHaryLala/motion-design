@@ -39,7 +39,10 @@ pub enum Effect {
     /// Efface ce qu'on peint.
     Wipe,
     Depth,
+    /// Un titre glissé derrière le sujet ou le décor.
     Behind,
+    /// Le sujet, ou le décor, devient blanc d'un coup.
+    Flash,
     Polaroid,
     Torn,
     Brush,
@@ -52,7 +55,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [(Effect, &'static str); 30] = [
+    pub const ALL: [(Effect, &'static str); 31] = [
         (Effect::Shadow, "Ombre"),
         (Effect::Glow, "Lueur"),
         (Effect::Shine, "Reflet"),
@@ -71,7 +74,8 @@ impl Effect {
         (Effect::Wipe, "Effacer au pinceau"),
         (Effect::Cut, "Supprimer le fond"),
         (Effect::Depth, "Photo en profondeur"),
-        (Effect::Behind, "Titre derrière le sujet"),
+        (Effect::Behind, "Titre dans le décor"),
+        (Effect::Flash, "Éclair du sujet"),
         (Effect::Polaroid, "Polaroid"),
         (Effect::Torn, "Photo déchirée"),
         (Effect::Brush, "Coup de pinceau"),
@@ -104,13 +108,14 @@ impl Effect {
         let photo = matches!(k, Kind::Image(_));
         match self {
             Effect::Outline if matches!(k, Kind::Label(_) | Kind::Banner(_)) => false,
-            Effect::Cut | Effect::Fine | Effect::Center | Effect::Wipe | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
+            Effect::Cut | Effect::Fine | Effect::Center | Effect::Wipe | Effect::Flash | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => photo,
             Effect::Marker | Effect::Echo => matches!(k, Kind::Text(_)),
             Effect::Gradient | Effect::Outline | Effect::Relief if matches!(k, Kind::Block(_)) => false,
             Effect::Gradient | Effect::Outline => !photo,
             Effect::Relief => matches!(k, Kind::Text(_) | Kind::Shape(_)) || matches!(k, Kind::Image(i) if i.video.is_none()),
             Effect::Steady | Effect::Neat | Effect::Slow | Effect::Fast | Effect::Ramp(_) => matches!(k, Kind::Image(i) if i.video.is_some()),
-            Effect::Depth | Effect::Behind => matches!(k, Kind::Image(i) if i.video.is_none()),
+            Effect::Depth => matches!(k, Kind::Image(i) if i.video.is_none()),
+            Effect::Behind => photo || matches!(k, Kind::Text(_) | Kind::Shape(_)),
             _ => true,
         }
     }
@@ -556,15 +561,22 @@ impl Doc {
             }
             Drag::Effect(e) if !e.suits(&l.kind) => {
                 return Some(match e {
-                    Effect::Cut | Effect::Fine | Effect::Center | Effect::Wipe | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
+                    Effect::Cut | Effect::Fine | Effect::Center | Effect::Wipe | Effect::Flash | Effect::Polaroid | Effect::Torn | Effect::Brush => "Cet effet s'applique à une photo ou à une vidéo",
                     Effect::Marker | Effect::Echo => "Cet effet s'applique à un texte",
-                    Effect::Print | Effect::Mono | Effect::Depth | Effect::Behind => "Cet effet s'applique à une photo",
+                    Effect::Behind => "Cet effet s'applique à un titre, à une photo ou à une vidéo",
+                    Effect::Print | Effect::Mono | Effect::Depth => "Cet effet s'applique à une photo",
                     e if matches!(e, Effect::Steady | Effect::Neat) || e.paces() => "Cet effet s'applique à une vidéo",
                     _ => "Cet effet ne s'applique pas à ce calque",
                 });
             }
             Drag::Effect(Effect::Ramp(kind)) => self.add_ramp(id, kind, now),
             Drag::Effect(Effect::Cut) => self.set_cut(id, CutMode::Auto, now),
+            Drag::Effect(Effect::Flash) => {
+                // Il éclate là où est la tête de lecture.
+                let at = (now - l.start).within(0.0, (len as f64 - 0.3).max(0.0)) as f32;
+                let Kind::Image(i) = &mut l.kind else { return None };
+                i.flash.get_or_insert(Flash { at, ..Flash::default() });
+            }
             Drag::Effect(Effect::Center) => return self.set_center(id, true).err(),
             Drag::Effect(e @ (Effect::Polaroid | Effect::Torn)) => {
                 let (style, turn) = if e == Effect::Polaroid { (MountStyle::Polaroid, -4.0) } else { (MountStyle::Torn, 2.5) };
@@ -648,7 +660,7 @@ impl Doc {
     }
 
     /// Ce que montre un calque à cet instant, avant toute découpe.
-    fn source(&self, l: &Layer, now: f64) -> Option<Arc<Asset>> {
+    pub(crate) fn source(&self, l: &Layer, now: f64) -> Option<Arc<Asset>> {
         let Kind::Image(i) = &l.kind else { return None };
         match &i.video {
             None => self.project.assets.get(&i.asset).cloned(),
@@ -1190,15 +1202,10 @@ impl Doc {
     // ------------------------------------------------------------ calques
 
     /// Supprime ce qui est choisi. Ce qui suivait un calque supprimé reste où il est à l'instant affiché, `now`.
-    /// Une vidéo part avec le son qui lui est lié ; d'un modèle, on n'enlève que le calque qu'on tient.
+    /// Tout ce que la timeline montre choisi s'en va, y compris les calques liés d'un modèle.
     pub fn delete(&mut self, now: f64) {
         if self.many() {
-            if !self.crowd() && self.chosen().len() > 2 {
-                let id = self.sel.unwrap_or_default();
-                self.choose_only(id);
-            } else {
-                return self.delete_many(now);
-            }
+            return self.delete_many(now);
         }
         if self.caption().is_some() {
             self.project.drop_caption(self.sel.unwrap_or_default(), self.piece);
@@ -1890,7 +1897,7 @@ fn effect(l: &mut Layer, e: Effect, accent: Color) {
     match e {
         // Ceux-là demandent plus que le calque : voir `set_speed`, `set_cut` et `set_mount`.
         // Le décor se rebouche en tâche de fond, et ce qu'on efface se peint : l'application s'en occupe.
-        Effect::Depth | Effect::Behind | Effect::Wipe => {}
+        Effect::Depth | Effect::Behind | Effect::Wipe | Effect::Flash => {}
         Effect::Center | Effect::Slow | Effect::Fast | Effect::Ramp(_) | Effect::Cut | Effect::Polaroid | Effect::Torn | Effect::Brush => {}
         Effect::Steady => {
             if let Kind::Image(i) = &mut l.kind {

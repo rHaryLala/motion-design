@@ -86,6 +86,15 @@ impl Doc {
         (self.sel, self.with) = (Some(id), With::default());
     }
 
+    /// Choisit ce qu'on touche dans l'image : d'un modèle, ce calque-là seulement ; sinon, avec ce qui lui est lié.
+    pub fn choose_seen(&mut self, id: Option<u64>) {
+        let layers = id.map_or(0, |id| self.family(&[id]).iter().filter(|o| self.project.layer(**o).is_some()).count());
+        match id {
+            Some(id) if layers > 2 => self.choose_only(id),
+            _ => self.choose(id),
+        }
+    }
+
     /// Règle ce clip-là parmi ceux qui sont choisis.
     pub fn lead(&mut self, id: u64) {
         if self.has(id) {
@@ -797,6 +806,28 @@ mod tests {
         d.commit();
         d.undo();
         assert_eq!((d.project.layers().count(), d.project.sounds.len()), (3, 1));
+    }
+
+    #[test]
+    fn a_whole_linked_model_goes_away_from_the_timeline_and_one_layer_from_the_picture() {
+        let (mut d, [a, b, c, s]) = doc();
+        d.choose_many(vec![a, b, c, s]);
+        assert_eq!(d.link(), Some(true));
+        d.commit();
+        let old = d.project.clone();
+        // Dans la timeline, tout le modèle est allumé : tout s'en va.
+        d.choose(Some(b));
+        assert_eq!(d.chosen().len(), 4);
+        d.delete(0.0);
+        assert_eq!((d.project.layers().count(), d.project.sounds.len(), d.sel), (0, 0, None));
+        d.commit();
+        d.undo();
+        assert_eq!(d.project, old);
+        // Dans l'image, on ne tient que le calque touché.
+        d.choose_seen(Some(b));
+        assert_eq!(d.chosen(), [b]);
+        d.delete(0.0);
+        assert_eq!((d.project.layers().map(|l| l.id).collect::<Vec<_>>(), d.project.sounds.len()), (vec![a, c], 1));
     }
 
     #[test]

@@ -90,6 +90,18 @@ transitions, caméras. De haut en bas : les sous-titres, les pistes V3, V2, V1, 
 - Tes anciens projets s'ouvrent ici avec la même image qu'avant : leurs scènes sont devenues des calques.
 - Ctrl + molette agrandit la timeline ; la touche \ la montre en entier.
 
+MONTAGE AUTOMATIQUE
+- Sur l'accueil, clique sur « Montage automatique ». Dépose tes vidéos, tes photos ou leur dossier, et ta musique.
+  Écris une petite ligne (« Un samedi au ») et un titre (« Campus »), choisis la couleur, le format, la durée et le rythme.
+- Hetsika garde un passage net de chaque vidéo, coupe sur les temps de la musique, et ouvre sur l'image
+  qui a le plus beau ciel, pour y glisser le titre. Il juge la netteté et le mouvement : il ne comprend pas l'histoire.
+- Ensuite, tout se change : glisse un plan, tire ses bords, remplace-le, corrige le titre.
+- Ces effets se posent aussi à la main, dans « Effets » et « Animer » :
+  « Titre dans le décor » passe derrière les immeubles, les arbres ou une personne, sur une vidéo comme sur une photo ;
+  « Éclair du sujet » rend une personne ou un bâtiment tout blanc un instant ;
+  « Lettres qui s'allument » éclaire le titre lettre par lettre. « Tours » dit combien de fois.
+- « Carnet de voyage », dans la famille Histoires, est un exemple tout prêt : remplace ses photos.
+
 PLUSIEURS CLIPS À LA FOIS
 - Tire un cadre autour d'eux, en partant d'un endroit vide de la timeline. Maj + clic ajoute ou retire un clip.
   Ctrl+A choisit tout. La touche A, puis un clic : tout ce qui suit est choisi.
@@ -97,6 +109,8 @@ PLUSIEURS CLIPS À LA FOIS
   Alt + glisser laisse l'original et emporte une copie. Alt + flèches décale image par image.
 - « Lier » (Ctrl+L, ou clic droit) les garde ensemble : en déplacer un déplace les autres. La même touche les délie.
   Alt + clic prend un seul des clips liés.
+- Les calques d'un modèle sont liés : un clic dans la timeline les choisit tous, et Suppr les enlève tous.
+  Pour n'en enlever qu'un, clique-le dans l'image, ou Alt + clic dans la timeline.
 - « Fusionner » (Ctrl+G) fait de plusieurs calques un seul bloc vert : un effet ou une animation posé dessus
   agit sur l'ensemble. Double-clique pour l'ouvrir et changer ce qu'il contient ; Échap revient à la vidéo.
   « Défusionner » (Ctrl+Maj+G) rend chaque calque à sa piste.

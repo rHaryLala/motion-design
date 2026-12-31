@@ -268,7 +268,9 @@ mod tests {
         for (name, p) in all() {
             let n = p.scenes.iter().filter(|s| s.background.mode != FillMode::None).count();
             let q = p.clone().unrolled();
-            if n == p.scenes.len() {
+            // Un film déjà monté sur une timeline n'a pas de scènes à retrouver.
+            let laid = p.layers().any(|l| matches!(l.kind, Kind::Pass(_)));
+            if n == p.scenes.len() && !laid {
                 assert_eq!(q.rolled(false).film.scenes.len(), n, "{name}");
             }
         }

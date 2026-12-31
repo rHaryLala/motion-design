@@ -280,7 +280,7 @@ fn effects(app: &mut App, ui: &mut Ui) {
     let group_of = |e: Effect| match e {
         Effect::Neat | Effect::Fine | Effect::Steady | Effect::Center | Effect::Wipe | Effect::Cut => 0,
         Effect::Marker | Effect::Echo => 2,
-        Effect::Depth | Effect::Behind | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 3,
+        Effect::Depth | Effect::Behind | Effect::Flash | Effect::Print | Effect::Mono | Effect::Polaroid | Effect::Torn | Effect::Brush => 3,
         e if e.paces() => 4,
         _ => 1,
     };
@@ -523,7 +523,7 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         let p = p.clone();
         app.thumbs.get(&app.engine, &format!("{key}:{w}"), || (p, still(item), w))
     };
-    let moves = !matches!(item, Drag::Effect(e) if !matches!(e, Effect::Shine | Effect::Marker | Effect::Steady | Effect::Center | Effect::Wipe) && !e.paces())
+    let moves = !matches!(item, Drag::Effect(e) if !matches!(e, Effect::Shine | Effect::Marker | Effect::Steady | Effect::Center | Effect::Wipe | Effect::Flash) && !e.paces())
         && !matches!(item, Drag::Element(Element::Shape(_) | Element::Object(_) | Element::Logo | Element::Title | Element::Text | Element::Toon(_) | Element::Strip) | Drag::Folk(_));
     if resp.hovered() && moves {
         let n = (p.duration() * FPS) as usize;
@@ -551,6 +551,8 @@ fn tile(app: &mut App, ui: &mut Ui, item: Drag, size: Vec2) {
         Drag::Effect(Effect::Neat) => "Une vidéo filmée avec peu de lumière devient nette, sans être lissée",
         Drag::Effect(Effect::Fine) => "Une petite photo ou une vidéo HD garde des contours nets en 4K",
         Drag::Effect(Effect::Center) => "Une personne, ou ce que tu montres d'un clic, reste au milieu de l'écran",
+        Drag::Effect(Effect::Behind) => "Sur une vidéo, une photo ou un titre : il passe derrière les immeubles, les arbres ou une personne",
+        Drag::Effect(Effect::Flash) => "Une personne ou un bâtiment devient tout blanc, puis revient",
         Drag::Effect(Effect::Wipe) => "L'ombre d'un drone, un micro, une date : peins dessus, ça disparaît",
         _ => "",
     };
@@ -588,6 +590,7 @@ fn still(item: Drag) -> f64 {
         Drag::Act(toon::Act::Run) => 0.62,
         Drag::Act(toon::Act::Jump) => 0.48,
         Drag::Effect(Effect::Shine) => 0.45,
+        Drag::Effect(Effect::Flash) => 0.52,
         Drag::Effect(Effect::Center | Effect::Wipe) => 0.25,
         Drag::Effect(Effect::Steady) => 0.17,
         Drag::Effect(Effect::Fast) => 0.27,
@@ -990,6 +993,14 @@ fn demo(item: Drag) -> Project {
     }
     if let Drag::Effect(e @ (Effect::Depth | Effect::Behind)) = item {
         return in_depth(p, e == Effect::Behind);
+    }
+    if item == Drag::Effect(Effect::Flash) {
+        let mut p = in_depth(p, false);
+        p.scenes[0].camera = None;
+        if let Some(Kind::Image(i)) = p.scenes[0].layers.last_mut().map(|l| &mut l.kind) {
+            i.flash = Some(motion_core::Flash { on: motion_core::FlashOn::All, at: 0.4, dur: 0.4, ..Default::default() });
+        }
+        return p;
     }
     if let Drag::Camera(m) = item {
         return filmed(p, m);

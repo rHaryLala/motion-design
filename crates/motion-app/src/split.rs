@@ -2,6 +2,7 @@
 
 use motion_core::Within;
 use crate::doc::{Doc, Element, luma};
+use motion_core::Tuck;
 use motion_core::camera::AWAY;
 use motion_core::scene::{content_area, covers, layer_proj};
 use motion_core::*;
@@ -10,6 +11,8 @@ use std::sync::Arc;
 /// Distance entre le sujet et son décor, et place du titre entre les deux.
 const GAP: f32 = 0.9;
 const BETWEEN: f32 = 0.45;
+/// À partir de cette note, l'image a un vrai ciel où glisser un titre.
+const SKY: f32 = 0.35;
 
 impl Doc {
     /// La photo d'un calque, s'il peut être séparé en deux plans.
@@ -94,6 +97,69 @@ impl Doc {
             (c.blur, c.focus) = (0.3, vec![camera::Focus { t: 0.0, on: id }]);
         }
         cam
+    }
+
+    /// Glisse un titre, une forme ou un logo dans l'image qui est dessous : derrière le décor s'il se découpe sur le
+    /// ciel, sinon derrière la personne.
+    pub fn tuck(&mut self, id: u64, now: f64) -> Result<Tuck, &'static str> {
+        const ALONE: &str = "Pose d'abord ce calque au-dessus d'une photo ou d'une vidéo";
+        let l = self.scene().layer(id).ok_or(ALONE)?;
+        let t = now.within(l.start, l.end - 1e-3);
+        let order = self.scene().order(t);
+        let at = order.iter().position(|i| self.scene().layers[*i].id == id).unwrap_or(0);
+        let under = |i: &&usize| matches!(self.scene().layers[**i].kind, Kind::Image(_)) && self.scene().layers[**i].active_at(t);
+        let below = order[..at].iter().rev().find(under).map(|i| &self.scene().layers[*i]).ok_or(ALONE)?;
+        let sky = self.source(below, t).and_then(|a| cut::horizon(&a.image)).is_some_and(|h| h.score > SKY);
+        let tuck = if sky { Tuck::Sky } else { Tuck::Subject };
+        self.scene_mut().layer_mut(id).unwrap().tuck = Some(tuck);
+        Ok(tuck)
+    }
+
+    /// Le titre déjà posé sur cette vidéo se glisse dedans ; s'il n'y en a pas, en voici un. Rend son calque.
+    pub fn title_in(&mut self, id: u64, now: f64) -> Option<(u64, Tuck)> {
+        let s = self.scene();
+        let i = s.index_of(id)?;
+        let (from, to) = (s.layers[i].start, s.layers[i].end);
+        let t = now.within(from, to - 1e-3);
+        let here = s.layers[i + 1..].iter().find(|l| matches!(l.kind, Kind::Text(_)) && l.active_at(t)).map(|l| l.id);
+        if let Some(title) = here {
+            self.choose_only(title);
+            return Some((title, self.tuck(title, t).ok()?));
+        }
+        let (w, h) = (self.project.width as f32, self.project.height as f32);
+        let l = &self.scene().layers[i];
+        let seen = content_area(l, t - from).mapped(&layer_proj(&self.project, l, t - from));
+        let line = self.source(l, t).and_then(|a| cut::horizon(&a.image)).filter(|h| h.score > SKY).map(|h| {
+            let mut mid = h.line[cut::Horizon::BANDS / 4..cut::Horizon::BANDS * 3 / 4].to_vec();
+            mid.sort_by(f32::total_cmp);
+            seen.y0 + seen.h() * mid[mid.len() / 2]
+        });
+        let new = self.insert(Element::Title, Some(vec2(w / 2.0, h / 2.0)), t);
+        let from = self.scene().index_of(new)?;
+        let mut l = self.scene_mut().layers.remove(from);
+        (l.start, l.end) = (t, to.min(t + 3.0));
+        l.name = "Titre dans le décor".into();
+        if let Kind::Text(x) = &mut l.kind {
+            let (font, weight) = if w > h { ("Montserrat", 900) } else { ("Anton", 400) };
+            *x = TextProps::new("TITRE", font, weight, 100.0);
+            x.fit = w * 0.9;
+        }
+        let one = content_area(&l, 0.0);
+        let k = (w * 0.84 / one.w().max(1.0)).min(h * 0.34 / one.h().max(1.0));
+        if let Kind::Text(x) = &mut l.kind {
+            x.size *= k;
+        }
+        let tall = one.h() * k;
+        // Le bas des lettres touche le décor, sans que rien ne les cache tout à fait.
+        let y = line.map_or(h * 0.34, |y| y - tall * 0.2);
+        l.pos = vec2(w / 2.0, y.within(tall * 0.5 + h * 0.06, h * 0.8)).into();
+        l.fill = Fill::solid(Color::hex(0xE01B24));
+        l.enter = Some(motion_core::presets::Motion::new(motion_core::presets::Preset::Fade, 0.3));
+        let i = self.scene().index_of(id)?;
+        self.scene_mut().layers.insert(i + 1, l);
+        self.choose_only(new);
+        let tuck = self.tuck(new, t).ok()?;
+        Some((new, tuck))
     }
 
     /// Cherche un décor qui ne va plus avec la photo de son sujet, parce qu'on l'a remplacée. En attendant qu'il se
@@ -363,5 +429,30 @@ mod tests {
         assert!(d.splittable(t).unwrap_err().contains("photo"));
         let o = d.insert(Element::Object(0), None, 0.0);
         assert!(d.splittable(o).unwrap_err().contains("plus de fond"));
+    }
+
+    #[test]
+    fn a_title_goes_behind_the_scenery_of_what_is_under_it() {
+        let trees = include_bytes!("../../motion-core/assets/pictures/baobabs.jpg");
+        let photo = Arc::new(Asset::decode("Baobabs", trees.to_vec()).unwrap());
+        let mut d = Doc::new(Project::fresh(Aspect::Tall), None);
+        let id = d.insert(Element::Title, None, 0.0);
+        assert!(d.tuck(id, 0.5).is_err(), "rien dessous");
+        let under = d.import(crate::doc::Media::Image(photo), None, None, 0.0);
+        d.stack(false, true);
+        assert_eq!(d.tuck(id, 0.5), Ok(Tuck::Sky));
+        // Un titre est déjà là : c'est lui qui sert. Sinon, en voici un, juste au-dessus.
+        assert_eq!(d.title_in(under, 0.5), Some((id, Tuck::Sky)));
+        d.choose_only(id);
+        d.delete(0.0);
+        let (new, tuck) = d.title_in(under, 0.5).unwrap();
+        let s = d.scene();
+        assert_eq!((s.index_of(new), tuck, d.sel), (s.index_of(under).map(|i| i + 1), Tuck::Sky, Some(new)));
+        // L'éclair part de la tête de lecture.
+        assert_eq!(d.apply(under, crate::doc::Drag::Effect(crate::doc::Effect::Flash), 1.0), None);
+        let from = d.scene().layer(under).unwrap().start;
+        let Kind::Image(i) = &d.scene().layer(under).unwrap().kind else { panic!() };
+        assert!((i.flash.unwrap().at as f64 - (1.0 - from)).abs() < 1e-5);
+        assert!(d.apply(new, crate::doc::Drag::Effect(crate::doc::Effect::Flash), 1.0).is_some());
     }
 }

@@ -1007,7 +1007,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
             // Un seul geste suffit pour choisir un calque et le déplacer, ou pour en emmener plusieurs.
             match hit(&app.doc.project, app.time, whole, m, 3.0) {
                 Some(id) if app.doc.crowd() && app.doc.has(id) => app.doc.lead(id),
-                other => app.doc.choose(other),
+                other => app.doc.choose_seen(other),
             }
             let (whole, lt) = (whole, app.time);
             app.doc.layer().and_then(|l| {
@@ -1037,7 +1037,7 @@ fn gestures(app: &mut App, ui: &mut Ui, resp: &Response, cam: Cam, p: &Painter) 
     if resp.clicked() && adding {
         under.iter().for_each(|id| app.doc.toggle(*id));
     } else if resp.clicked() || resp.secondary_clicked() && !under.is_some_and(|id| app.doc.has(id)) {
-        app.doc.choose(under);
+        app.doc.choose_seen(under);
         words.iter().for_each(|s| app.doc.pick(s));
     }
     if let Some(s) = words.filter(|_| resp.double_clicked()) {

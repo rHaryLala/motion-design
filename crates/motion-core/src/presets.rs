@@ -203,10 +203,12 @@ pub enum LoopPreset {
     Blink,
     Shake,
     Wave,
+    /// Chaque lettre devient blanche à son tour, puis reprend sa couleur.
+    Light,
 }
 
 impl LoopPreset {
-    pub const ALL: [LoopPreset; 7] = [
+    pub const ALL: [LoopPreset; 8] = [
         LoopPreset::Float,
         LoopPreset::Pulse,
         LoopPreset::Swing,
@@ -214,7 +216,14 @@ impl LoopPreset {
         LoopPreset::Blink,
         LoopPreset::Shake,
         LoopPreset::Wave,
+        LoopPreset::Light,
     ];
+
+    /// Vrai si chaque lettre a son propre moment.
+    pub fn by_letter(self) -> bool {
+        matches!(self, LoopPreset::Wave | LoopPreset::Light)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             LoopPreset::Pulse => "Pulsation",
@@ -224,6 +233,7 @@ impl LoopPreset {
             LoopPreset::Blink => "Clignoter",
             LoopPreset::Shake => "Tremblement",
             LoopPreset::Wave => "Vague de lettres",
+            LoopPreset::Light => "Lettres qui s'allument",
         }
     }
 }
@@ -237,6 +247,13 @@ pub struct LoopMotion {
     /// Avance au départ, en part de cycle : elle cale la répétition sur la musique.
     #[serde(default)]
     pub phase: f32,
+    /// Nombre de tours avant de s'arrêter. 0 : sans fin.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub times: u32,
+}
+
+fn is_none(n: &u32) -> bool {
+    *n == 0
 }
 
 impl LoopMotion {
@@ -248,8 +265,9 @@ impl LoopMotion {
             LoopPreset::Blink => 1.0,
             LoopPreset::Shake => 3.0,
             LoopPreset::Wave => 0.6,
+            LoopPreset::Light => 1.0,
         };
-        LoopMotion { preset, speed, amount: 1.0, phase: 0.0 }
+        LoopMotion { preset, speed, amount: 1.0, phase: 0.0, times: 0 }
     }
 }
 
@@ -458,7 +476,8 @@ pub fn preset_fx(m: &Motion, p: f32, ext: Extent, exit: bool) -> Fx {
 }
 
 /// État d'une boucle à l'instant `t`. `i` décale la vague de lettres.
-pub fn loop_fx(m: &LoopMotion, t: f32, i: usize, step: f32) -> Fx {
+/// `i` : rang de la lettre, parmi `n`.
+pub fn loop_fx(m: &LoopMotion, t: f32, i: usize, n: usize, step: f32) -> Fx {
     use std::f32::consts::TAU;
     let mut fx = Fx::default();
     let ph = t * m.speed + m.phase;
@@ -482,6 +501,17 @@ pub fn loop_fx(m: &LoopMotion, t: f32, i: usize, step: f32) -> Fx {
             fx.rz = ((ph * 8.3).sin() + (ph * 11.1).sin()) * 0.4 * a;
         }
         LoopPreset::Wave => fx.dy = (ph * TAU - i as f32 * 0.55).sin() * step * 0.12 * a,
+        LoopPreset::Light => {
+            // Une lettre s'allume d'un coup, et s'éteint pendant que les deux suivantes s'allument.
+            let turn = 1.0 / n.max(1) as f32;
+            let x = ph - i as f32 * turn;
+            let last = m.times > 0 && x >= m.times as f32;
+            let u = (if n > 1 { x.rem_euclid(1.0) / turn } else { x.rem_euclid(1.0) * 5.0 }).max(0.0);
+            if x >= 0.0 && !last {
+                let v = if u < 0.12 { u / 0.12 } else { 1.0 - ((u - 1.0) / 1.6).clamp(0.0, 1.0) };
+                fx.flash = v * v * (3.0 - 2.0 * v) * a.clamp(0.0, 1.0);
+            }
+        }
     }
     fx
 }
@@ -504,6 +534,23 @@ mod tests {
                 assert!(near.dx.abs() < 8.0 && near.dy.abs() < 8.0, "{p:?} {near:?}");
             }
         }
+    }
+
+    #[test]
+    fn letters_light_up_one_after_another_then_stop() {
+        let m = LoopMotion { speed: 2.0, times: 2, ..LoopMotion::new(LoopPreset::Light) };
+        let lit = |t: f32| (0..5).map(|i| loop_fx(&m, t, i, 5, 40.0).flash).collect::<Vec<_>>();
+        // Un tour dure une demi-seconde : chaque lettre a son dixième.
+        for (i, t) in [(0, 0.05), (1, 0.15), (4, 0.45), (0, 0.55), (4, 0.95)] {
+            let v = lit(t);
+            assert!(v[i] == 1.0 && v.iter().filter(|x| **x > 0.9).count() == 1, "{t} {v:?}");
+        }
+        // Celle d'avant s'éteint déjà.
+        assert!((0.1..0.99).contains(&lit(0.25)[1]), "{:?}", lit(0.25));
+        assert_eq!(lit(1.5), [0.0; 5]);
+        // Un calque d'un seul morceau s'allume d'un coup.
+        assert_eq!(loop_fx(&m, 0.03, 0, 1, 40.0).flash, 1.0);
+        assert_eq!(serde_json::to_string(&LoopMotion::new(LoopPreset::Wave)).unwrap().contains("times"), false);
     }
 
     #[test]

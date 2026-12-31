@@ -14,8 +14,8 @@ use motion_core::follow;
 use motion_core::text::fonts;
 use motion_core::video::For;
 use motion_core::{
-    Align as TextAlign, Anim, Asset, BannerProps, BannerStyle, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, GlobeStyle, Hook, ImageProps, Kind, LabelProps, MountStyle,
-    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, Tally, TextProps, Transition, cloud, vec2 as v2,
+    Align as TextAlign, Anim, Asset, BannerProps, BannerStyle, Blend, Color, CutMode, DecorStyle, Dir, Ease, Echo, Fill, FillMode, FlashOn, GlobeStyle, Hook, ImageProps, Kind, LabelProps, MountStyle,
+    Layer, Next, PhotoTone, Prop, Punch, Ramp, SPOKEN_GAP, ShapeKind, Tally, TextProps, Transition, Tuck, cloud, vec2 as v2,
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -813,7 +813,7 @@ fn grading(ui: &mut Ui, g: Option<&mut motion_core::Grade>) -> bool {
 /// Ce qu'on retire d'une photo ou d'une vidéo.
 fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mut Option<Act>) {
     let mut mode = i.cut.mode;
-    let modes = [(CutMode::Keep, "Garder"), (CutMode::Auto, "Supprimer"), (CutMode::Key, "Couleur unie")];
+    let modes = [(CutMode::Keep, "Garder"), (CutMode::Auto, "Supprimer"), (CutMode::Key, "Couleur unie"), (CutMode::Sky, "Ciel")];
     if segmented(ui, &mut mode, &modes) {
         *act = Some(Act::Cut(mode));
     }
@@ -852,6 +852,10 @@ fn background(app: &App, ui: &mut Ui, i: &mut ImageProps, sw: &[Color], act: &mu
                 let s = "Dans une vidéo, seules les personnes sont reconnues. Pour un objet, filme-le devant un fond uni.";
                 ui.add(Label::new(weak(s).size(12.0)).wrap());
             }
+        }
+        CutMode::Sky => {
+            let s = "Le ciel s'en va, les immeubles et les arbres restent : pose un autre ciel dessous, ou un titre.";
+            ui.add(Label::new(weak(s).size(12.0)).wrap());
         }
         CutMode::Key => {
             color_row(ui, "Couleur", &mut i.cut.key, sw);
@@ -1553,6 +1557,12 @@ fn motions(ui: &mut Ui, l: &mut Layer, act: &mut Option<Act>) {
             num(ui, "Rythme", &mut m.speed, 0.02..=3.0, 1.0, " /s");
             m.speed = m.speed.max(0.0);
             num(ui, "Ampleur", &mut m.amount, 0.0..=400.0, 100.0, " %");
+            if m.preset.by_letter() {
+                let mut n = m.times as f32;
+                num(ui, "Tours", &mut n, 0.0..=8.0, 1.0, "");
+                m.times = n.round().max(0.0) as u32;
+                ui.label(weak(if m.times == 0 { "0 : sans s'arrêter" } else { "Puis les lettres gardent leur couleur" }).size(12.0));
+            }
         }
     });
     switch(ui, "Flou de vitesse", &mut l.motion_blur);
@@ -1591,6 +1601,38 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         s.every = s.every.max(0.1);
         if off {
             l.shine = None;
+        }
+    }
+    if let Kind::Image(ImageProps { flash: slot @ Some(_), video, .. }) = &mut l.kind {
+        let f = slot.as_mut().unwrap();
+        let off = effect_head(ui, "Éclair du sujet");
+        let who = if video.is_some() { "La personne" } else { "Le sujet" };
+        segmented(ui, &mut f.on, &[(FlashOn::Subject, who), (FlashOn::Scenery, "Le décor"), (FlashOn::All, "Tout")]);
+        num(ui, "Premier", &mut f.at, 0.0..=10.0, 1.0, " s");
+        num(ui, "Durée", &mut f.dur, 0.1..=1.5, 1.0, " s");
+        num(ui, "Tous les", &mut f.every, 0.0..=5.0, 1.0, " s");
+        (f.at, f.dur, f.every) = (f.at.max(0.0), f.dur.max(0.02), f.every.max(0.0));
+        switch(ui, "Par tranches", &mut f.slices);
+        let s = match f.on {
+            FlashOn::Subject => "« Tous les » à 0 : un seul éclair. Si rien ne s'allume, personne n'est reconnu : choisis « Le décor » ou « Tout ».",
+            FlashOn::Scenery => "« Tous les » à 0 : un seul éclair. Tout ce qui se découpe sur le ciel s'allume, le ciel reste comme il est.",
+            FlashOn::All => "« Tous les » à 0 : un seul éclair.",
+        };
+        ui.add(Label::new(weak(s).size(12.0)).wrap());
+        if off {
+            *slot = None;
+        }
+    }
+    if let Some(t) = &mut l.tuck {
+        let off = effect_head(ui, "Dans le décor");
+        segmented(ui, t, &[(Tuck::Sky, "Derrière le décor"), (Tuck::Subject, "Derrière la personne")]);
+        let s = match t {
+            Tuck::Sky => "Les immeubles, les arbres et les collines passent devant. Il faut un ciel dans l'image.",
+            Tuck::Subject => "La personne filmée passe devant, ou le sujet d'une photo.",
+        };
+        ui.add(Label::new(weak(s).size(12.0)).wrap());
+        if off {
+            l.tuck = None;
         }
     }
     if let Some(m) = &mut l.marker {
@@ -1686,6 +1728,8 @@ fn effects(ui: &mut Ui, l: &mut Layer, at: At, sw: &[Color], act: &mut Option<Ac
         Effect::Fine => matches!(&l.kind, Kind::Image(i) if i.look.fine > 0.0),
         Effect::Center => matches!(&l.kind, Kind::Image(i) if i.center.is_some()),
         Effect::Wipe => matches!(&l.kind, Kind::Image(i) if i.wipe.is_some()),
+        Effect::Flash => matches!(&l.kind, Kind::Image(i) if i.flash.is_some()),
+        Effect::Behind if l.tuck.is_some() => true,
         Effect::Depth | Effect::Behind => matches!(&l.kind, Kind::Image(i) if i.back_of.is_some()),
         // La vitesse a sa place dans la section « Vidéo ».
         Effect::Slow | Effect::Fast | Effect::Ramp(_) => true,

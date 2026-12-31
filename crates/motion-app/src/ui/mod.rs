@@ -12,6 +12,7 @@ pub mod home;
 pub mod inspector;
 pub mod library;
 pub mod listing;
+pub mod montage;
 pub mod screens;
 pub mod passage;
 pub mod power;

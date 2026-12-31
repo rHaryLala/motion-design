@@ -11,7 +11,7 @@ use crate::mine;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, color, export, help, home, inspector, library, power, retouch, sounds, stage, timeline, update, voice};
+use crate::ui::{captions, color, export, help, home, inspector, library, montage, power, retouch, sounds, stage, timeline, update, voice};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -85,6 +85,8 @@ pub(crate) enum FileMsg {
     Sound(Result<Arc<Audio>, String>, Option<u64>, Option<f64>),
     /// Le son d'un clip vidéo, pris à part.
     Apart(Apart, Result<(Arc<Audio>, f64), String>),
+    /// Des nouvelles du montage automatique.
+    Montage(montage::Msg),
     /// Enregistrement choisi dans « Ma voix ».
     Voice(Result<Arc<Audio>, String>),
     /// Bruitage lu, et son moment fort.
@@ -128,6 +130,8 @@ pub enum Dialog {
     Shortcuts,
     Retouch,
     Voice,
+    /// Monter des vidéos sur une musique.
+    Montage,
     /// Des vidéos du projet ne sont plus là où elles étaient.
     Lost,
     /// Carte graphique ou processeur. Se referme sur la fenêtre d'où l'on vient.
@@ -262,6 +266,7 @@ pub struct App {
     pub dialog: Dialog,
     pub retouch: Option<retouch::State>,
     pub voice: Option<voice::State>,
+    pub montage: Option<montage::State>,
     /// Projet dont les détourages de vidéo ont été demandés.
     cut_for: Option<Project>,
     /// Demande de placer le curseur dans le champ de texte du calque choisi.
@@ -294,6 +299,10 @@ pub struct App {
     quit: bool,
     /// Ce que demandent les autres lancements du logiciel.
     calls: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+}
+
+fn item_suits(l: &Layer) -> bool {
+    Effect::Behind.suits(&l.kind)
 }
 
 /// Dossier où le logiciel garde ses réglages, les sons de « Mes sons » et ses copies de travail.
@@ -402,6 +411,7 @@ impl App {
             dialog: Dialog::None,
             retouch: None,
             voice: None,
+            montage: None,
             cut_for: None,
             focus_text: false,
             focus_row: None,
@@ -462,7 +472,7 @@ impl App {
         self.views.clear();
         self.export.path = None;
         self.dialog = Dialog::None;
-        (self.retouch, self.voice, self.cut_for) = (None, None, None);
+        (self.retouch, self.voice, self.montage, self.cut_for) = (None, None, None, None);
         self.time = 0.0;
         self.seek(look(&self.doc.project));
         self.prepare_videos();
@@ -495,8 +505,10 @@ impl App {
         }
         // Une couleur unie ne demande rien d'avance, sauf si des coups de pinceau doivent suivre.
         let slow = |c: &motion_core::Cut| c.mode == CutMode::Auto || matches!(c.mode, CutMode::Key | CutMode::Paint) && !c.touches.is_empty();
-        let slow = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && i.cuts().any(slow));
-        let films = p.layers().any(slow);
+        let lit = |i: &ImageProps| i.cut.is_none() && i.flash.is_some_and(|f| f.on == motion_core::FlashOn::Subject);
+        let slow = |l: &Layer| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && (i.cuts().any(slow) || lit(i)));
+        let tucked = |l: &Layer| l.tuck == Some(motion_core::Tuck::Subject);
+        let films = p.layers().any(|l| slow(l) || tucked(l));
         // La fenêtre de retouche demande elle-même tout le passage qu'elle montre.
         let free = !down && self.retouch.is_none();
         let film = |l: &Layer, f: fn(&ImageProps) -> bool| matches!(&l.kind, Kind::Image(i) if i.video.is_some() && f(i));
@@ -754,6 +766,18 @@ impl App {
             if let Some(list) = d.pick_files() {
                 _ = tx.send(read_cards(&list));
             }
+        });
+    }
+
+    /// Choisit les vidéos et les photos d'un montage, ou sa musique.
+    pub fn ask_montage(&mut self, music: bool) {
+        self.ask(move |d, tx| {
+            let d = match music {
+                true => d.set_title("Choisir une musique").add_filter("Sons et vidéos", &heard()),
+                false => d.set_title("Choisir des vidéos et des photos").add_filter("Vidéos et photos", &[&video::EXTENSIONS[..], &PHOTOS[..]].concat()),
+            };
+            let list = if music { d.pick_file().map(|p| vec![p]) } else { d.pick_files() };
+            _ = list.map(|l| tx.send(FileMsg::Montage(montage::Msg::Chosen(l))));
         });
     }
 
@@ -1246,6 +1270,10 @@ impl App {
             return self.drop_on_all(item);
         }
         self.doc.choose(Some(id));
+        let still = |k: &Kind| matches!(k, Kind::Image(i) if i.video.is_none());
+        if item == Drag::Effect(Effect::Behind) && self.doc.layer().is_some_and(|l| item_suits(l) && !still(&l.kind)) {
+            return self.slip(id);
+        }
         if let Drag::Effect(e @ (Effect::Depth | Effect::Behind)) = item {
             return self.deepen(id, e == Effect::Behind);
         }
@@ -1260,6 +1288,29 @@ impl App {
         match r {
             None => self.preview_drag(item),
             Some(why) => self.fail(why),
+        }
+    }
+
+    /// Glisse un titre dans la vidéo : derrière les immeubles et les arbres, ou derrière une personne.
+    fn slip(&mut self, id: u64) {
+        let film = matches!(self.doc.scene().layer(id).map(|l| &l.kind), Some(Kind::Image(_)));
+        let r = match film {
+            true => self.doc.title_in(id, self.time).ok_or("Ce titre n'a pas pu se glisser dans la vidéo"),
+            false => self.doc.tuck(id, self.time).map(|t| (id, t)),
+        };
+        match r {
+            Err(why) => self.fail(why),
+            Ok((title, tuck)) => {
+                let behind = if tuck == motion_core::Tuck::Sky { "le décor" } else { "la personne" };
+                self.say(match film {
+                    true => format!("Écris ton titre à droite : il passe derrière {behind}."),
+                    false => format!("Il passe derrière {behind}. Tu peux changer à droite."),
+                });
+                if let Some(l) = self.doc.scene().layer(title) {
+                    let (from, to) = (l.start, l.end.min(l.start + 4.0));
+                    self.preview(from, to);
+                }
+            }
         }
     }
 
@@ -1725,6 +1776,7 @@ impl App {
                     }
                 }
                 FileMsg::Sound(Ok(_), ..) => {}
+                FileMsg::Montage(m) => montage::hear(self, m),
                 FileMsg::Voice(Ok(a)) => self.voice.iter_mut().for_each(|s| s.take(a.clone())),
                 FileMsg::Voice(Err(e)) => self.fail(e),
                 FileMsg::Sound(Err(e), ..) => self.fail(e),
@@ -1735,6 +1787,10 @@ impl App {
         let files = ctx.input(|i| i.raw.dropped_files.clone());
         if files.is_empty() {
             return;
+        }
+        if self.dialog == Dialog::Montage {
+            let list: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
+            return montage::add(self, &list);
         }
         if self.dialog == Dialog::Voice {
             // Un enregistrement lâché sur la fenêtre « Ma voix » est cette voix.
@@ -1964,6 +2020,7 @@ impl App {
             Dialog::Lost => self.lost(ctx),
             Dialog::Retouch => retouch::show(self, ctx),
             Dialog::Voice => voice::show(self, ctx),
+            Dialog::Montage => montage::show(self, ctx),
             Dialog::Shortcuts => help::show(self, ctx),
             Dialog::Power(_) => power::show(self, ctx),
         }
@@ -2118,7 +2175,7 @@ pub fn is_sound(p: &Path) -> bool {
     has_ext(p, &EXTENSIONS)
 }
 
-fn is_photo(p: &Path) -> bool {
+pub(crate) fn is_photo(p: &Path) -> bool {
     has_ext(p, &PHOTOS)
 }
 
@@ -2190,7 +2247,7 @@ pub fn file_pos(ctx: &Context) -> Option<Pos2> {
     ctx.pointer_latest_pos()
 }
 
-fn read_media(p: &Path) -> Result<Media, String> {
+pub(crate) fn read_media(p: &Path) -> Result<Media, String> {
     if is_video(p) { Video::open(p).map(|v| Media::Video(Arc::new(v))) } else { read_image(p).map(Media::Image) }
 }
 
@@ -2198,7 +2255,7 @@ fn read_media(p: &Path) -> Result<Media, String> {
 const MANY: usize = 60;
 
 /// Les photos et les vidéos à ajouter : celles qu'on a choisies, et celles des dossiers.
-fn gather(from: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn gather(from: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for p in from {
         if p.is_dir() {
@@ -2251,7 +2308,7 @@ fn read_image(p: &Path) -> Result<Arc<Asset>, String> {
     open_image(p).map(Arc::new)
 }
 
-fn open_image(p: &Path) -> Result<Asset, String> {
+pub(crate) fn open_image(p: &Path) -> Result<Asset, String> {
     let name = p.file_stem().map_or("Image".into(), |n| n.to_string_lossy().to_string());
     let bytes = std::fs::read(p).map_err(|e| format!("Impossible de lire {} : {e}", p.display()))?;
     Asset::decode(&name, bytes)

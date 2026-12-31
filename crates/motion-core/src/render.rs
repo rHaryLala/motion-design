@@ -428,7 +428,10 @@ fn simple(dst: &mut Pixmap, p: &Project, s: &Scene, pass: &Layer, tr: &Transitio
     let stays = |l: &Layer| matches!(l.kind, Kind::Ground) || old.iter().any(|x| x.id == l.id) && new.iter().any(|x| x.id == l.id);
     let one = |b: &mut Pixmap, l: &Layer, t: f64, view: View| {
         if let Some(lens) = sight(s, l, t, view) {
-            layer(b, p, s, l, t - l.start, view, lens, o);
+            match l.tuck {
+                None => layer(b, p, s, l, t - l.start, view, lens, o),
+                Some(k) => tucked(b, p, s, l, k, board_of(pass), t, view, lens, o),
+            }
         }
     };
     let blank = || {
@@ -783,8 +786,76 @@ fn stack_on<S: Surface>(dst: &mut S, p: &Project, s: &Scene, by: Option<u64>, lt
             continue;
         }
         if let Some(lens) = sight(s, l, lt, view) {
-            layer(dst, p, s, l, lt - l.start, view, lens, o);
+            match l.tuck {
+                None => layer(dst, p, s, l, lt - l.start, view, lens, o),
+                Some(k) => dst.cpu(&mut |pm| tucked(pm, p, s, l, k, by, lt, view, lens, o)),
+            }
         }
+    }
+}
+
+/// Un calque glissé derrière le décor ou le sujet des images déjà dessinées.
+#[allow(clippy::too_many_arguments)]
+fn tucked(pm: &mut Pixmap, p: &Project, s: &Scene, l: &Layer, k: crate::Tuck, by: Option<u64>, lt: f64, view: View, lens: Lens, o: &Options) {
+    let under = pm.clone();
+    layer(pm, p, s, l, lt - l.start, view, lens, o);
+    if let Some(m) = front(p, s, l, k, by, lt, view, (pm.width(), pm.height()), o) {
+        bring(pm, &under, &m);
+    }
+}
+
+/// Ce qui, dans les images placées sous `l`, passe devant lui : seule son opacité compte.
+#[allow(clippy::too_many_arguments)]
+fn front(p: &Project, s: &Scene, l: &Layer, tuck: crate::Tuck, by: Option<u64>, lt: f64, view: View, (w, h): (u32, u32), o: &Options) -> Option<Pixmap> {
+    let cut = tuck.cut();
+    let order = s.order(lt);
+    let at = order.iter().position(|i| s.layers[*i].id == l.id)?;
+    let below: Vec<&Layer> = order[..at].iter().map(|i| &s.layers[*i]).filter(|l| matches!(l.kind, Kind::Image(_)) && board_of(l) == by && l.active_at(lt)).collect();
+    // Ce qu'une image recouvre entièrement ne compte plus.
+    let hides = |l: &Layer| scene::covers(p, l, lt - l.start) && scene::fading(l, lt - l.start) > 0.999 && matches!(&l.kind, Kind::Image(i) if i.cut.is_none());
+    let from = below.iter().rposition(|l| hides(l)).unwrap_or(0);
+    let mut out: Option<Pixmap> = None;
+    for b in &below[from..] {
+        let Kind::Image(i) = &b.kind else { continue };
+        let Some(lens) = sight(s, b, lt, view) else { continue };
+        let draw = |cut: crate::Cut| {
+            let mut plain = (*b).clone();
+            (plain.shadow, plain.glow, plain.shine, plain.marker, plain.tuck, plain.blend) = (None, None, None, None, None, Blend::Normal);
+            plain.kind = Kind::Image(ImageProps { cut, grade: None, flash: None, relief: None, look: PhotoLook::default(), ..i.clone() });
+            let mut pm = Pixmap::new(w, h)?;
+            layer(&mut pm, p, s, &plain, lt - b.start, view, lens, o);
+            Some(pm)
+        };
+        // Une image déjà détourée est un objet : elle passe devant tout entière.
+        let own = !i.cut.is_none();
+        let mine = draw(if own { i.cut.clone() } else { cut.clone() })?;
+        // Tant que le sujet n'est pas reconnu, l'image entière cacherait le titre.
+        let ready = own || cut.mode != crate::CutMode::Auto || match &i.video {
+            None => p.assets.get(&i.asset).is_some_and(|a| a.mask_ready().is_some()),
+            Some(take) => p.videos.get(&i.asset).is_some_and(|v| v.people_seen(take.shot(lt - b.start, v.duration))),
+        };
+        if let Some(m) = &mut out {
+            let whole = draw(i.cut.clone())?;
+            for (m, a) in m.data_mut().chunks_exact_mut(4).zip(whole.data().chunks_exact(4)) {
+                m[3] = (m[3] as u32 * (255 - a[3] as u32) / 255) as u8;
+            }
+        }
+        let m = out.get_or_insert(Pixmap::new(w, h)?);
+        if ready {
+            for (m, a) in m.data_mut().chunks_exact_mut(4).zip(mine.data().chunks_exact(4)) {
+                m[3] = m[3].saturating_add(a[3]);
+            }
+        }
+    }
+    out
+}
+
+/// Remet `under` par-dessus `dst`, là où `mask` est opaque.
+fn bring(dst: &mut Pixmap, under: &Pixmap, mask: &Pixmap) {
+    let pixels = dst.data_mut().chunks_exact_mut(4).zip(under.data().chunks_exact(4)).zip(mask.data().chunks_exact(4));
+    for ((d, u), m) in pixels.filter(|(_, m)| m[3] > 0) {
+        let k = m[3] as u32;
+        (0..4).for_each(|c| d[c] = ((d[c] as u32 * (255 - k) + u[c] as u32 * k + 127) / 255) as u8);
     }
 }
 
@@ -2181,6 +2252,75 @@ mod tests {
         let white = (0..20).flat_map(|k| cells(1.0 + k as f64 * 0.05)).filter(|c| c[1] > 240).count();
         assert!((3..60).contains(&white), "{white} carreaux blancs");
         assert!(cells(2.0).iter().all(|c| *c == [0xB0, 0, 0, 255]));
+    }
+
+    /// Un ciel, une tour rouge devant.
+    fn town() -> Arc<Asset> {
+        let mut pm = Pixmap::new(640, 360).unwrap();
+        for (i, d) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i % 640, i / 640);
+            let c = if (280..360).contains(&x) && y > 60 || y > 280 { [150, 40, 30] } else { [150 + (y / 6) as u8, 190, 235] };
+            d.copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+        Arc::new(Asset::plain(pm))
+    }
+
+    fn over_town(tuck: Option<Tuck>, flash: Option<Flash>) -> Project {
+        let mut p = Project::blank(Aspect::Wide);
+        p.assets.insert(9, town());
+        let s = &mut p.scenes[0];
+        s.layers.clear();
+        let kind = Kind::Image(ImageProps { flash, ..ImageProps::new(9, vec2(1920.0, 1080.0)) });
+        let mut photo = Layer::new(1, "ville", kind, 0.0, 3.0);
+        photo.pos = vec2(960.0, 540.0).into();
+        let bar = ShapeProps::new(ShapeKind::Rect, 1600.0, 200.0);
+        let mut title = Layer::new(2, "titre", Kind::Shape(bar), 0.0, 3.0);
+        (title.pos, title.fill, title.tuck) = (vec2(960.0, 400.0).into(), Fill::solid(Color::hex(0x00FF00)), tuck);
+        s.layers.extend([photo, title]);
+        p
+    }
+
+    fn color(p: &Project, t: f64, x: u32, y: u32) -> [u8; 3] {
+        let pm = render(p, t, &Options::fit(p, 640));
+        let c = pm.pixel(x, y).unwrap();
+        [c.red(), c.green(), c.blue()]
+    }
+
+    #[test]
+    fn a_title_slips_between_the_sky_and_the_buildings() {
+        let (free, held) = (over_town(None, None), over_town(Some(Tuck::Sky), None));
+        // Devant le ciel, mais derrière la tour.
+        assert_eq!((color(&free, 1.0, 100, 133), color(&held, 1.0, 100, 133)), ([0, 255, 0], [0, 255, 0]));
+        assert_eq!((color(&free, 1.0, 320, 133), color(&held, 1.0, 320, 133)), ([0, 255, 0], [150, 40, 30]));
+        // L'enregistrement s'en souvient, et une photo sans ciel ne cache rien.
+        assert!(serde_json::to_string(&held.scenes[0]).unwrap().contains("tuck") && !serde_json::to_string(&free.scenes[0]).unwrap().contains("tuck"));
+        let mut dark = over_town(Some(Tuck::Sky), None);
+        dark.assets.insert(9, Arc::new(Asset::plain({ let mut pm = Pixmap::new(64, 36).unwrap(); pm.fill(tiny_skia::Color::from_rgba8(20, 60, 20, 255)); pm })));
+        assert_eq!(color(&dark, 1.0, 320, 133), [0, 255, 0]);
+    }
+
+    #[test]
+    fn a_tucked_title_stays_behind_during_a_transition() {
+        let mut p = over_town(Some(Tuck::Sky), None);
+        let t = Transition { dur: 0.6, ..Transition::of(TransitionKind::Whip) };
+        p.scenes[0].layers.push(Layer::new(3, "passage", Kind::Pass(t), 2.7, 3.3));
+        // Le balayage démarre à peine : la tour cache toujours le titre.
+        let c = color(&p, 2.72, 320, 133);
+        assert!(c[0] > 100 && c[1] < 90, "{c:?}");
+        assert!(color(&p, 2.72, 100, 133)[1] > 200);
+    }
+
+    #[test]
+    fn the_scenery_flashes_and_the_sky_stays() {
+        let flash = Flash { on: FlashOn::Scenery, at: 0.5, ..Flash::default() };
+        let p = over_town(None, Some(flash));
+        let tower = |t| color(&p, t, 320, 260);
+        assert_eq!((tower(0.4), tower(0.55), tower(2.0)), ([150, 40, 30], [255; 3], [150, 40, 30]));
+        assert!(tower(0.8)[1] > 60 && tower(0.8)[1] < 250, "il s'éteint peu à peu : {:?}", tower(0.8));
+        assert!(color(&p, 0.55, 30, 20)[0] < 160);
+        // En tranches, la gauche s'allume avant la droite.
+        let p = over_town(None, Some(Flash { on: FlashOn::All, slices: true, ..flash }));
+        assert!(color(&p, 0.54, 20, 300) == [255; 3] && color(&p, 0.54, 620, 300) == [150, 40, 30]);
     }
 
     #[test]

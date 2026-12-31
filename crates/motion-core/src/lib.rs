@@ -27,6 +27,7 @@ pub mod toon;
 pub mod list;
 pub mod listen;
 pub mod model;
+pub mod montage;
 pub mod neat;
 mod outline;
 mod over;

@@ -201,7 +201,7 @@ impl Grid {
         let Some(m) = &mut l.repeat else { return };
         let peak = match m.preset {
             LoopPreset::Pulse => 0.25,
-            LoopPreset::Blink => 0.0,
+            LoopPreset::Blink | LoopPreset::Light => 0.0,
             _ => return,
         };
         let Some(b) = self.at.iter().find(|b| **b >= t - SAME) else { return };
@@ -414,7 +414,7 @@ mod tests {
             sync(&mut p);
             let from = p.scene_start(1);
             let cycle = if bpm > 150.0 { 2.0 } else { 1.0 } * 60.0 / bpm;
-            let at = |i: usize, t: f64| loop_fx(p.scenes[1].layers[i].repeat.as_ref().unwrap(), (t - from) as f32, 0, 10.0);
+            let at = |i: usize, t: f64| loop_fx(p.scenes[1].layers[i].repeat.as_ref().unwrap(), (t - from) as f32, 0, 1, 10.0);
             let b = p.beats(&p.sounds[0], 8.0).into_iter().find(|t| *t >= from).unwrap();
             // Le calque n'existe pas avant le début de la scène : on regarde à partir du cycle suivant.
             for k in 1..4 {

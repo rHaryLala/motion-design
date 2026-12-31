@@ -245,8 +245,8 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
         Kind::Text(p) => p.size * 0.9,
         _ => (area.w().min(area.h()) * 0.5).clamp(40.0, 320.0),
     };
-    if let Some(r) = l.repeat.as_ref().filter(|r| r.preset != LoopPreset::Wave) {
-        let fx = loop_fx(r, t as f32, 0, step);
+    if let Some(r) = l.repeat.as_ref().filter(|r| !r.preset.by_letter()) {
+        let fx = loop_fx(r, t as f32, 0, 1, step);
         base = base.after(&fx_matrix(&fx, area.center()));
     }
     let mut c = Ctx { l, t, view, base, pos: l.pos.at(t), area, counts: [1; 4], step, slice: None };
@@ -354,7 +354,19 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
                         look.fine = 0.0;
                     }
                     let g = Geom::Image { asset, radius, look, part, hold, edge, relief, grade };
+                    let lit = i.flash.filter(|f| view.pictures != Pictures::Skip && f.lit(t as f32)).and_then(|f| Some((f, bright(p, i, &f, &g, t, view, scale)?)));
                     put(g, Color::WHITE.alpha((255.0 * there).round() as u8), window, &mut out);
+                    if let Some((f, g)) = lit {
+                        let levels = f.levels(t as f32);
+                        let n = if f.slices { Flash::SLICES } else { 1 };
+                        let wide = window.w() / n as f32;
+                        for (k, level) in levels.into_iter().take(n).enumerate().filter(|l| l.1 > 0.004) {
+                            let x = window.x0 + wide * k as f32;
+                            let c = Ctx { slice: f.slices.then(|| Box2 { x0: x, x1: x + wide, ..window }), ..c };
+                            let fx = Fx { flash: 1.0, alpha: fx.alpha * there * level, ..fx };
+                            push(&c, g.clone(), Paint::Solid(Color::WHITE), window, area, area, &fx, 0.0, &mut out);
+                        }
+                    }
                 }
                 if let Some(a) = sketch {
                     let own = l.stroke.as_ref().filter(|s| s.width > 0.0);
@@ -394,6 +406,43 @@ pub(crate) fn made(p: &Project, l: &Layer, t: f64, view: View, board: Option<&(A
         }
     }
     out
+}
+
+/// La même image, où il ne reste que ce qui s'illumine. Rien tant que le sujet n'est pas reconnu.
+fn bright(p: &Project, i: &ImageProps, f: &Flash, g: &Geom, t: f64, view: View, scale: impl Fn(u32, u32) -> f32) -> Option<Geom> {
+    let Geom::Image { asset, radius, part, hold, edge, .. } = g else { return None };
+    let asset = match f.cut().filter(|_| i.cut.is_none()) {
+        None => asset.clone(),
+        Some(cut) => {
+            let a = match &i.video {
+                None => p.assets.get(&i.asset)?.clone(),
+                Some(take) => {
+                    let v = p.videos.get(&i.asset)?;
+                    let shot = take.shot(t, v.duration);
+                    // L'image elle-même est déjà à l'écran : sa silhouette n'a pas besoin de tous les détails.
+                    let k = scale(v.width, v.height) * 0.5;
+                    let a = match view.pictures {
+                        Pictures::Exact => v.picture_cut(shot, k, &cut, None)?,
+                        _ => v.held_sketch(shot, k, &cut, None, None, None)?.0,
+                    };
+                    if cut.mode == crate::CutMode::Auto && !v.people_seen(shot) {
+                        return None;
+                    }
+                    a
+                }
+            };
+            if i.video.is_some() {
+                a
+            } else {
+                let cut = a.shown(&cut, None, scale(a.image.width(), a.image.height()));
+                if f.on == FlashOn::Subject && a.mask_ready().is_none() {
+                    return None;
+                }
+                cut
+            }
+        }
+    };
+    Some(Geom::Image { asset, radius: *radius, look: PhotoLook::default(), part: *part, hold: *hold, edge: edge.clone(), relief: None, grade: None })
 }
 
 /// L'objet que suit une forme, à cet instant.
@@ -531,7 +580,7 @@ fn active_unit(l: &Layer, t: f64) -> Unit {
             want(m.unit);
         }
     }
-    if l.repeat.as_ref().is_some_and(|r| r.preset == LoopPreset::Wave) {
+    if l.repeat.as_ref().is_some_and(|r| r.preset.by_letter()) {
         want(Unit::Letter);
     }
     u
@@ -729,8 +778,8 @@ fn fx_at(c: &Ctx, idx: &[usize; 4], area: Box2, frame: Box2) -> Fx {
         let p = 1.0 - m.progress(t - (len - m.dur), idx[s], c.counts[s]);
         fx = fx.and(preset_fx(m, p, ext(m.dir), true));
     }
-    if let Some(r) = l.repeat.as_ref().filter(|r| r.preset == LoopPreset::Wave) {
-        fx = fx.and(loop_fx(r, t, idx[3], c.step));
+    if let Some(r) = l.repeat.as_ref().filter(|r| r.preset.by_letter()) {
+        fx = fx.and(loop_fx(r, t, idx[3], c.counts[3], c.step));
     }
     fx
 }

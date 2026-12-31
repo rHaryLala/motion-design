@@ -362,6 +362,12 @@ impl Video {
         self.file.as_ref()?.matte.get()?.progress(who)
     }
 
+    /// Vrai si les personnes de ces images sont déjà détourées.
+    pub fn people_seen(&self, shot: Shot) -> bool {
+        let m = self.file.as_ref().and_then(|f| f.matte.get());
+        m.is_some_and(|m| self.ranks(shot).all(|n| m.settled(n as usize) && m.error().is_none()))
+    }
+
     /// Pourquoi les personnes n'ont pas pu être détourées.
     pub fn people_error(&self) -> Option<&str> {
         self.file.as_ref()?.matte.get()?.error()
@@ -891,7 +897,7 @@ impl Opened {
     fn trim(&self, a: Arc<Asset>, n: usize, scale: f32, cut: &Cut) -> Arc<Asset> {
         let mask = match cut.mode {
             CutMode::Keep => return a,
-            CutMode::Key | CutMode::Paint => None,
+            CutMode::Key | CutMode::Paint | CutMode::Sky => None,
             CutMode::Auto => match self.mask(n) {
                 None => return a,
                 m => m,

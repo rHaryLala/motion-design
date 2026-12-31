@@ -4,10 +4,12 @@
 pub(crate) mod fill;
 mod logo;
 pub mod net;
+mod sky;
 
 use crate::Within;
 pub use fill::{behind, erase};
 pub use logo::{bright, free, graphic};
+pub use sky::{Horizon, horizon};
 pub use net::{Brain, Mask, Net};
 
 use crate::model::{Color, Vec2};
@@ -26,6 +28,8 @@ pub enum CutMode {
     Key,
     /// Rien n'est gardé, sauf ce qui est peint.
     Paint,
+    /// Le ciel est retiré : il reste ce qui se découpe sur lui. Sans ciel, il ne reste rien.
+    Sky,
 }
 
 /// Ce qu'on retire d'une photo ou d'une vidéo.
@@ -122,6 +126,10 @@ pub fn bare(img: &Pixmap, mask: Option<&Mask>, cut: &Cut) -> Pixmap {
     match (cut.mode, mask) {
         (CutMode::Auto, Some(m)) => auto(&mut out, m, cut.edge),
         (CutMode::Key, _) => key(&mut out, cut),
+        (CutMode::Sky, _) => match sky::front(img) {
+            Some(m) => auto(&mut out, &m, cut.edge),
+            None => out.fill(tiny_skia::Color::TRANSPARENT),
+        },
         (CutMode::Paint, _) => out.fill(tiny_skia::Color::TRANSPARENT),
         _ => {}
     }
