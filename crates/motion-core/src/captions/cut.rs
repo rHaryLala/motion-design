@@ -47,7 +47,7 @@ pub(super) fn weak(w: &str) -> bool {
     WEAK.contains(&format!(" {} ", bare(w)))
 }
 
-pub(super) fn ends(w: &str) -> bool {
+pub(crate) fn ends(w: &str) -> bool {
     w.trim_end_matches(['»', '”', '"', ')', '\u{a0}', ' ']).ends_with(['.', '!', '?', '…'])
 }
 

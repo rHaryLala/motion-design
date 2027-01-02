@@ -64,7 +64,7 @@ pub const BLANK: f64 = 0.5;
 /// Ce qui reste de chaque côté d'un blanc retiré : la phrase respire, et rien n'est mordu.
 const BREATH: f64 = 0.12;
 /// Pas de la mesure du volume.
-const STEP: f64 = 0.01;
+pub(crate) const STEP: f64 = 0.01;
 /// Sous la voix, en décibels : on n'entend plus rien d'utile.
 const DROP: f32 = 16.0;
 
@@ -73,7 +73,7 @@ fn round(v: f64) -> f64 {
 }
 
 /// Force du son, en décibels, tous les centièmes de seconde.
-fn levels(a: &Audio) -> Vec<f32> {
+pub(crate) fn levels(a: &Audio) -> Vec<f32> {
     let hop = (RATE as f64 * STEP) as usize;
     let one = |c: &[[i16; 2]]| {
         let e: f64 = c.iter().map(|f| ((f[0] as f64 + f[1] as f64) / 65536.0).powi(2)).sum();

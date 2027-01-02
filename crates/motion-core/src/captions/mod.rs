@@ -1,7 +1,7 @@
 //! Les sous-titres : une piste de textes datés, posée sur toute la vidéo. Ils naissent d'une voix écoutée ou sont
 //! écrits à la main, et se retouchent un par un.
 
-mod cut;
+pub(crate) mod cut;
 mod draw;
 mod look;
 mod place;
