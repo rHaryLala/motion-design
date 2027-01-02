@@ -520,6 +520,7 @@ pub fn tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     tools(app, ui, all.len());
+    super::mend::button(app, ui);
     rows(app, ui, &all);
 }
 

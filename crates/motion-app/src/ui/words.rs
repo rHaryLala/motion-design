@@ -217,6 +217,7 @@ fn tools(app: &mut App, ui: &mut Ui, page: &Page) {
     if primary(ui, "Trouver les passages forts…", 30.0).on_hover_text("Chacun devient une vidéo verticale prête à publier").clicked() {
         super::shorts::open(app, Some(page.of), true);
     }
+    super::mend::button(app, ui);
     if cut {
         app.cut_page(page, &there);
     } else if back {

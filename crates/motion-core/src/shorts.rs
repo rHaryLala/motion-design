@@ -3,6 +3,7 @@
 
 use crate::audio::{Audio, Sound};
 use crate::captions::cut::ends;
+use crate::captions::mend::{self, Fix};
 use crate::captions::{Look, Source, Style};
 use crate::center::Center;
 use crate::model::*;
@@ -51,6 +52,8 @@ pub struct Clip {
     pub text: String,
     pub why: Vec<Why>,
     pub score: f32,
+    /// Phrases qu'une IA a corrigées : l'ancienne et la nouvelle.
+    pub mended: Vec<[String; 2]>,
 }
 
 impl Clip {
@@ -417,7 +420,7 @@ fn clip(all: &[Line], (i, j): (usize, usize), score: f32, most: f64) -> Clip {
     why.sort_by_key(|w| std::cmp::Reverse(weight(w)));
     why.truncate(3);
     let (a, b) = (&part[0], &part[part.len() - 1]);
-    Clip { from: a.from, to: b.to + b.after.min(0.4), cuts, hook: hook.trim().into(), text, why, score }
+    Clip { from: a.from, to: b.to + b.after.min(0.4), cuts, hook: hook.trim().into(), text, why, score, mended: Vec::new() }
 }
 
 fn choose(mut all: Vec<Line>, db: &[f32], secs: [f64; 2], most: f64) -> Vec<Clip> {
@@ -456,6 +459,11 @@ pub fn find_by_ear(a: &Audio, secs: [f64; 2], parts: &[[f64; 2]]) -> Vec<Clip> {
     choose(breaths(a, &db, parts), &db, secs, PAUSE_BLIND)
 }
 
+/// Les phrases d'un texte : le rang du premier mot, et la fin.
+pub(crate) fn sentences(s: &Script, keep: &dyn Fn(usize) -> bool) -> Vec<(usize, f64)> {
+    lines(s, keep).into_iter().map(|l| (l.at, l.to)).collect()
+}
+
 /// Par quoi commence la demande : elle se reconnaît si on la recolle à la place de la réponse.
 const ASK: &str = "Voici ce qui est dit dans une vidéo, phrase par phrase.";
 /// Le plus long passage qu'on accepte d'une IA, en secondes.
@@ -478,8 +486,11 @@ pub fn question(s: &Script, secs: [f64; 2], keep: &dyn Fn(usize) -> bool) -> Str
          Le texte a été écrit par un logiciel qui écoute : quelques mots peuvent être faux.\n\n\
          Réponds seulement avec une ligne par passage, le meilleur d'abord, sous cette forme : numéro de la première phrase, tiret, \
          numéro de la dernière phrase, barre verticale, titre court dans la langue de la vidéo. Par exemple :\n\
-         120-164 | Tu n'es jamais seul\n\nLe texte :\n",
-        secs[0], secs[1]
+         120-164 | Tu n'es jamais seul\n\n\
+         Ensuite, pour les phrases de ces passages où le logiciel a mal entendu un mot, ajoute une ligne qui commence par le \
+         signe égal, avec la phrase entière corrigée. Par exemple :\n\
+         =120 | Pourquoi as-tu encore peur ?\n{}\n\nLe texte :\n",
+        secs[0], secs[1], mend::RULES
     );
     for l in &all {
         let t = l.from as u32;
@@ -507,16 +518,32 @@ fn told(row: &str) -> Option<(usize, usize, String)> {
     Some((a, b, title.trim_matches(|c: char| c.is_whitespace() || "\"“”«»".contains(c)).chars().take(90).collect()))
 }
 
-/// Les passages qu'une IA a choisis, d'après sa réponse à `question`.
-pub fn answer(s: &Script, a: &Audio, said: &str, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Clip>, String> {
+/// « =120 | Phrase corrigée ».
+fn mends(row: &str) -> bool {
+    row.trim_start_matches(['-', '*', '•', '`', '|', ' ']).starts_with('=')
+}
+
+/// Les passages qu'une IA a choisis, d'après sa réponse à `question`, et les mots qu'elle corrige dans cette voix.
+pub fn answer(of: Source, s: &Script, a: &Audio, said: &str, keep: &dyn Fn(usize) -> bool) -> Result<(Vec<Clip>, Vec<Fix>), String> {
     if said.contains(ASK) {
         return Err("C'est le texte à envoyer à l'IA, pas sa réponse. Colle-le chez elle, puis copie ce qu'elle répond.".into());
     }
     let mut all = lines(s, keep);
     weigh(&mut all, &levels(a));
-    let rows: Vec<_> = said.lines().filter_map(told).collect();
+    let rows: Vec<_> = said.lines().filter(|l| !mends(l)).filter_map(told).collect();
     if rows.is_empty() {
         return Err("Je ne trouve pas de passage dans ce texte. Copie toute la réponse de l'IA, puis colle-la ici.".into());
+    }
+    // Une correction douteuse ne passe pas toute seule.
+    let mut fixes: Vec<(usize, Fix)> = Vec::new();
+    for (n, t) in said.lines().filter(|l| mends(l)).filter_map(mend::numbered) {
+        let Some(l) = all.iter_mut().find(|l| l.at == n).filter(|_| fixes.iter().all(|f| f.0 != n)) else { continue };
+        let old = mend::said(of, s, l.at, l.to);
+        let t = mend::unquote(&t, &l.text).to_string();
+        if let Some(f) = Fix::new(old, &t).filter(|f| f.doubt.is_none()) {
+            l.text = f.text.clone();
+            fixes.push((n, f));
+        }
     }
     let mut out: Vec<Clip> = Vec::new();
     for (from, to, title) in rows {
@@ -534,6 +561,8 @@ pub fn answer(s: &Script, a: &Audio, said: &str, keep: &dyn Fn(usize) -> bool) -
             c.hook = title;
         }
         c.why = vec![Why::Sense];
+        let own = fixes.iter().filter(|(n, _)| (all[i].at..=all[j].at).contains(n));
+        c.mended = own.map(|(_, f)| [f.phrase.text(), f.text.clone()]).collect();
         out.push(c);
         if out.len() == MANY {
             break;
@@ -542,7 +571,7 @@ pub fn answer(s: &Script, a: &Audio, said: &str, keep: &dyn Fn(usize) -> bool) -
     if out.is_empty() {
         return Err("Les passages de cette réponse ne vont pas avec cette vidéo. Copie le texte de nouveau et refais la demande.".into());
     }
-    Ok(out)
+    Ok((out, fixes.into_iter().map(|f| f.1).collect()))
 }
 
 impl Project {
@@ -678,6 +707,8 @@ mod tests {
 
     /// Une voix où chaque mot dure 0,35 s. « | » : silence d'une seconde et demie ; « ~ » : la salle. Un mot en
     /// capitales est dit fort.
+    const V: Source = Source::Sound(1);
+
     fn speech(text: &str) -> (Script, Audio) {
         let (mut bits, mut pcm, mut t) = (Vec::new(), vec![[0i16; 2]; 80], 0.0);
         const SPEED: u32 = 8000;
@@ -833,27 +864,32 @@ mod tests {
             format!("| Phrases | Titre |\n|---|---|\n| [{}] – [{}] | N'aie pas peur |", n[1], n[3]),
             format!("- {} à {} | N'aie pas peur | 20 s\n{row} | Le même\n900-950 | Ailleurs", n[1], n[3]),
         ] {
-            let c = answer(&s, &a, &said, ALL).unwrap();
+            let c = answer(V, &s, &a, &said, ALL).unwrap().0;
             assert_eq!(c.len(), 1, "{said}");
             assert_eq!((c[0].hook.as_str(), c[0].why.as_slice()), ("N'aie pas peur", &[Why::Sense][..]), "{said}");
             assert!(c[0].text.starts_with("pourquoi") && c[0].text.ends_with("dort pas.") && c[0].cuts.len() == 1, "{:?}", c[0]);
         }
+        // Elle corrige aussi des mots, mais pas ce qui change le sens.
+        let said = format!("{row} | X\n\n={} | Pourquoi as-tu si peur ?\n- ={} | Il dort.", n[1], n[3]);
+        let (c, f) = answer(V, &s, &a, &said, ALL).unwrap();
+        assert!(c.len() == 1 && f.len() == 1 && c[0].mended.len() == 1, "{f:?}");
+        assert!(c[0].text.starts_with("Pourquoi as-tu si peur ?") && c[0].text.ends_with("dort pas."), "{}", c[0].text);
         // Une seule phrase, et l'ordre de l'IA.
-        let c = answer(&s, &a, &format!("{0}-{0} | B\n{1} | A", n[3], n[1]), ALL).unwrap();
+        let c = answer(V, &s, &a, &format!("{0}-{0} | B\n{1} | A", n[3], n[1]), ALL).unwrap().0;
         assert!(c.len() == 2 && c[0].hook == "B" && c[1].hook == "A");
         for bad in ["", "Je ne peux pas.", "Entre 15 et 30 secondes | oui", "18-12 | à l'envers", "99999999999999999999999-3 | trop", &q] {
-            assert!(answer(&s, &a, bad, ALL).is_err(), "{bad}");
+            assert!(answer(V, &s, &a, bad, ALL).is_err(), "{bad}");
         }
         // Retirer un passage ne change pas le numéro des autres, et rien n'enjambe le trou.
         let (gone, end) = (n[2], n[3]);
         let keep = |i: usize| !(gone..end).contains(&i);
-        assert!(answer(&s, &a, &format!("{row} | X"), &keep).is_err());
-        assert_eq!(answer(&s, &a, &format!("{0}-{0} | X", n[3]), &keep).unwrap()[0].text, "il ne dort pas.");
+        assert!(answer(V, &s, &a, &format!("{row} | X"), &keep).is_err());
+        assert_eq!(answer(V, &s, &a, &format!("{0}-{0} | X", n[3]), &keep).unwrap().0[0].text, "il ne dort pas.");
     }
 
     #[test]
     fn a_name_fits_in_a_file() {
-        let c = Clip { from: 0.0, to: 1.0, cuts: vec![], hook: "« Pourquoi as-tu encore peur : de quoi ? »".into(), text: String::new(), why: vec![], score: 0.0 };
+        let c = Clip { from: 0.0, to: 1.0, cuts: vec![], hook: "« Pourquoi as-tu encore peur : de quoi ? »".into(), text: String::new(), why: vec![], score: 0.0, mended: vec![] };
         assert_eq!(name_of(&c, 1), "Short 1 - Pourquoi as-tu encore peur de");
     }
 

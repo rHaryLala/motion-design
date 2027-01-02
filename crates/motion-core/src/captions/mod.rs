@@ -4,6 +4,7 @@
 pub(crate) mod cut;
 mod draw;
 mod look;
+pub mod mend;
 mod place;
 mod stack;
 

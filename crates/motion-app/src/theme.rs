@@ -502,6 +502,17 @@ pub fn icon_toggle(ui: &mut Ui, i: Icon, tip: &str, on: bool) -> Response {
     resp.on_hover_text(tip)
 }
 
+/// Une case à cocher sur une carte : vide, son bord se voit.
+pub fn tick(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_fill = HOVER;
+        w.inactive.bg_stroke = Stroke::new(1.0, WEAK);
+        ui.checkbox(on, name)
+    })
+    .inner
+}
+
 /// Bouton principal, vert citron.
 pub fn primary(ui: &mut Ui, s: &str, height: f32) -> Response {
     let g = ui.painter().layout_no_wrap(s.into(), FontId::new(13.5, bold()), DARK);

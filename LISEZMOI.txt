@@ -323,6 +323,13 @@ Tu peux aussi le tirer directement dans l'image.
 Si tu déplaces, coupes ou ralentis la vidéo, ses sous-titres la suivent.
 Relis toujours avant de publier : le logiciel se trompe sur les noms propres, et davantage quand il y a du bruit,
 de la musique forte ou plusieurs personnes à la fois. Il n'écrit pas le malgache et ne traduit pas.
+« Corriger avec une IA… » retrouve les mots mal entendus, d'après le sens de la phrase :
+1. « Copier le texte », puis colle-le dans Claude, ChatGPT ou Gemini, envoie, et copie toute la réponse.
+2. Reviens dans Hetsika, « Coller la réponse ». Ce qui part est barré, ce qui arrive est en couleur.
+3. Relis, écoute en cas de doute, décoche ce qui n'est pas juste, puis « Appliquer ». Ctrl+Z revient en arrière.
+« À vérifier » signale une correction qui change un nombre, le sens ou presque toute la phrase : elle n'est pas cochée.
+Le même bouton est dans l'onglet « Paroles ». Il faut Internet et un compte chez cette IA ; elle reçoit seulement le
+texte que tu colles.
 « Refaire l'écoute » recommence tout ; tes corrections sont alors perdues, et Ctrl+Z les ramène.
 
 COUPER UNE VIDÉO PAR SON TEXTE
@@ -359,6 +366,7 @@ Pour un choix d'après le sens, clique sur « Une IA en ligne choisit » :
 1. « Copier le texte ». La demande pour l'IA est déjà écrite dedans.
 2. Ouvre Claude, ChatGPT ou Gemini, colle le texte (Ctrl+V, ou Cmd+V sur Mac), envoie, puis copie toute la réponse.
 3. Reviens dans Hetsika, « Coller la réponse ». Les shorts se préparent, avec les titres de l'IA.
+   Elle corrige aussi les mots mal entendus de ces passages ; une correction douteuse n'est pas prise.
 Il faut Internet et un compte chez cette IA. Elle reçoit seulement le texte que tu colles, jamais la vidéo ni le son.
 Si des personnes racontent des choses privées, demande-leur avant d'envoyer leurs paroles à une IA.
 En malgache, ou dans une autre langue : choisis « Malgache, autre ». Le choix se fait alors seulement d'après la voix

@@ -17,6 +17,8 @@ pub mod listing;
 pub mod montage;
 pub mod screens;
 pub mod shorts;
+mod ai;
+pub mod mend;
 pub mod passage;
 pub mod power;
 pub mod reel;

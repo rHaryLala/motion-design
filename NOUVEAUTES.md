@@ -2,6 +2,12 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.23.0
+
+- « Corriger avec une IA… », dans les onglets « Sous-titres » et « Paroles » : Claude, ChatGPT ou Gemini retrouve les mots mal entendus, d'après le sens de la phrase. Tu copies le texte, tu colles la réponse, puis tu relis chaque correction avant de l'appliquer
+- Chaque mot corrigé reste calé sur la voix. Une correction qui change un nombre, le sens ou presque toute la phrase est signalée, et c'est toi qui la coches
+- « Shorts automatiques » : quand une IA choisit les passages, elle corrige aussi leurs mots, dans la même réponse
+
 ## 1.22.0
 
 - « Shorts automatiques » : une IA en ligne peut maintenant choisir les passages d'après le sens. Hetsika prépare le texte et la demande, tu les colles dans Claude, ChatGPT ou Gemini, tu recolles la réponse, et les shorts se préparent avec leurs titres

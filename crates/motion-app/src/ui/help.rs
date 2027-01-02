@@ -15,7 +15,7 @@ pub enum Page {
     Resolve,
 }
 
-const HINTS: [&str; 39] = [
+const HINTS: [&str; 40] = [
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",
@@ -32,6 +32,7 @@ const HINTS: [&str; 39] = [
     "Avant de publier : Exporter, puis « Vérifier d'abord ». Textes oubliés, son trop fort, image floue… « Voir » t'emmène au bon moment.",
     "Glisse une vidéo sur l'image, ou sur une photo pour la remplacer. Tire les bords de sa barre pour la couper.",
     "« Sous-titres automatiques » : le logiciel écoute la voix et écrit ce qu'elle dit. Clique sur un texte pour le corriger, tire les blocs de la timeline pour changer leur moment.",
+    "« Corriger avec une IA… », sous les sous-titres : elle retrouve les mots mal entendus, et tu relis chaque correction avant de l'appliquer.",
     "« Paroles » : tout ce qui est dit s'écrit à gauche. Glisse sur une phrase, puis Suppr, et elle quitte la vidéo ; un clic sur un passage barré le remet. « Enlever les silences » les montre avant de les retirer.",
     "Clique sur la musique, puis « Quand quelqu'un parle », « Baisser ce son » : elle descend sous la voix, puis remonte. Un double-clic sur un son pose un point de volume, à tirer.",
     "« Améliorer la voix », sur un son ou une vidéo : le bruit et l'écho s'en vont, le volume devient égal. « Avant » et « Après » comparent pendant la lecture.",

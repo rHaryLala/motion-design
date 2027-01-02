@@ -12,7 +12,7 @@ use crate::own;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, check, color, export, help, home, inspector, library, montage, power, retouch, shorts, sounds, stage, timeline, update, voice, words};
+use crate::ui::{mend, captions, check, color, export, help, home, inspector, library, montage, power, retouch, shorts, sounds, stage, timeline, update, voice, words};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -145,6 +145,8 @@ pub enum Dialog {
     Montage,
     /// Tirer des vidéos verticales d'une longue prise de parole.
     Shorts,
+    /// Corriger les mots mal entendus avec une IA.
+    Mend,
     /// Donner un nom à un modèle qu'on garde.
     Model,
     /// Des vidéos du projet ne sont plus là où elles étaient.
@@ -286,6 +288,7 @@ pub struct App {
     pub voice: Option<voice::State>,
     pub montage: Option<montage::State>,
     pub shorts: Option<shorts::State>,
+    pub mend: Option<mend::State>,
     /// Projet dont les détourages de vidéo ont été demandés.
     cut_for: Option<Project>,
     /// Demande de placer le curseur dans le champ de texte du calque choisi.
@@ -435,6 +438,7 @@ impl App {
             voice: None,
             montage: None,
             shorts: None,
+            mend: None,
             cut_for: None,
             focus_text: false,
             focus_row: None,
@@ -496,7 +500,7 @@ impl App {
         self.export.path = None;
         self.check = Default::default();
         self.dialog = Dialog::None;
-        (self.retouch, self.voice, self.montage, self.shorts, self.cut_for) = (None, None, None, None, None);
+        (self.retouch, self.voice, self.montage, self.shorts, self.mend, self.cut_for) = (None, None, None, None, None, None);
         self.time = 0.0;
         self.seek(look(&self.doc.project));
         self.prepare_videos();
@@ -2069,6 +2073,7 @@ impl App {
             Dialog::Voice => voice::show(self, ctx),
             Dialog::Montage => montage::show(self, ctx),
             Dialog::Shorts => shorts::show(self, ctx),
+            Dialog::Mend => mend::show(self, ctx),
             Dialog::Shortcuts => help::show(self, ctx),
             Dialog::Power(_) => power::show(self, ctx),
         }
