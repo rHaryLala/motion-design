@@ -7,6 +7,7 @@ Le texte sous un numéro devient celui de la version publiée. Hetsika en montre
 - « Corriger avec une IA… », dans les onglets « Sous-titres » et « Paroles » : Claude, ChatGPT ou Gemini retrouve les mots mal entendus, d'après le sens de la phrase. Tu copies le texte, tu colles la réponse, puis tu relis chaque correction avant de l'appliquer
 - Chaque mot corrigé reste calé sur la voix. Une correction qui change un nombre, le sens ou presque toute la phrase est signalée, et c'est toi qui la coches
 - « Shorts automatiques » : quand une IA choisit les passages, elle corrige aussi leurs mots, dans la même réponse
+- Ctrl+Z (Cmd+Z sur Mac) annule toutes les corrections d'un coup
 
 ## 1.22.0
 
