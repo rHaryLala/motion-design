@@ -425,7 +425,7 @@ fn running(app: &mut App, ui: &mut Ui) {
     let (done, total) = (now.done.load(Relaxed), now.total.load(Relaxed).max(1));
     let cutting = now.cutting.load(Relaxed) as f32 / 1000.0;
     let f = if cutting > 0.0 { cutting } else { (at as f32 + done as f32 / total as f32) / count as f32 };
-    ui.label(strong(if cutting > 0.0 { "Détourage en cours" } else { "Export en cours" }, 20.0));
+    ui.label(strong(if cutting > 0.0 { "Préparation des images" } else { "Export en cours" }, 20.0));
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
     ui.painter().rect_filled(r, 6, ui.visuals().extreme_bg_color);
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * f, r.height())), 6, LIME);
