@@ -5,12 +5,41 @@ use crate::engine::Engine;
 use crate::theme::*;
 use eframe::egui::*;
 use motion_core::audio::Mix;
+use motion_core::dress::Dress;
 use motion_core::export::{CANCELLED, Format, Level, Progress, SIDES, Settings, run, snapshot};
 use motion_core::{Aspect, Project};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// Ce qui accompagne un short : sa couverture et le texte à coller.
+pub struct Kit {
+    pub bare: Arc<Project>,
+    pub dress: Dress,
+    pub title: String,
+    /// L'image choisie. Rien : la meilleure.
+    pub pose: Option<f64>,
+    pub text: String,
+}
+
+impl Kit {
+    pub fn write(&self, film: &Path, go: &dyn Fn() -> bool) -> Result<(), String> {
+        let dir = film.parent().unwrap_or(Path::new(""));
+        let stem = film.file_stem().unwrap_or_default().to_string_lossy();
+        let t = self.pose.or_else(|| self.bare.poses(go).first().copied()).unwrap_or(0.0);
+        if !go() {
+            return Err(CANCELLED.into());
+        }
+        let cover = self.bare.cover(&self.dress, &self.title, t);
+        snapshot(&cover, 0.0, &Settings { side: 1080, ..Settings::default() }, &free_path(dir, &format!("{stem} - couverture"), "jpg"))?;
+        let note = free_path(dir, &format!("{stem} - texte"), "txt");
+        std::fs::write(&note, &self.text).map_err(|e| format!("Écriture impossible ({}) : {e}", note.display()))
+    }
+}
+
+/// Un short à exporter, et l'instant à montrer dans la liste.
+pub type Short = (Arc<Project>, f64, Option<Kit>);
 
 struct Job {
     /// Une par fichier, dans l'ordre où ils sont écrits.
@@ -30,6 +59,7 @@ struct Choice {
     key: String,
     /// Pour un short : l'instant à montrer. Son projet donne son nom au fichier.
     short: Option<f64>,
+    kit: Option<Arc<Kit>>,
 }
 
 static OPENED: AtomicUsize = AtomicUsize::new(0);
@@ -47,13 +77,14 @@ impl Shapes {
             project: Arc::new(if a == now { p.clone() } else { p.turned(a) }),
             key: format!("export:{n}:{a:?}"),
             short: None,
+            kit: None,
         }).into())
     }
 
     /// Plusieurs shorts, chacun dans son fichier.
-    fn shorts(list: Vec<(Arc<Project>, f64)>) -> Shapes {
+    fn shorts(list: Vec<Short>) -> Shapes {
         let n = OPENED.fetch_add(1, Relaxed);
-        let one = |(i, (project, t)): (usize, (Arc<Project>, f64))| Choice { aspect: Aspect::Tall, on: true, project, key: format!("export:{n}:{i}"), short: Some(t) };
+        let one = |(i, (project, t, kit)): (usize, Short)| Choice { aspect: Aspect::Tall, on: true, project, key: format!("export:{n}:{i}"), short: Some(t), kit: kit.map(Arc::new) };
         Shapes(list.into_iter().enumerate().map(one).collect())
     }
 
@@ -127,7 +158,7 @@ pub struct State {
 
 impl State {
     /// Prépare l'export de plusieurs shorts, à la taille que gardent les réseaux.
-    pub fn shorts(&mut self, list: Vec<(Arc<Project>, f64)>) {
+    pub fn shorts(&mut self, list: Vec<Short>) {
         self.usual.get_or_insert(self.settings.side);
         self.settings.side = 1080;
         self.shapes = Shapes::shorts(list);
@@ -295,7 +326,8 @@ fn settings(app: &mut App, ui: &mut Ui) {
     let size = sizes.join(", ");
     let info = if shorts {
         let long: f64 = app.export.shapes.chosen().map(|s| s.project.duration()).sum();
-        format!("{size} pixels, {} en tout", crate::words::span(long))
+        let kit = if app.export.shapes.chosen().any(|s| s.kit.is_some()) { ", avec couverture et texte à coller" } else { "" };
+        format!("{size} pixels, {} en tout{kit}", crate::words::span(long))
     } else if app.export.still {
         format!("{size} pixels")
     } else {
@@ -386,7 +418,7 @@ fn start(app: &mut App, path: &Path, ctx: &Context) {
     let paths = app.export.shapes.files(path);
     let progress: Vec<Arc<Progress>> = paths.iter().map(|_| Arc::default()).collect();
     let at = Arc::new(AtomicUsize::new(0));
-    let work: Vec<_> = app.export.shapes.chosen().map(|s| s.project.clone()).zip(paths.clone()).zip(progress.clone()).collect();
+    let work: Vec<_> = app.export.shapes.chosen().map(|s| (s.project.clone(), s.kit.clone())).zip(paths.clone()).zip(progress.clone()).collect();
     let result = Arc::new(Mutex::new(None));
     let (s, t) = (app.export.settings.clone(), app.time);
     let still = app.export.still;
@@ -394,7 +426,7 @@ fn start(app: &mut App, path: &Path, ctx: &Context) {
     app.engine.pause(true);
     std::thread::spawn(move || {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for (i, ((p, pa), pr)) in work.iter().enumerate() {
+            for (i, (((p, kit), pa), pr)) in work.iter().enumerate() {
                 now.store(i, Relaxed);
                 if pr.cancel.load(Relaxed) {
                     return Err(CANCELLED.into());
@@ -408,6 +440,9 @@ fn start(app: &mut App, path: &Path, ctx: &Context) {
                     (_, Format::Png) => run(p, &s, &pa.with_extension(""), pr),
                     _ => run(p, &s, pa, pr),
                 }?;
+                if let Some(k) = kit {
+                    k.write(pa, &|| !pr.cancel.load(Relaxed))?;
+                }
             }
             Ok(())
         }));
@@ -459,6 +494,9 @@ fn finished(app: &mut App, ui: &mut Ui) {
             ui.label(strong(title, 20.0));
             for p in &all {
                 ui.add(Label::new(p.display().to_string()).wrap());
+            }
+            if app.export.shapes.chosen().any(|s| s.kit.is_some()) {
+                ui.label(weak("À côté de chaque vidéo : sa couverture et le texte à coller."));
             }
             ui.horizontal(|ui| {
                 if primary(ui, "Ouvrir le dossier", 34.0).clicked() {

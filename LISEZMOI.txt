@@ -360,7 +360,11 @@ Pour une prédication, une conférence, un témoignage. Rien ne part sur Interne
 « Habillage » ajoute un grand titre au début, un bandeau avec le logo et les noms, et une fin. « Régler… » change la
 couleur, le logo, les noms et la phrase de fin, une fois pour tous les shorts. Pense à changer le nom de la personne
 qui parle. Le titre se modifie dans la liste.
+« Publier… », sur chaque short, montre sa couverture et le texte à coller sur Facebook, TikTok ou YouTube. Écris le lien
+de la vidéo intégrale une fois, il vaut pour tous les shorts de cette vidéo. Relis le texte avant de le publier. Avec
+« Couverture et texte » coché, chaque vidéo exportée a à côté d'elle son image et son texte.
 Chaque short est vertical, cadré sur la personne, sans longs silences, avec les sous-titres « Mots empilés ».
+Les mots se posent sous le visage. Pour les placer toi-même : onglet « Sous-titres », rubrique « Place ».
 La vidéo d'origine n'est jamais modifiée.
 Le choix est automatique : il repère les mots forts, les questions, les phrases courtes, les silences et la voix qui
 monte, mais il ne comprend pas le message. Écoute chaque short en entier avant de le publier, pour qu'une phrase

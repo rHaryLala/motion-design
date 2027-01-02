@@ -3,7 +3,7 @@
 use crate::app::{App, FileMsg, data_dir, open_image};
 use crate::theme::*;
 use eframe::egui::{self, *};
-use motion_core::dress::Dress;
+use motion_core::dress::{Dress, ENDING};
 use motion_core::templates::logo;
 use motion_core::{Asset, Color, Project};
 use std::path::{Path, PathBuf};
@@ -16,12 +16,20 @@ enum Mark {
     Bare,
 }
 
-/// En service, couleur, logo (« zurcher », « autre » ou « sans »), maison, nom, phrase de fin.
-type Saved = (bool, Color, String, [String; 3]);
+/// En service, couleur, logo (« zurcher », « autre » ou « sans »), puis maison, nom, phrase de fin, chaîne, et « seul »
+/// si les vidéos partent sans couverture ni texte. Les derniers peuvent manquer.
+type Saved = (bool, Color, String, Vec<String>);
+
+/// La phrase de fin proposée avant que les extraits ne partent sur d'autres réseaux.
+const OLD_ENDING: &str = "La prédication entière\nest sur notre chaîne";
 
 pub struct State {
     pub on: bool,
     pub dress: Dress,
+    /// Chaque vidéo exportée part avec sa couverture et son texte.
+    pub kit: bool,
+    /// Le projet dont on a noté le lien : il ne sert pas au suivant.
+    linked: String,
     mark: Mark,
     /// Change à chaque réglage : les shorts se préparent de nouveau.
     pub turn: u64,
@@ -34,7 +42,7 @@ const LOGO: &str = "habillage-logo";
 
 impl State {
     fn fresh() -> State {
-        State { on: true, dress: Dress::zurcher(), mark: Mark::Zurcher, turn: 1, dirty: false }
+        State { on: true, dress: Dress::zurcher(), kit: true, linked: String::new(), mark: Mark::Zurcher, turn: 1, dirty: false }
     }
 
     /// Ce qui a été réglé la dernière fois.
@@ -44,15 +52,17 @@ impl State {
     }
 
     fn read(dir: &Path) -> Option<State> {
-        let (on, color, kind, [house, speaker, ending]): Saved = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).ok()?).ok()?;
+        let (on, color, kind, words): Saved = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).ok()?).ok()?;
         let own = || std::fs::read(dir.join(LOGO)).ok().and_then(|b| Asset::decode("Logo", b).ok()).map(Arc::new);
         let (image, mark) = match &*kind {
             "zurcher" => (Some(logo()), Mark::Zurcher),
             "autre" => own().map_or((None, Mark::Bare), |a| (Some(a), Mark::Own)),
             _ => (None, Mark::Bare),
         };
-        let dress = Dress { color, logo: image, house, speaker, ending };
-        Some(State { on, dress, mark, turn: 1, dirty: false })
+        let word = |i: usize| words.get(i).cloned().unwrap_or_default();
+        let ending = Some(word(2)).filter(|e| e != OLD_ENDING).unwrap_or(ENDING.into());
+        let dress = Dress { color, logo: image, house: word(0), speaker: word(1), ending, channel: word(3), link: String::new() };
+        Some(State { on, dress, kit: word(4) != "seul", linked: String::new(), mark, turn: 1, dirty: false })
     }
 
     fn write(&self, dir: &Path) -> std::io::Result<()> {
@@ -62,7 +72,7 @@ impl State {
             Mark::Own => "autre",
             Mark::Bare => "sans",
         };
-        let s: Saved = (self.on, d.color, kind.into(), [d.house.clone(), d.speaker.clone(), d.ending.clone()]);
+        let s: Saved = (self.on, d.color, kind.into(), vec![d.house.clone(), d.speaker.clone(), d.ending.clone(), d.channel.clone(), if self.kit { "" } else { "seul" }.into()]);
         std::fs::create_dir_all(dir)?;
         if let (Mark::Own, Some(a)) = (self.mark, &d.logo) {
             std::fs::write(dir.join(LOGO), &a.bytes)?;
@@ -91,6 +101,18 @@ impl State {
         self.on = on;
         self.touch();
         self.keep();
+    }
+
+    pub fn set_kit(&mut self, on: bool) {
+        (self.kit, self.dirty) = (on, true);
+        self.keep();
+    }
+
+    /// On travaille sur ce projet : le lien noté pour un autre ne vaut plus.
+    pub fn about(&mut self, name: &str) {
+        if self.linked != name {
+            (self.linked, self.dress.link) = (name.into(), String::new());
+        }
     }
 
     pub fn set_logo(&mut self, a: Arc<Asset>) {
@@ -158,6 +180,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, sample: Option<(&Arc<Project>, u64)>) {
             line(ui, "Université, église ou chaîne", "Le nom à côté du logo", &mut st.dress.house, 1);
             line(ui, "Qui parle", "Prénom Nom. Change-le à chaque prédication", &mut st.dress.speaker, 1);
             line(ui, "Phrase de fin", "Ce qu'on lit sous le logo", &mut st.dress.ending, 2);
+            line(ui, "Nom de ta chaîne YouTube", "Écrit sous la phrase de fin. Vide : rien", &mut st.dress.channel, 1);
             if moved {
                 st.touch();
             }
@@ -207,8 +230,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hetsika-essai-habit-{}", std::process::id()));
         let mut s = State::fresh();
         (s.dress.speaker, s.dress.color) = ("Hery".into(), Color::hex(0x8A1538));
+        (s.dress.channel, s.dress.link, s.kit) = ("UAZ Média".into(), "https://youtu.be/x".into(), false);
         s.write(&dir).unwrap();
         let b = State::read(&dir).unwrap();
+        // Le lien change à chaque vidéo : il ne se garde pas.
+        assert!(b.dress.channel == "UAZ Média" && b.dress.link.is_empty() && !b.kit);
         assert!(b.on && b.dress.speaker == "Hery" && b.dress.color == s.dress.color && b.mark == Mark::Zurcher && b.dress.logo.is_some());
         // Son propre logo est gardé avec les réglages, et son absence ne casse rien.
         s.set_logo(Arc::new(Asset::decode("x", logo().bytes.clone()).unwrap()));
@@ -218,6 +244,11 @@ mod tests {
         assert!(!b.on && b.mark == Mark::Own && b.dress.logo.is_some());
         std::fs::remove_file(dir.join(LOGO)).unwrap();
         assert!(State::read(&dir).unwrap().mark == Mark::Bare);
+        // Les réglages d'une version plus ancienne se lisent encore ; sa phrase de fin dit maintenant où aller.
+        let old = serde_json::to_string(&(true, s.dress.color, "zurcher", ["Maison", "Hery", OLD_ENDING])).unwrap();
+        std::fs::write(dir.join(FILE), old).unwrap();
+        let b = State::read(&dir).unwrap();
+        assert!(b.kit && b.dress.house == "Maison" && b.dress.ending == ENDING && b.dress.channel.is_empty());
         std::fs::write(dir.join(FILE), "{").unwrap();
         assert!(State::read(&dir).is_none());
         _ = std::fs::remove_dir_all(&dir);

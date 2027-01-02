@@ -8,7 +8,7 @@ use crate::doc::Media;
 use crate::keep::folder;
 use crate::mine;
 use crate::theme::*;
-use crate::ui::export::free_path;
+use crate::ui::export::{Kit, free_path};
 use crate::words::span;
 use eframe::egui::*;
 use motion_core::dress::title_of;
@@ -28,6 +28,8 @@ pub enum Long {
 pub enum Msg {
     Long(String, Result<Long, String>),
     Found(u64, Result<Vec<Item>, String>),
+    /// Les images qui feraient une bonne couverture à ce short.
+    Poses(u64, usize, Vec<f64>),
     /// Le logo de l'habillage.
     Logo(Result<Arc<motion_core::Asset>, String>),
 }
@@ -47,6 +49,21 @@ pub struct Item {
     /// L'instant à montrer sur sa vignette.
     pose: f64,
     on: bool,
+    poses: Poses,
+    /// Celle qu'on a choisie pour la couverture.
+    pick: usize,
+    /// La couverture, et ce qui l'a faite.
+    cover: Option<(CoverKey, u64, Arc<Project>)>,
+    /// Le texte à publier, quand on l'a changé.
+    note: Option<String>,
+}
+
+type CoverKey = (u64, String, usize, usize);
+
+enum Poses {
+    Ask,
+    Wait,
+    Known(Vec<f64>),
 }
 
 /// Ce qu'on a demandé. Une autre demande fait chercher de nouveau.
@@ -96,9 +113,34 @@ pub struct State {
     playing: Option<usize>,
     /// Les réglages de l'habillage, à la place de la liste.
     dressing: bool,
+    /// Le short dont on prépare la publication, à la place de la liste.
+    posting: Option<usize>,
 }
 
 impl Item {
+    /// Le texte à coller en le publiant.
+    fn post(&self, d: &super::dress::State) -> String {
+        self.note.clone().unwrap_or_else(|| motion_core::post::text(&d.dress, self.title.trim(), &self.clip))
+    }
+
+    fn kit(&self, d: &super::dress::State) -> Kit {
+        let pose = if let Poses::Known(l) = &self.poses { l.get(self.pick % l.len().max(1)).copied() } else { None };
+        Kit { bare: self.bare.clone(), dress: d.dress.clone(), title: self.title.trim().into(), pose, text: self.post(d) }
+    }
+
+    /// La couverture, refaite quand quelque chose a changé.
+    fn cover(&mut self, d: &super::dress::State) -> (u64, Arc<Project>) {
+        let list = if let Poses::Known(l) = &self.poses { l.len() } else { 0 };
+        let want = (d.turn, self.title.clone(), self.pick, list);
+        if self.cover.as_ref().is_none_or(|c| c.0 != want) {
+            let k = self.kit(d);
+            let t = k.pose.unwrap_or(self.pose);
+            self.cover = Some((want, fresh(), Arc::new(k.bare.cover(&k.dress, &k.title, t))));
+        }
+        let c = self.cover.as_ref().unwrap();
+        (c.1, c.2.clone())
+    }
+
     /// Prend les derniers réglages et le dernier titre.
     fn wear(&mut self, d: &super::dress::State, n: usize) {
         let want = (d.turn, self.title.clone());
@@ -130,7 +172,8 @@ fn fresh() -> u64 {
 pub fn open(app: &mut App, of: Option<Source>, go: bool) {
     app.outside();
     app.play = None;
-    app.shorts = Some(State { of, length: 1, ear: false, ai: false, said: None, trip: Trip::default(), go, asked: None, step: Step::Wait, playing: None, dressing: false });
+    app.shorts = Some(State { of, length: 1, ear: false, ai: false, said: None, trip: Trip::default(), go, asked: None, step: Step::Wait, playing: None, dressing: false, posting: None });
+    app.dress.about(&app.doc.project.name);
     app.dialog = Dialog::Shorts;
 }
 
@@ -175,6 +218,14 @@ pub fn hear(app: &mut App, m: Msg) {
     match m {
         Msg::Long(_, Err(e)) | Msg::Logo(Err(e)) => app.fail(e),
         Msg::Logo(Ok(a)) => app.dress.set_logo(a),
+        Msg::Poses(key, i, list) => {
+            if let Some(Step::Done(k, all)) = app.shorts.as_mut().map(|s| &mut s.step)
+                && *k == key
+                && let Some(item) = all.get_mut(i)
+            {
+                item.poses = Poses::Known(list);
+            }
+        }
         Msg::Long(name, Ok(l)) => begin(app, name, l),
         Msg::Found(key, r) => {
             let Some(s) = app.shorts.as_mut().filter(|s| matches!(s.step, Step::Search(k) if k == key)) else { return };
@@ -263,7 +314,7 @@ fn find(whole: &Project, q: &Query) -> Result<Vec<Item>, String> {
     let item = |(i, clip): (usize, Clip)| {
         let made = p.short(q.of, &clip, &shorts::name_of(&clip, i + 1))?;
         let (bare, title) = (Arc::new(made), title_of(&clip.hook));
-        Some(Item { clip, project: bare.clone(), bare, title, worn: None, look: fresh(), pose: 0.5, on: true })
+        Some(Item { clip, project: bare.clone(), bare, title, worn: None, look: fresh(), pose: 0.5, on: true, poses: Poses::Ask, pick: 0, cover: None, note: None })
     };
     Ok(list.into_iter().enumerate().filter_map(item).collect())
 }
@@ -277,6 +328,7 @@ fn clock(t: f64) -> String {
 enum Act {
     Play(usize),
     Open(usize),
+    Post(usize),
     Export,
     Listen,
     Ask,
@@ -375,7 +427,11 @@ pub fn show(app: &mut App, ctx: &Context) {
                 app.dress.switch(on);
             }
             if on && !s.dressing && ui.button("Régler…").clicked() {
-                s.dressing = true;
+                (s.dressing, s.posting) = (true, None);
+            }
+            let mut kit = app.dress.kit;
+            if tick(ui, &mut kit, "Couverture et texte").on_hover_text("À côté de chaque vidéo exportée : une image de couverture, et le texte à coller sur Facebook, TikTok ou YouTube.").changed() {
+                app.dress.set_kit(kit);
             }
             s.dressing &= on;
             if on {
@@ -394,7 +450,12 @@ pub fn show(app: &mut App, ctx: &Context) {
                     _ => None,
                 };
                 ScrollArea::vertical().max_height(high).auto_shrink([false, false]).show(ui, |ui| super::dress::panel(app, ui, sample.as_ref().map(|s| (&s.0, s.1))));
+            } else if let (Some(i), Step::Done(key, list)) = (s.posting, &mut s.step)
+                && let Some(item) = list.get_mut(i)
+            {
+                post(app, ui, (*key, i), item, high);
             } else {
+                s.posting = None;
                 body(app, ui, &mut s, able, high, &mut act);
             }
         });
@@ -403,6 +464,10 @@ pub fn show(app: &mut App, ctx: &Context) {
             if primary(ui, "Terminé", 36.0).clicked() {
                 s.dressing = false;
                 app.dress.keep();
+            }
+        } else if s.posting.is_some() {
+            if ui.add(Button::new("Revenir à la liste").min_size(vec2(0.0, 36.0))).clicked() {
+                s.posting = None;
             }
         } else {
             foot(ui, &s, &mut act, &mut done);
@@ -420,6 +485,12 @@ pub fn show(app: &mut App, ctx: &Context) {
     match act {
         Some(Act::Play(i)) => play(app, i),
         Some(Act::Open(i)) => return edit(app, i),
+        Some(Act::Post(i)) => {
+            hush(app);
+            if let Some(s) = &mut app.shorts {
+                s.posting = Some(i);
+            }
+        }
         Some(Act::Export) => return export(app),
         Some(Act::Listen) => {
             if let Some(of) = app.shorts.as_ref().and_then(|s| s.of) {
@@ -443,6 +514,10 @@ pub fn show(app: &mut App, ctx: &Context) {
     if esc && let Some(s) = app.shorts.as_mut().filter(|s| s.dressing) {
         s.dressing = false;
         app.dress.keep();
+    } else if esc && !done
+        && let Some(s) = app.shorts.as_mut().filter(|s| s.posting.is_some())
+    {
+        s.posting = None;
     } else if done || esc {
         close(app);
     }
@@ -509,7 +584,7 @@ fn row(app: &mut App, ui: &mut Ui, slot: &str, i: usize, item: &mut Item, playin
             let (r, tile) = ui.allocate_exact_size(TILE, Sense::click());
             let shade = if item.on { Color32::WHITE } else { Color32::from_gray(120) };
             super::dress::picture(app, ui, r, slot, item.look, &item.project, item.pose, shade);
-            if tile.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Ouvrir ce short").clicked() {
+            if tile.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Ouvrir ce short. Cette petite image est un aperçu rapide : dans la vraie vidéo, le cadre et les mots se calent sur le visage.").clicked() {
                 *act = Some(Act::Open(i));
             }
             ui.vertical(|ui| {
@@ -555,9 +630,72 @@ fn row(app: &mut App, ui: &mut Ui, slot: &str, i: usize, item: &mut Item, playin
                         if button(ui, "Retoucher").on_hover_text("Dans un projet à part, pour tout retoucher").clicked() {
                             *act = Some(Act::Open(i));
                         }
+                        if button(ui, "Publier…").on_hover_text("Sa couverture, et le texte à coller sur les réseaux").clicked() {
+                            *act = Some(Act::Post(i));
+                        }
                         tick(ui, &mut item.on, "Exporter");
                     });
                 });
+            });
+        });
+    });
+}
+
+/// Ce qu'il faut pour publier un short : sa couverture, et le texte à coller.
+fn post(app: &mut App, ui: &mut Ui, (key, i): (u64, usize), item: &mut Item, high: f32) {
+    if matches!(item.poses, Poses::Ask) {
+        item.poses = Poses::Wait;
+        let p = item.bare.clone();
+        app.in_background(move |tx| {
+            let work = std::panic::AssertUnwindSafe(|| p.poses(&|| true));
+            _ = tx.send(FileMsg::Shorts(Msg::Poses(key, i, std::panic::catch_unwind(work).unwrap_or_default())));
+        });
+    }
+    let (look, cover) = item.cover(&app.dress);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.vertical(|ui| {
+            let tall = (high - 40.0).clamp(100.0, 380.0);
+            let (r, _) = ui.allocate_exact_size(vec2((tall * 9.0 / 16.0).round(), tall), Sense::hover());
+            super::dress::picture(app, ui, r, &format!("couverture:{key}:{i}"), look, &cover, 0.0, Color32::WHITE);
+            ui.horizontal(|ui| match &item.poses {
+                Poses::Known(l) if l.len() > 1 => {
+                    if ui.button("Autre image").clicked() {
+                        item.pick = (item.pick + 1) % l.len();
+                    }
+                    ui.label(weak(format!("{} sur {}", item.pick + 1, l.len())).size(12.0));
+                }
+                Poses::Known(_) => {}
+                _ => {
+                    ui.add(Spinner::new().size(14.0).color(LIME));
+                    ui.label(weak("Je cherche la meilleure image…").size(12.0));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+                }
+            });
+        });
+        ui.vertical(|ui| {
+            let wide = ui.available_width() - 8.0;
+            ui.label(weak("Lien de la vidéo intégrale sur YouTube"));
+            let link = TextEdit::singleline(&mut app.dress.dress.link).desired_width(wide).char_limit(200);
+            ui.add(link.hint_text("https://youtu.be/…  (le même pour tous ces shorts)"));
+            ui.add_space(4.0);
+            ui.label(weak("Texte à coller sur Facebook, TikTok ou YouTube"));
+            let mut text = item.post(&app.dress);
+            let room = (high - 140.0).max(70.0);
+            ScrollArea::vertical().id_salt("texte à publier").max_height(room).show(ui, |ui| {
+                let e = TextEdit::multiline(&mut text).desired_width(wide - 6.0).desired_rows(((room / 17.0) as usize).max(3)).char_limit(2200);
+                if ui.add(e).changed() {
+                    item.note = Some(text.clone());
+                }
+            });
+            ui.horizontal(|ui| {
+                if primary(ui, "Copier le texte", 32.0).clicked() {
+                    ui.ctx().copy_text(text.clone());
+                    app.say("C'est copié : colle-le en publiant ta vidéo.");
+                }
+                if item.note.is_some() && ui.add(Button::new("Réécrire").min_size(vec2(0.0, 32.0))).on_hover_text("Oublier mes changements").clicked() {
+                    item.note = None;
+                }
             });
         });
     });
@@ -628,7 +766,7 @@ fn export(app: &mut App) {
     hush(app);
     settle(app);
     let Some(Step::Done(_, list)) = app.shorts.as_ref().map(|s| &s.step) else { return };
-    let list: Vec<_> = list.iter().filter(|i| i.on).map(|i| (i.project.clone(), i.pose)).collect();
+    let list: Vec<_> = list.iter().filter(|i| i.on).map(|i| (i.project.clone(), i.pose, app.dress.kit.then(|| i.kit(&app.dress)))).collect();
     app.export.shorts(list);
     app.dialog = Dialog::Export;
 }
@@ -778,6 +916,26 @@ mod tests {
         assert!(said(&mut m.app, "Un autre titre") && !said(&mut m.app, "Le plus beau passage"));
         let Step::Done(_, l) = &m.app.shorts.as_ref().unwrap().step else { panic!() };
         assert_eq!(l[0].project.name, "Short 1 - Un autre titre");
+        // De quoi le publier : une couverture et un texte, qui suivent le titre et les réglages.
+        m.app.shorts.as_mut().unwrap().posting = Some(0);
+        wait(&mut m, |a| matches!(&a.shorts.as_ref().unwrap().step, Step::Done(_, l) if matches!(l[0].poses, Poses::Known(_)) && l[0].cover.is_some()));
+        m.app.dress.dress.link = "https://youtu.be/abc".into();
+        (0..2).for_each(|_| m.show(vec![], Modifiers::NONE));
+        let Step::Done(_, l) = &m.app.shorts.as_ref().unwrap().step else { panic!() };
+        let k = l[0].kit(&m.app.dress);
+        assert!(k.text.starts_with("Un autre titre\n") && k.text.contains("YouTube : https://youtu.be/abc") && k.title == "Un autre titre");
+        // Échap revient à la liste, puis l'export écrit tout à côté de la vidéo.
+        m.show(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        assert!(m.app.shorts.as_ref().is_some_and(|s| s.posting.is_none()));
+        let d = std::env::temp_dir().join(format!("hetsika-essai-kit-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        k.write(&d.join("Short 1.mp4"), &|| true).unwrap();
+        assert!(motion_core::Asset::decode("x", std::fs::read(d.join("Short 1 - couverture.jpg")).unwrap()).is_ok_and(|a| (a.image.width(), a.image.height()) == (1080, 1920)));
+        assert_eq!(std::fs::read_to_string(d.join("Short 1 - texte.txt")).unwrap(), k.text);
+        _ = std::fs::remove_dir_all(&d);
+        // Le lien d'une vidéo ne sert pas à la suivante.
+        m.app.dress.about("Un autre culte");
+        assert!(m.app.dress.dress.link.is_empty());
         m.app.dress.switch(false);
         assert!(!said(&mut m.app, "Hery"));
     }

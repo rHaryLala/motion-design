@@ -59,6 +59,10 @@ impl Project {
             if !l.visible || !wide(self, l, lt) || l.rot.at(lt) != 0.0 || !steady(l, lt, now) {
                 return;
             }
+            // Le cadrage se cherche encore : les mots se placeront une fois qu'il sera trouvé, sans sautiller d'ici là.
+            if i.center.is_some() && self.center_progress(l).is_some() {
+                return;
+            }
             let Some(n) = rank(v, shot.t) else { return };
             let seen = match v.figures(n) {
                 video::Look::Seen(f) => f,
@@ -83,7 +87,6 @@ impl Project {
                     out.push(face);
                 }
             }
-            _ = i;
         });
         out
     }

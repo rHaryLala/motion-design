@@ -2,6 +2,15 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.25.0
+
+- Les sous-titres ne cachent plus le visage : Hetsika repère les têtes dans la vidéo, pose les mots sous le menton, et les réduit un peu si la place manque. C'est automatique dans les vidéos verticales. Pour un ancien projet : onglet « Sous-titres », rubrique « Place », « Éviter les visages »
+- « Vérifier d'abord » voit aussi des sous-titres posés sur un visage, et les corrige d'un clic
+- « Shorts automatiques », « Publier… » : une image de couverture aux couleurs de l'université, avec le titre et une belle image de la personne, et un texte prêt à coller sur Facebook, TikTok ou YouTube, avec ses mots-clés. « Autre image » en propose d'autres
+- Chaque short exporté est accompagné de sa couverture et de son texte, dans le même dossier. Décoche « Couverture et texte » pour t'en passer
+- Quand une IA choisit les passages, elle écrit aussi la présentation et les mots-clés, dans la même réponse
+- L'écran de fin dit maintenant que la vidéo intégrale est sur YouTube. Dans « Régler… », tu peux ajouter le nom de ta chaîne ; dans « Publier… », le lien de la vidéo
+
 ## 1.24.0
 
 - « Shorts automatiques » : chaque short prend l'habillage de l'université. Un grand titre s'écrit sur la vidéo, un trait bleu monte et devient un bandeau avec le titre, le logo et les noms, puis le logo revient en grand avec ta phrase de fin
