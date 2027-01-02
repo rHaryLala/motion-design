@@ -357,6 +357,9 @@ Pour une prédication, une conférence, un témoignage. Rien ne part sur Interne
    Plus la vidéo est longue, plus l'écoute dure.
 3. « Écouter » joue le passage. « Retoucher » en fait un projet à part, avec son titre, ses sous-titres et ses
    coupes à changer comme tu veux. « Exporter » les écrit tous d'un coup, un fichier par short.
+« Habillage » ajoute un grand titre au début, un bandeau avec le logo et les noms, et une fin. « Régler… » change la
+couleur, le logo, les noms et la phrase de fin, une fois pour tous les shorts. Pense à changer le nom de la personne
+qui parle. Le titre se modifie dans la liste.
 Chaque short est vertical, cadré sur la personne, sans longs silences, avec les sous-titres « Mots empilés ».
 La vidéo d'origine n'est jamais modifiée.
 Le choix est automatique : il repère les mots forts, les questions, les phrases courtes, les silences et la voix qui

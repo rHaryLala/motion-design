@@ -270,11 +270,28 @@ pub(crate) fn settle<'a>(p: &Project, l: Cow<'a, Layer>, t: f64) -> Cow<'a, Laye
     let Some((_, size)) = i.center.as_ref().zip(size_of(p, i)) else { return l };
     let win = window(p, &l, i, t, size);
     let Some(plan) = plan_of(p, &l, i, win.share) else { return l };
-    let part = plan.part(t, win.share);
+    let part = between(p, &l, i, t, win.share).unwrap_or_else(|| plan.part(t, win.share));
     let mut out = if win.full { trimmed(&l, t, p.width as f32, p.height as f32).into_owned() } else { l.into_owned() };
     let Kind::Image(i) = &mut out.kind else { unreachable!() };
     (i.center, i.view) = (None, Some(part));
     Cow::Owned(out)
+}
+
+/// Ce que montre un cadre plein qui change de taille : entre deux cadrages voisins, pour glisser sans à-coups.
+fn between(p: &Project, l: &Layer, i: &ImageProps, t: f64, share: (f32, f32)) -> Option<[f32; 4]> {
+    if !i.size.animated() || i.mount.as_ref()?.style != crate::paper::MountStyle::Full {
+        return None;
+    }
+    // Un seul côté change : l'autre montre déjà tout.
+    let wide = share.0 < share.1;
+    let s = if wide { share.0 } else { share.1 } * 64.0;
+    let low = s.floor();
+    let of = |n: f32| {
+        let n = n.max(1.0).min(64.0) / 64.0;
+        plan_of(p, l, i, if wide { (n, share.1) } else { (share.0, n) }).map(|k| k.part(t, share))
+    };
+    let (a, b) = (of(low)?, of(low + 1.0)?);
+    Some(std::array::from_fn(|n| a[n] + (b[n] - a[n]) * (s - low)))
 }
 
 /// Le cadrage d'un calque, tel qu'on le connaît à cette heure. Rien s'il ne garde pas son sujet au milieu.

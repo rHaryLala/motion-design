@@ -289,6 +289,7 @@ pub struct App {
     pub montage: Option<montage::State>,
     pub shorts: Option<shorts::State>,
     pub mend: Option<mend::State>,
+    pub dress: crate::ui::dress::State,
     /// Projet dont les détourages de vidéo ont été demandés.
     cut_for: Option<Project>,
     /// Demande de placer le curseur dans le champ de texte du calque choisi.
@@ -439,6 +440,7 @@ impl App {
             montage: None,
             shorts: None,
             mend: None,
+            dress: crate::ui::dress::State::open(),
             cut_for: None,
             focus_text: false,
             focus_row: None,

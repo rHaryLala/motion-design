@@ -15,7 +15,8 @@ pub enum Page {
     Resolve,
 }
 
-const HINTS: [&str; 40] = [
+const HINTS: [&str; 41] = [
+    "« Shorts automatiques », « Régler… » : ton logo, ta couleur et ta phrase de fin sur chaque short.",
     "Glisse un élément sur l'image pour l'ajouter.",
     "Glisse une animation ou un effet sur un calque, dans l'image ou dans la timeline.",
     "Une seule timeline pour toute la vidéo : glisse un bloc où tu veux, tire ses bords, monte-le d'une piste pour qu'il passe devant.",

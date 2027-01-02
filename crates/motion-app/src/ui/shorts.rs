@@ -11,6 +11,7 @@ use crate::theme::*;
 use crate::ui::export::free_path;
 use crate::words::span;
 use eframe::egui::*;
+use motion_core::dress::title_of;
 use motion_core::shorts::{self, Clip, LENGTHS};
 use motion_core::video::EXTENSIONS;
 use motion_core::{Aspect, Audio, Project, Script, Sound, Source, Video};
@@ -27,12 +28,22 @@ pub enum Long {
 pub enum Msg {
     Long(String, Result<Long, String>),
     Found(u64, Result<Vec<Item>, String>),
+    /// Le logo de l'habillage.
+    Logo(Result<Arc<motion_core::Asset>, String>),
 }
 
 /// Un short proposé.
 pub struct Item {
     pub clip: Clip,
+    /// Sans habillage.
+    bare: Arc<Project>,
+    /// Tel qu'il se publiera.
     pub project: Arc<Project>,
+    title: String,
+    /// Le réglage de l'habillage et le titre qu'il porte déjà. Rien : il est encore nu.
+    worn: Option<(u64, String)>,
+    /// Change avec son image.
+    look: u64,
     /// L'instant à montrer sur sa vignette.
     pose: f64,
     on: bool,
@@ -83,6 +94,24 @@ pub struct State {
     step: Step,
     /// Celui qu'on fait entendre.
     playing: Option<usize>,
+    /// Les réglages de l'habillage, à la place de la liste.
+    dressing: bool,
+}
+
+impl Item {
+    /// Prend les derniers réglages et le dernier titre.
+    fn wear(&mut self, d: &super::dress::State) {
+        let want = (d.turn, self.title.clone());
+        if self.worn.as_ref() == Some(&want) {
+            return;
+        }
+        self.project = d.on(&self.bare, &self.title);
+        (self.worn, self.look) = (Some(want), fresh());
+        let all = self.project.subtitles();
+        // Quand le bandeau est en place, et que les premiers mots sont tous là.
+        let s = all.iter().find(|s| !d.on || s.start > 3.4).or(all.first());
+        self.pose = s.map_or(if d.on { 4.5 } else { 0.5 }, |s| s.start + (s.end - s.start) * 0.8).min(self.bare.duration() * 0.9);
+    }
 }
 
 const TILE: Vec2 = vec2(63.0, 112.0);
@@ -96,12 +125,13 @@ fn fresh() -> u64 {
 pub fn open(app: &mut App, of: Option<Source>, go: bool) {
     app.outside();
     app.play = None;
-    app.shorts = Some(State { of, length: 1, ear: false, ai: false, said: None, trip: Trip::default(), go, asked: None, step: Step::Wait, playing: None });
+    app.shorts = Some(State { of, length: 1, ear: false, ai: false, said: None, trip: Trip::default(), go, asked: None, step: Step::Wait, playing: None, dressing: false });
     app.dialog = Dialog::Shorts;
 }
 
 fn close(app: &mut App) {
     hush(app);
+    app.dress.keep();
     app.shorts = None;
     app.dialog = Dialog::None;
 }
@@ -138,7 +168,8 @@ fn read(p: &std::path::Path) -> Result<Long, String> {
 
 pub fn hear(app: &mut App, m: Msg) {
     match m {
-        Msg::Long(_, Err(e)) => app.fail(e),
+        Msg::Long(_, Err(e)) | Msg::Logo(Err(e)) => app.fail(e),
+        Msg::Logo(Ok(a)) => app.dress.set_logo(a),
         Msg::Long(name, Ok(l)) => begin(app, name, l),
         Msg::Found(key, r) => {
             let Some(s) = app.shorts.as_mut().filter(|s| matches!(s.step, Step::Search(k) if k == key)) else { return };
@@ -226,9 +257,8 @@ fn find(whole: &Project, q: &Query) -> Result<Vec<Item>, String> {
     };
     let item = |(i, clip): (usize, Clip)| {
         let made = p.short(q.of, &clip, &shorts::name_of(&clip, i + 1))?;
-        // Quand ses premiers mots sont tous là.
-        let pose = made.subtitles().first().map_or(0.5, |s| s.start + (s.end - s.start) * 0.8).min(made.duration() * 0.9);
-        Some(Item { clip, project: Arc::new(made), pose, on: true })
+        let (bare, title) = (Arc::new(made), title_of(&clip.hook));
+        Some(Item { clip, project: bare.clone(), bare, title, worn: None, look: fresh(), pose: 0.5, on: true })
     };
     Ok(list.into_iter().enumerate().filter_map(item).collect())
 }
@@ -271,6 +301,21 @@ pub fn show(app: &mut App, ctx: &Context) {
         search(app, q);
     }
     let Some(mut s) = app.shorts.take() else { return };
+    // Pendant qu'on écrit, l'habillage attend la fin du geste.
+    let typing = ctx.egui_wants_keyboard_input();
+    let still = ctx.input(|i| !i.pointer.any_down() && !i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Key { .. } | Event::Paste(_))));
+    let now = ctx.input(|i| i.time);
+    let rest = Id::unique("habillage en attente");
+    if !still {
+        ctx.data_mut(|d| d.insert_temp(rest, now));
+        ctx.request_repaint_after(std::time::Duration::from_millis(350));
+    }
+    let calm = ctx.data(|d| d.get_temp::<f64>(rest)).is_none_or(|t| now - t > 0.3);
+    if let Step::Done(_, list) = &mut s.step
+        && (calm || !typing)
+    {
+        list.iter_mut().for_each(|i| i.wear(&app.dress));
+    }
     let (mut act, mut done, mut stop) = (None, false, false);
     let length = s.length;
     if s.go && !able && !listening {
@@ -319,14 +364,44 @@ pub fn show(app: &mut App, ctx: &Context) {
         } else {
             ui.add(Label::new(weak("Hetsika ne sait pas encore écrire cette langue : il choisit d'après la voix et les silences. Écoute chaque passage avant de publier ; ces shorts n'ont pas de sous-titres.").size(12.0)).wrap());
         }
+        ui.horizontal(|ui| {
+            let mut on = app.dress.on;
+            if tick(ui, &mut on, "Habillage").on_hover_text("Un grand titre au début, un bandeau avec le logo et les noms, et une fin. Réglé une fois pour tous tes shorts.").changed() {
+                app.dress.switch(on);
+            }
+            if on && !s.dressing && ui.button("Régler…").clicked() {
+                s.dressing = true;
+            }
+            s.dressing &= on;
+            if on {
+                let names = [app.dress.dress.house.trim(), app.dress.dress.speaker.trim()].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                ui.add(Label::new(weak(names).size(12.0)).truncate());
+            }
+        });
+        ui.add_space(6.0);
         // Toujours la même hauteur : la fenêtre ne saute pas quand la liste change.
-        let high = (tall - 224.0).clamp(150.0, 430.0);
+        let high = (tall - 260.0).clamp(150.0, 430.0);
         ui.allocate_ui(vec2(ui.available_width(), high), |ui| {
             ui.set_min_height(high);
-            body(app, ui, &mut s, able, high, &mut act);
+            if s.dressing {
+                let sample = match &s.step {
+                    Step::Done(_, l) => l.iter().find(|i| i.on).or(l.first()).map(|i| (i.project.clone(), i.look)),
+                    _ => None,
+                };
+                ScrollArea::vertical().max_height(high).auto_shrink([false, false]).show(ui, |ui| super::dress::panel(app, ui, sample.as_ref().map(|s| (&s.0, s.1))));
+            } else {
+                body(app, ui, &mut s, able, high, &mut act);
+            }
         });
         ui.add_space(8.0);
-        foot(ui, &s, &mut act, &mut done);
+        if s.dressing {
+            if primary(ui, "Terminé", 36.0).clicked() {
+                s.dressing = false;
+                app.dress.keep();
+            }
+        } else {
+            foot(ui, &s, &mut act, &mut done);
+        }
     });
     // L'IA a répondu pour une autre durée ou une autre voix : on lui redemande.
     if s.said.is_some() && (s.length != length || s.of != of) {
@@ -359,7 +434,11 @@ pub fn show(app: &mut App, ctx: &Context) {
         }
         None => {}
     }
-    if done || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    let esc = ctx.input(|i| i.key_pressed(Key::Escape)) && !typing;
+    if esc && let Some(s) = app.shorts.as_mut().filter(|s| s.dressing) {
+        s.dressing = false;
+        app.dress.keep();
+    } else if done || esc {
         close(app);
     }
 }
@@ -399,7 +478,7 @@ fn body(app: &mut App, ui: &mut Ui, s: &mut State, able: bool, high: f32, act: &
             ScrollArea::vertical().max_height(high).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(ui.available_width() - 12.0);
                 for (i, item) in list.iter_mut().enumerate() {
-                    row(app, ui, *key, i, item, s.playing == Some(i), act);
+                    row(app, ui, &format!("short:{key}:{i}"), i, item, s.playing == Some(i), act);
                 }
             });
         }
@@ -416,23 +495,15 @@ fn ask(app: &mut App) -> Option<String> {
     Some(shorts::question(script, LENGTHS[s.length].0, &|i| here[i].is_some()))
 }
 
-fn row(app: &mut App, ui: &mut Ui, key: u64, i: usize, item: &mut Item, playing: bool, act: &mut Option<Act>) {
+fn row(app: &mut App, ui: &mut Ui, slot: &str, i: usize, item: &mut Item, playing: bool, act: &mut Option<Act>) {
     let wide = ui.available_width() - 20.0;
     Frame::new().fill(CARD).corner_radius(10).inner_margin(10).show(ui, |ui| {
         ui.set_width(wide);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             let (r, tile) = ui.allocate_exact_size(TILE, Sense::click());
-            ui.painter().rect_filled(r, 6, Color32::BLACK);
-            let wide = (TILE.x * ui.pixels_per_point()).round() as u32;
-            match app.thumbs.get(&app.engine, &format!("short:{key}:{i}:{wide}"), || (item.project.clone(), item.pose, wide)) {
-                Some(t) => {
-                    let shade = if item.on { Color32::WHITE } else { Color32::from_gray(120) };
-                    ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), shade);
-                }
-                None => ui.ctx().request_repaint_after(std::time::Duration::from_millis(60)),
-            }
-            super::home::round_corners(ui.painter(), r, 6.0, CARD);
+            let shade = if item.on { Color32::WHITE } else { Color32::from_gray(120) };
+            super::dress::picture(app, ui, r, slot, item.look, &item.project, item.pose, shade);
             if tile.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Ouvrir ce short").clicked() {
                 *act = Some(Act::Open(i));
             }
@@ -440,11 +511,18 @@ fn row(app: &mut App, ui: &mut Ui, key: u64, i: usize, item: &mut Item, playing:
                 ui.set_height(TILE.y);
                 let c = &item.clip;
                 let title = if c.hook.is_empty() { format!("Passage à {}", clock(c.from)) } else { c.hook.clone() };
-                let mut job = text::LayoutJob::single_section(title.clone(), TextFormat::simple(FontId::new(14.5, bold()), if item.on { TEXT } else { WEAK }));
-                job.wrap.max_width = ui.available_width();
-                job.wrap.max_rows = 2;
-                let all = if c.text.is_empty() { title.clone() } else { c.text.clone() };
-                ui.add(Label::new(job)).on_hover_text(all);
+                if app.dress.on {
+                    // Le titre qu'on lira dans la vidéo.
+                    let ink = if item.on { TEXT } else { WEAK };
+                    let e = TextEdit::singleline(&mut item.title).font(FontId::new(14.5, bold())).text_color(ink).hint_text("Titre du short").char_limit(110);
+                    ui.add(e.desired_width(ui.available_width() - 8.0)).on_hover_text("Le titre qu'on lira dans la vidéo. Clique pour le changer.");
+                } else {
+                    let mut job = text::LayoutJob::single_section(title.clone(), TextFormat::simple(FontId::new(14.5, bold()), if item.on { TEXT } else { WEAK }));
+                    job.wrap.max_width = ui.available_width();
+                    job.wrap.max_rows = 2;
+                    let all = if c.text.is_empty() { title.clone() } else { c.text.clone() };
+                    ui.add(Label::new(job)).on_hover_text(all);
+                }
                 let why = c.why.iter().map(|w| w.label()).collect::<Vec<_>>().join(", ");
                 let dot = if why.is_empty() { "" } else { "  ·  " };
                 let fixed = match c.mended.len() {
@@ -460,7 +538,7 @@ fn row(app: &mut App, ui: &mut Ui, key: u64, i: usize, item: &mut Item, playing:
                 let rest = c.text.strip_prefix(c.hook.as_str()).unwrap_or(&c.text).trim();
                 if !rest.is_empty() {
                     let mut job = text::LayoutJob::single_section(rest.into(), TextFormat::simple(FontId::proportional(12.5), TEXT.gamma_multiply(0.75)));
-                    (job.wrap.max_width, job.wrap.max_rows) = (ui.available_width(), 2);
+                    (job.wrap.max_width, job.wrap.max_rows) = (ui.available_width(), if app.dress.on { 1 } else { 2 });
                     ui.add(Label::new(job)).on_hover_text(rest);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -515,9 +593,17 @@ fn play(app: &mut App, i: usize) {
     }
 }
 
+/// Ce qui vient d'être écrit compte, même si l'image n'a pas encore suivi.
+fn settle(app: &mut App) {
+    if let Some(Step::Done(_, list)) = app.shorts.as_mut().map(|s| &mut s.step) {
+        list.iter_mut().for_each(|i| i.wear(&app.dress));
+    }
+}
+
 /// Ouvre un short dans son propre projet, déjà rangé avec les autres.
 fn edit(app: &mut App, i: usize) {
     hush(app);
+    settle(app);
     let Some(Step::Done(_, list)) = app.shorts.as_ref().map(|s| &s.step) else { return };
     let Some(p) = list.get(i).map(|i| (*i.project).clone()) else { return };
     if app.unsettled() && !app.write_now() {
@@ -535,6 +621,7 @@ fn edit(app: &mut App, i: usize) {
 
 fn export(app: &mut App) {
     hush(app);
+    settle(app);
     let Some(Step::Done(_, list)) = app.shorts.as_ref().map(|s| &s.step) else { return };
     let list: Vec<_> = list.iter().filter(|i| i.on).map(|i| (i.project.clone(), i.pose)).collect();
     app.export.shorts(list);
@@ -651,6 +738,11 @@ mod tests {
         m.app.shorts.as_mut().unwrap().ai = true;
         m.app.shorts.as_mut().unwrap().step = Step::Wait;
         (0..3).for_each(|_| m.show(vec![], Modifiers::NONE));
+        // L'habillage se règle une fois, et chaque short garde son titre.
+        m.app.shorts.as_mut().unwrap().dressing = true;
+        m.app.dress.dress.speaker = "Hery".into();
+        (0..3).for_each(|_| m.show(vec![Event::Text("a".into())], Modifiers::NONE));
+        m.app.shorts.as_mut().unwrap().dressing = false;
         // Rien ne se cherche tant qu'elle n'a pas répondu.
         assert!(found(&m.app) == 0 && matches!(m.app.shorts.as_ref().unwrap().step, Step::Wait));
         let q = ask(&mut m.app).unwrap();
@@ -669,6 +761,18 @@ mod tests {
         let Step::Done(_, l) = &m.app.shorts.as_ref().unwrap().step else { panic!() };
         assert!(l.len() == 1 && l[0].clip.hook == "Le plus beau passage" && l[0].project.captions.is_some());
         assert_eq!(l[0].project.name, "Short 1 - Le plus beau passage");
+        let said = |a: &mut App, s: &str| {
+            settle(a);
+            let Step::Done(_, l) = &a.shorts.as_ref().unwrap().step else { panic!() };
+            l[0].project.scenes[0].layers.iter().any(|l| matches!(&l.kind, motion_core::Kind::Text(t) if t.text.replace(['\n', '\u{a0}'], " ") == s))
+        };
+        assert!(said(&mut m.app, "Le plus beau passage") && said(&mut m.app, "Hery"));
+        if let Step::Done(_, l) = &mut m.app.shorts.as_mut().unwrap().step {
+            l[0].title = "Un autre titre".into();
+        }
+        assert!(said(&mut m.app, "Un autre titre") && !said(&mut m.app, "Le plus beau passage"));
+        m.app.dress.switch(false);
+        assert!(!said(&mut m.app, "Hery"));
     }
 
     #[test]

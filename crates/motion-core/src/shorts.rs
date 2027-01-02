@@ -903,4 +903,41 @@ mod tests {
         punch(&mut all);
         assert_eq!(all.iter().map(|l| l.scale.v.x).collect::<Vec<_>>(), [1.0, 1.0, PUNCH, 1.0]);
     }
+
+    #[test]
+    fn a_dressed_short() {
+        use crate::dress::Dress;
+        let (s, a) = speech(&sermon());
+        let a = Arc::new(a);
+        let mut p = Project::fresh(Aspect::Wide);
+        let asset = p.keep_audio(a.clone());
+        let id = p.new_id();
+        p.sounds.push(Sound::new(id, asset, &a, 0.0));
+        p.fit_length();
+        let of = Source::Sound(asset);
+        p.scripts.insert(asset, Arc::new(s.clone()));
+        let c = find(&s, &a, LENGTHS[0].0, ALL).remove(0);
+        let bare = p.short(of, &c, "essai").unwrap();
+        let d = Dress { speaker: "Hery".into(), ..Dress::zurcher() };
+        let q = bare.dressed(&d, "Pourquoi as-tu encore peur ?");
+        let (long, all) = (q.duration(), q.subtitles());
+        assert!(long > bare.duration() + 2.0 && long < bare.duration() + 4.0, "{long}");
+        // Les mots attendent le départ du grand titre, et aucun ne déborde sur la fin.
+        assert!(all[0].start > 2.0 && all.last().unwrap().end <= bare.duration() + 0.9);
+        let last = |p: &Project| p.subtitles().last().unwrap().text.split(' ').next_back().unwrap().to_string();
+        assert_eq!(last(&q), last(&bare));
+        let names: Vec<&str> = q.scenes[0].layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Fond", "Ombre", "Trait", "Titre du début", "Bandeau", "Titre", "Logo", "Maison", "Nom", "Phrase de fin"]);
+        // L'image ne s'arrête jamais avant que le bandeau ait tout couvert.
+        let band = q.scenes[0].layers.iter().find(|l| l.name == "Bandeau").unwrap();
+        let Kind::Shape(z) = &band.kind else { panic!() };
+        let full = z.size.keys.last().unwrap();
+        assert!(full.v.y == 1920.0 && band.start + full.t <= q.scenes[0].layers[0].end + 0.11, "{full:?}");
+        // Sans titre ni nom, il reste un bandeau mince, et les mots commencent tout de suite.
+        let n = bare.dressed(&Dress { logo: None, house: "".into(), ending: " ".into(), ..d.clone() }, "  ");
+        assert_eq!(n.scenes[0].layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Fond", "Bandeau", "Nom"]);
+        assert!(n.subtitles()[0].start < 1.0);
+        let back = Project::from_json(&q.to_json().unwrap()).unwrap();
+        assert!(back == q);
+    }
 }

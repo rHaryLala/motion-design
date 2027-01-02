@@ -2,6 +2,13 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.24.0
+
+- « Shorts automatiques » : chaque short prend l'habillage de l'université. Un grand titre s'écrit sur la vidéo, un trait bleu monte et devient un bandeau avec le titre, le logo et les noms, puis le logo revient en grand avec ta phrase de fin
+- « Régler… » : la couleur, le logo, l'université, la personne qui parle et la phrase de fin. Tu le fais une fois, Hetsika s'en souvient pour tous tes shorts. Trois images montrent le résultat pendant que tu changes
+- Le titre de chaque short se change dans la liste. Décoche « Habillage » pour des shorts sans rien autour
+- « Retoucher » ouvre le short avec tous ses éléments dans la timeline : textes, bandeau et logo se modifient comme le reste
+
 ## 1.23.0
 
 - « Corriger avec une IA… », dans les onglets « Sous-titres » et « Paroles » : Claude, ChatGPT ou Gemini retrouve les mots mal entendus, d'après le sens de la phrase. Tu copies le texte, tu colles la réponse, puis tu relis chaque correction avant de l'appliquer

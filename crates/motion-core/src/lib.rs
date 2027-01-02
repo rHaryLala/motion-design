@@ -46,6 +46,7 @@ pub mod rhythm;
 mod ripple;
 pub mod scene;
 pub mod script;
+pub mod dress;
 pub mod shorts;
 pub mod kit;
 pub mod sfx;
