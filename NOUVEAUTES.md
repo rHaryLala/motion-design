@@ -5,6 +5,7 @@ Le texte sous un numéro devient celui de la version publiée. Hetsika en montre
 ## 1.21.0
 
 - « Shorts automatiques », sur l'accueil : choisis une longue vidéo, une prédication par exemple. Hetsika écoute tout, cherche les phrases qui marquent, et propose plusieurs vidéos verticales : cadrées sur la personne, sans longs silences, voix améliorée, avec les sous-titres « Mots empilés »
+- Tu choisis la durée des shorts : 15 à 30 secondes, 30 à 60, ou 60 à 90
 - Chaque passage dit pourquoi il a été choisi. Écoute-le, retouche-le dans son propre projet, ou exporte-les tous d'un coup. La vidéo d'origine ne change pas
 - En malgache ou dans une autre langue, le choix se fait d'après la voix et les silences, sans sous-titres
 - Dans une vidéo déjà ouverte : onglet « Paroles », « Trouver les passages forts… »
