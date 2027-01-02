@@ -273,7 +273,8 @@ la photo ne se déforme pas. « Cadrage » choisit la partie montrée.
 « Papier déchiré », « Scotch » et « Confettis » se trouvent dans l'onglet « Éléments ».
 
 LES VIDÉOS
-Formats lus : MP4, MOV et MKV en H.264 ou H.265 (téléphones, enregistrements d'écran), jusqu'à 75 minutes. Plus longue, tu en choisis une partie.
+Formats lus : MP4, MOV et MKV en H.264 ou H.265 (téléphones, enregistrements d'écran), jusqu'à 75 minutes.
+Plus longue, comme un culte entier : Hetsika te fait choisir la partie à garder, sans toucher à ta vidéo.
 Les vidéos téléchargées de YouTube sont souvent en VP9 ou AV1 : le logiciel le dit et ne les lit pas.
 Lâche une vidéo sur la photo d'un modèle pour la remplacer. Elle garde ses animations et ses effets.
 Tire les bords de sa barre dans la timeline pour la couper. À droite, glisse le cadre vert
