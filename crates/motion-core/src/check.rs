@@ -73,9 +73,9 @@ impl Fault {
 /// Une correction sans surprise. Celles qui demandent un choix sont laissées à la personne.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fix {
-    /// Déplace un calque, après l'avoir réduit autour de lui-même.
     /// Un mot mal écrit, partout où il l'est ainsi.
     Word { from: String, to: String },
+    /// Déplace un calque, après l'avoir réduit autour de lui-même.
     Shift { id: u64, by: Vec2, scale: f32 },
     Grow { id: u64, scale: f32 },
     Until { id: u64, end: f64 },
