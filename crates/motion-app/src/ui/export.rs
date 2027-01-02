@@ -28,7 +28,11 @@ struct Choice {
     on: bool,
     project: Arc<Project>,
     key: String,
+    /// Pour un short : l'instant à montrer. Son projet donne son nom au fichier.
+    short: Option<f64>,
 }
+
+static OPENED: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Default)]
 pub struct Shapes(Vec<Choice>);
@@ -36,14 +40,25 @@ pub struct Shapes(Vec<Choice>);
 impl Shapes {
     /// Le montage dans ses trois formats. Celui où l'on travaille est seul choisi.
     pub fn of(p: &Project, now: Aspect) -> Shapes {
-        static OPENED: AtomicUsize = AtomicUsize::new(0);
         let n = OPENED.fetch_add(1, Relaxed);
         Shapes([Aspect::Wide, Aspect::Tall, Aspect::Square].map(|a| Choice {
             aspect: a,
             on: a == now,
             project: Arc::new(if a == now { p.clone() } else { p.turned(a) }),
             key: format!("export:{n}:{a:?}"),
+            short: None,
         }).into())
+    }
+
+    /// Plusieurs shorts, chacun dans son fichier.
+    fn shorts(list: Vec<(Arc<Project>, f64)>) -> Shapes {
+        let n = OPENED.fetch_add(1, Relaxed);
+        let one = |(i, (project, t)): (usize, (Arc<Project>, f64))| Choice { aspect: Aspect::Tall, on: true, project, key: format!("export:{n}:{i}"), short: Some(t) };
+        Shapes(list.into_iter().enumerate().map(one).collect())
+    }
+
+    fn are_shorts(&self) -> bool {
+        self.0.iter().any(|s| s.short.is_some())
     }
 
     /// Coche ces formats-là.
@@ -85,6 +100,18 @@ fn files(path: &Path, shapes: &[Aspect]) -> Vec<PathBuf> {
     shapes.iter().map(|a| free_path(dir, &format!("{stem} - {}", tail(*a)), &ext)).collect()
 }
 
+impl Shapes {
+    /// Les fichiers à écrire, d'après l'endroit choisi.
+    fn files(&self, path: &Path) -> Vec<PathBuf> {
+        if !self.are_shorts() {
+            return files(path, &self.picked());
+        }
+        let dir = path.parent().unwrap_or(Path::new(""));
+        let ext = path.extension().unwrap_or_default().to_string_lossy();
+        self.chosen().map(|s| free_path(dir, &file_name(&s.project.name), &ext)).collect()
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     pub path: Option<PathBuf>,
@@ -92,11 +119,21 @@ pub struct State {
     /// Une seule image, celle qui est affichée.
     still: bool,
     pub shapes: Shapes,
+    /// La taille choisie pour les vidéos ordinaires, pendant qu'on exporte des shorts.
+    usual: Option<u32>,
     job: Option<Job>,
     done: Option<Result<Vec<PathBuf>, String>>,
 }
 
 impl State {
+    /// Prépare l'export de plusieurs shorts, à la taille que gardent les réseaux.
+    pub fn shorts(&mut self, list: Vec<(Arc<Project>, f64)>) {
+        self.usual.get_or_insert(self.settings.side);
+        self.settings.side = 1080;
+        self.shapes = Shapes::shorts(list);
+        self.path = None;
+    }
+
     /// Récupère le résultat d'un export terminé, même si la fenêtre est fermée.
     pub fn poll(&mut self, engine: &Engine, ctx: &Context) {
         let Some(j) = &self.job else { return };
@@ -131,12 +168,16 @@ pub fn free_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
         .unwrap()
 }
 
-fn default_path(p: &Project, png: bool) -> PathBuf {
+fn default_path(p: &Project, png: bool, shorts: bool) -> PathBuf {
     let dirs = directories::UserDirs::new();
     let dir = dirs
         .as_ref()
         .and_then(|d| if png { d.picture_dir() } else { d.video_dir() }.or(Some(d.home_dir())))
         .map_or(PathBuf::from("."), |d| d.to_path_buf());
+    if shorts {
+        // Ils vont ensemble dans un dossier au nom de la vidéo.
+        return dir.join(file_name(&format!("{} - shorts", p.name))).join(if png { "shorts.png" } else { "shorts.mp4" });
+    }
     free_path(&dir, &file_name(&p.name), if png { "png" } else { "mp4" })
 }
 
@@ -176,8 +217,24 @@ pub fn show(app: &mut App, ctx: &Context) {
         app.dialog = Dialog::None;
         app.export.done = None;
     }
-    if app.dialog != Dialog::Export {
-        app.export.shapes = Shapes::default();
+    leave(app);
+}
+
+/// La fenêtre vient peut-être de se fermer : remet tout comme avant.
+pub(super) fn leave(app: &mut App) {
+    if app.dialog != Dialog::Export && !matches!(app.dialog, Dialog::Power(_)) {
+        let e = &mut app.export;
+        if e.shapes.are_shorts() {
+            e.path = None;
+            // Retour à la liste : il y en a peut-être d'autres à prendre.
+            if app.dialog == Dialog::None && app.shorts.is_some() {
+                app.dialog = Dialog::Shorts;
+            }
+        }
+        if let Some(side) = e.usual.take() {
+            e.settings.side = side;
+        }
+        e.shapes = Shapes::default();
     }
 }
 
@@ -186,12 +243,15 @@ fn settings(app: &mut App, ui: &mut Ui) {
     shapes(app, ui);
     let e = &mut app.export;
     let was_png = e.png();
+    let shorts = e.shapes.are_shorts();
+    e.still &= !shorts;
     let mut kind = match (e.png(), e.still) {
         (false, _) => 0,
         (_, false) => 1,
         _ => 2,
     };
-    if segmented(ui, &mut kind, &[(0, "Vidéo MP4"), (1, "Suite d'images PNG"), (2, "Image affichée")]) {
+    let kinds = [(0, "Vidéo MP4"), (1, "Suite d'images PNG"), (2, "Image affichée")];
+    if segmented(ui, &mut kind, &kinds[..if shorts { 2 } else { 3 }]) {
         e.settings.format = if kind == 0 { Format::Mp4 } else { Format::Png };
         e.still = kind == 2;
     }
@@ -211,28 +271,32 @@ fn settings(app: &mut App, ui: &mut Ui) {
         ui.label(weak("Qualité"));
         let l = Level::ALL.map(|(l, n)| (l, n));
         segmented(ui, &mut e.settings.level, &l);
-        if !app.doc.scene().layers.iter().any(|l| l.visible && crate::track::fills(&app.doc.project, l)) {
+        if !shorts && !app.doc.scene().layers.iter().any(|l| l.visible && crate::track::fills(&app.doc.project, l)) {
             let s = "Il n'y a ni fond ni image en plein écran : une vidéo MP4 montrera le reste sur du noir. Choisis « Suite d'images PNG » pour garder la transparence.";
             ui.add(Label::new(RichText::new(s).color(LIME)).wrap());
         }
     }
     let png = e.png();
-    let path = e.path.get_or_insert_with(|| default_path(&app.doc.project, png)).clone();
+    let path = e.path.get_or_insert_with(|| default_path(&app.doc.project, png, shorts)).clone();
     let picked: Vec<Aspect> = app.export.shapes.picked();
-    let many = picked.len() > 1;
+    let many = picked.len() > 1 || shorts;
     ui.label(weak(if many { "Fichiers" } else { "Fichier" }));
     ui.horizontal(|ui| {
         if ui.button("Changer…").clicked() {
             app.ask_export_path(path.clone(), png);
         }
-        let list = files(&path, &picked);
+        let list = app.export.shapes.files(&path);
         let tip = list.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
-        let text = if many { format!("{} fichiers dans {}", list.len(), path.parent().unwrap_or(&path).display()) } else { tip.clone() };
+        let text = if many { format!("{} fichier{} dans {}", list.len(), if list.len() > 1 { "s" } else { "" }, path.parent().unwrap_or(&path).display()) } else { tip.clone() };
         ui.add(Label::new(text).truncate()).on_hover_text(tip);
     });
-    let sizes: Vec<String> = app.export.shapes.chosen().map(|s| app.export.settings.size(&s.project)).map(|(w, h)| format!("{w} × {h}")).collect();
+    let mut sizes: Vec<String> = app.export.shapes.chosen().map(|s| app.export.settings.size(&s.project)).map(|(w, h)| format!("{w} × {h}")).collect();
+    sizes.dedup();
     let size = sizes.join(", ");
-    let info = if app.export.still {
+    let info = if shorts {
+        let long: f64 = app.export.shapes.chosen().map(|s| s.project.duration()).sum();
+        format!("{size} pixels, {} en tout", crate::words::span(long))
+    } else if app.export.still {
         format!("{size} pixels")
     } else {
         let n = app.doc.project.frame_count(app.export.settings.fps);
@@ -247,12 +311,16 @@ fn settings(app: &mut App, ui: &mut Ui) {
     crate::ui::power::row(app, ui);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let name = if many { format!("Exporter les {} formats", picked.len()) } else { "Lancer l'export".into() };
+        let name = if shorts && picked.len() > 1 {
+            format!("Exporter les {} shorts", picked.len())
+        } else if many && !shorts {
+            format!("Exporter les {} formats", picked.len())
+        } else { "Lancer l'export".into() };
         if primary(ui, &name, 34.0).clicked() {
             start(app, &path, ui.ctx());
         }
         let tip = "Textes oubliés, fautes, son trop fort, images floues… un dernier regard sur toute la vidéo";
-        if !app.export.still && ui.add(Button::new("Vérifier d'abord").min_size(vec2(120.0, 34.0))).on_hover_text(tip).clicked() {
+        if !app.export.still && !shorts && ui.add(Button::new("Vérifier d'abord").min_size(vec2(120.0, 34.0))).on_hover_text(tip).clicked() {
             crate::ui::check::open(app, ui.ctx(), picked.clone());
         }
         if ui.add(Button::new("Fermer").min_size(vec2(70.0, 34.0))).clicked() {
@@ -263,7 +331,7 @@ fn settings(app: &mut App, ui: &mut Ui) {
 
 /// Le montage dans ses trois formats, côte à côte. On coche ceux qu'on veut.
 fn shapes(app: &mut App, ui: &mut Ui) {
-    ui.label(weak("Formats à exporter"));
+    ui.label(weak(if app.export.shapes.are_shorts() { "Shorts à exporter" } else { "Formats à exporter" }));
     const HIGH: f32 = 128.0;
     let total: f32 = app.export.shapes.0.iter().map(|s| s.project.width as f32 / s.project.height as f32).sum();
     let gap = 12.0;
@@ -279,7 +347,7 @@ fn shapes(app: &mut App, ui: &mut Ui) {
             let (r, resp) = ui.allocate_exact_size(vec2(size.x, high + 38.0), Sense::click());
             let img = Rect::from_min_size(r.min, size);
             let wide = (size.x * ui.pixels_per_point()).round() as u32;
-            let time = app.time;
+            let time = s.short.unwrap_or(app.time);
             ui.painter().rect_filled(img, 6, Color32::BLACK);
             match app.thumbs.get(&app.engine, &format!("{key}:{wide}"), || (p, time, wide)) {
                 Some(t) => {
@@ -291,7 +359,8 @@ fn shapes(app: &mut App, ui: &mut Ui) {
             if on || resp.hovered() {
                 ui.painter().rect_stroke(img, 6, Stroke::new(2.0, if on { LIME } else { LINE }), StrokeKind::Outside);
             }
-            let (name, note) = short(a);
+            let number = (i + 1).to_string();
+            let (name, note) = if s.short.is_some() { (number.as_str(), "") } else { short(a) };
             let mark = Rect::from_min_size(pos2(img.left(), img.bottom() + 9.0), Vec2::splat(15.0));
             if on {
                 ui.painter().rect_filled(mark, 4, LIME);
@@ -314,8 +383,7 @@ fn shapes(app: &mut App, ui: &mut Ui) {
 }
 
 fn start(app: &mut App, path: &Path, ctx: &Context) {
-    let picked: Vec<Aspect> = app.export.shapes.picked();
-    let paths = files(path, &picked);
+    let paths = app.export.shapes.files(path);
     let progress: Vec<Arc<Progress>> = paths.iter().map(|_| Arc::default()).collect();
     let at = Arc::new(AtomicUsize::new(0));
     let work: Vec<_> = app.export.shapes.chosen().map(|s| s.project.clone()).zip(paths.clone()).zip(progress.clone()).collect();

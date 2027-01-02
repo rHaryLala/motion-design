@@ -172,7 +172,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             ui.add_space(14.0);
             let mut chosen = None;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (a, name) in Aspect::ALL {
                     format_card(ui, a, name, &mut app.home.aspect);
                 }
@@ -182,6 +182,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 if offer_card(ui, Icon::Film, "Montage automatique", "Tes vidéos sur ta musique") {
                     super::montage::open(app);
+                }
+                if offer_card(ui, Icon::Caption, "Shorts automatiques", "D'une longue vidéo") {
+                    super::shorts::choose(app);
                 }
             });
 

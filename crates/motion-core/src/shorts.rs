@@ -144,6 +144,8 @@ struct Line {
     cuts: Vec<[f64; 2]>,
     /// Force de la voix par rapport à ce qui l'entoure, en décibels.
     loud: f32,
+    /// Une annonce, ou « prenez vos cantiques » : aucun short ne la contient.
+    notice: bool,
     force: f32,
     why: Vec<Why>,
 }
@@ -305,6 +307,7 @@ fn weigh(all: &mut [Line], db: &[f32]) {
             f += words;
         }
         f -= (-l.loud / 8.0).clamp(0.0, 0.6);
+        l.notice = count(DULL) >= 2.0;
         f -= count(DULL) * 0.9 + count(FILL) * 0.3;
         (l.force, l.why) = (f, why);
     }
@@ -330,6 +333,9 @@ fn best(all: &[Line], i: usize, secs: [f64; 2], most: f64) -> Option<(f32, usize
     let mut forces: Vec<f32> = Vec::new();
     let mut top: Option<(f32, usize)> = None;
     for (j, l) in all.iter().enumerate().skip(i) {
+        if l.notice {
+            break;
+        }
         if j > i {
             let p = &all[j - 1];
             // Une coupe, ou un long moment où personne ne parle : le passage s'arrête là.
@@ -395,7 +401,11 @@ fn clip(all: &[Line], (i, j): (usize, usize), score: f32, most: f64) -> Clip {
         _ => part[0].text.clone(),
     };
     // Les raisons qui reviennent le plus, celles de l'accroche d'abord.
-    let weight = |w: &Why| part.iter().filter(|l| l.why.contains(w)).count() + if part[0].why.contains(w) { 2 } else { 0 };
+    let weight = |w: &Why| {
+        let n = part.iter().filter(|l| l.why.contains(w)).count() * 2 + if part[0].why.contains(w) { 5 } else { 0 };
+        // Presque toutes les phrases en ont : cela dit peu de chose.
+        if matches!(w, Why::Hush | Why::You) { n / 3 } else { n }
+    };
     let mut why: Vec<Why> = part.iter().flat_map(|l| l.why.iter().copied()).collect();
     why.sort();
     why.dedup();
@@ -614,6 +624,8 @@ mod tests {
         let hooks: Vec<&str> = all[..2].iter().map(|c| c.hook.as_str()).collect();
         assert!(hooks.contains(&"pourquoi as-tu encore peur ?") && hooks.iter().any(|h| h.starts_with("l'amour")), "{hooks:?}");
         assert!(all.iter().all(|c| !c.text.contains("cantiques") && c.secs() >= 6.0 && c.secs() <= 22.5));
+        let (s, a) = speech("Dieu t'aime. Il ne t'oublie jamais. La réunion aura lieu mardi. Tu n'es pas seul. Lève-toi.");
+        assert!(find(&s, &a, [5.0, 20.0], ALL).iter().all(|c| !c.text.contains("réunion")));
         let fear = all.iter().find(|c| c.hook.contains("peur")).unwrap();
         assert!(fear.why.contains(&Why::Question), "{:?}", fear.why);
         assert!(fear.text.trim_end().ends_with('.'));

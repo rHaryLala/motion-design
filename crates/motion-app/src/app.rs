@@ -12,7 +12,7 @@ use crate::own;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{captions, check, color, export, help, home, inspector, library, montage, power, retouch, sounds, stage, timeline, update, voice, words};
+use crate::ui::{captions, check, color, export, help, home, inspector, library, montage, power, retouch, shorts, sounds, stage, timeline, update, voice, words};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -29,7 +29,7 @@ pub struct Play {
     from: f64,
     range: (f64, f64),
     /// Simple aperçu d'une animation : on revient ensuite où l'on était.
-    back: Option<f64>,
+    pub(crate) back: Option<f64>,
     /// L'aperçu d'un bruitage s'entend, celui d'une animation non.
     loud: bool,
 }
@@ -94,6 +94,8 @@ pub(crate) enum FileMsg {
     Apart(Apart, Result<(Arc<Audio>, f64), String>),
     /// Des nouvelles du montage automatique.
     Montage(montage::Msg),
+    /// Des nouvelles des shorts automatiques.
+    Shorts(shorts::Msg),
     /// Enregistrement choisi dans « Ma voix ».
     Voice(Result<Arc<Audio>, String>),
     /// Bruitage lu, et son moment fort.
@@ -141,6 +143,8 @@ pub enum Dialog {
     Voice,
     /// Monter des vidéos sur une musique.
     Montage,
+    /// Tirer des vidéos verticales d'une longue prise de parole.
+    Shorts,
     /// Donner un nom à un modèle qu'on garde.
     Model,
     /// Des vidéos du projet ne sont plus là où elles étaient.
@@ -281,6 +285,7 @@ pub struct App {
     pub retouch: Option<retouch::State>,
     pub voice: Option<voice::State>,
     pub montage: Option<montage::State>,
+    pub shorts: Option<shorts::State>,
     /// Projet dont les détourages de vidéo ont été demandés.
     cut_for: Option<Project>,
     /// Demande de placer le curseur dans le champ de texte du calque choisi.
@@ -429,6 +434,7 @@ impl App {
             retouch: None,
             voice: None,
             montage: None,
+            shorts: None,
             cut_for: None,
             focus_text: false,
             focus_row: None,
@@ -490,7 +496,7 @@ impl App {
         self.export.path = None;
         self.check = Default::default();
         self.dialog = Dialog::None;
-        (self.retouch, self.voice, self.montage, self.cut_for) = (None, None, None, None);
+        (self.retouch, self.voice, self.montage, self.shorts, self.cut_for) = (None, None, None, None, None);
         self.time = 0.0;
         self.seek(look(&self.doc.project));
         self.prepare_videos();
@@ -1812,6 +1818,7 @@ impl App {
                 }
                 FileMsg::Sound(Ok(_), ..) => {}
                 FileMsg::Montage(m) => montage::hear(self, m),
+                FileMsg::Shorts(m) => shorts::hear(self, m),
                 FileMsg::Voice(Ok(a)) => self.voice.iter_mut().for_each(|s| s.take(a.clone())),
                 FileMsg::Voice(Err(e)) => self.fail(e),
                 FileMsg::Sound(Err(e), ..) => self.fail(e),
@@ -2061,6 +2068,7 @@ impl App {
             Dialog::Retouch => retouch::show(self, ctx),
             Dialog::Voice => voice::show(self, ctx),
             Dialog::Montage => montage::show(self, ctx),
+            Dialog::Shorts => shorts::show(self, ctx),
             Dialog::Shortcuts => help::show(self, ctx),
             Dialog::Power(_) => power::show(self, ctx),
         }

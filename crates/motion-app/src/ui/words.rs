@@ -214,6 +214,9 @@ fn tools(app: &mut App, ui: &mut Ui, page: &Page) {
             app.words.spared.clear();
         }
     });
+    if primary(ui, "Trouver les passages forts…", 30.0).on_hover_text("Chacun devient une vidéo verticale prête à publier").clicked() {
+        super::shorts::open(app, Some(page.of), true);
+    }
     if cut {
         app.cut_page(page, &there);
     } else if back {

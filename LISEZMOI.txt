@@ -342,6 +342,22 @@ choisis-les ensemble et lie-les (Ctrl+L).
 Réécoute les coupes avant de publier : l'écoute peut se tromper sur un mot, et une image filmée d'un seul plan saute
 un peu à chaque coupe. Un plan de coupe posé par-dessus le cache.
 
+DES SHORTS À PARTIR D'UNE LONGUE VIDÉO
+Pour une prédication, une conférence, un témoignage. Rien ne part sur Internet.
+1. Sur l'accueil, clique sur « Shorts automatiques » et choisis la vidéo, ou l'enregistrement de la voix.
+   Dans un projet déjà ouvert : à gauche, onglet « Paroles », « Trouver les passages forts… ».
+2. Le logiciel écoute tout, puis propose les passages qui marquent, et dit pourquoi il les a choisis.
+   Plus la vidéo est longue, plus l'écoute dure.
+3. « Écouter » joue le passage. « Retoucher » en fait un projet à part, avec son titre, ses sous-titres et ses
+   coupes à changer comme tu veux. « Exporter » les écrit tous d'un coup, un fichier par short.
+Chaque short est vertical, cadré sur la personne, sans longs silences, avec les sous-titres « Mots empilés ».
+La vidéo d'origine n'est jamais modifiée.
+Le choix est automatique : il repère les mots forts, les questions, les phrases courtes, les silences et la voix qui
+monte, mais il ne comprend pas le message. Écoute chaque short en entier avant de le publier, pour qu'une phrase
+sortie de son contexte ne dise pas autre chose, et relis ses sous-titres.
+En malgache, ou dans une autre langue : choisis « Malgache, autre ». Le choix se fait alors seulement d'après la voix
+et les silences, et il n'y a pas de sous-titres.
+
 LES AFFICHES ANIMÉES, SUR TA VOIX
 Modèles « Affiches animées » et « Affiches Zurcher » : six affiches qui suivent une phrase, mot par mot.
 Tes photos : clique sur l'image d'une affiche et choisis la tienne. Elle se détoure toute seule en quelques

@@ -16,6 +16,7 @@ pub mod library;
 pub mod listing;
 pub mod montage;
 pub mod screens;
+pub mod shorts;
 pub mod passage;
 pub mod power;
 pub mod reel;

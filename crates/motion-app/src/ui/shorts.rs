@@ -1,0 +1,566 @@
+//! « Shorts automatiques » : Hetsika cherche les passages forts d'une longue vidéo, et chacun devient une vidéo
+//! verticale à ouvrir ou à exporter.
+
+use super::captions::progress;
+use crate::app::{App, Dialog, FileMsg, file_name, is_sound, read_media};
+use crate::doc::Media;
+use crate::keep::folder;
+use crate::mine;
+use crate::theme::*;
+use crate::ui::export::free_path;
+use crate::words::span;
+use eframe::egui::*;
+use motion_core::shorts::{self, Clip, LENGTHS};
+use motion_core::video::EXTENSIONS;
+use motion_core::{Aspect, Audio, Project, Script, Sound, Source, Video};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Une longue prise de parole choisie depuis l'accueil.
+pub enum Long {
+    Film(Arc<Video>),
+    Voice(Arc<Audio>),
+}
+
+pub enum Msg {
+    Long(String, Result<Long, String>),
+    Found(u64, Result<Vec<Item>, String>),
+}
+
+/// Un short proposé.
+pub struct Item {
+    pub clip: Clip,
+    pub project: Arc<Project>,
+    /// L'instant à montrer sur sa vignette.
+    pose: f64,
+    on: bool,
+}
+
+/// Ce qu'on a demandé. Une autre demande fait chercher de nouveau.
+#[derive(Clone)]
+struct Query {
+    of: Source,
+    length: usize,
+    /// À la voix seule, pour une langue que l'écoute n'écrit pas.
+    ear: bool,
+    script: Option<Arc<Script>>,
+    parts: Vec<[f64; 2]>,
+}
+
+impl Query {
+    fn same(&self, o: &Query) -> bool {
+        let known = match (&self.script, &o.script) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        known && (self.of, self.length, self.ear) == (o.of, o.length, o.ear) && self.parts == o.parts
+    }
+}
+
+enum Step {
+    Wait,
+    /// Le numéro de la recherche en cours.
+    Search(u64),
+    Done(u64, Vec<Item>),
+    Bad(String),
+}
+
+pub struct State {
+    of: Option<Source>,
+    length: usize,
+    ear: bool,
+    /// Écouter et chercher sans attendre un clic.
+    go: bool,
+    asked: Option<Query>,
+    step: Step,
+    /// Celui qu'on fait entendre.
+    playing: Option<usize>,
+}
+
+const TILE: Vec2 = vec2(63.0, 112.0);
+
+fn fresh() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Ouvre la fenêtre sur cette voix, ou sur la première du projet.
+pub fn open(app: &mut App, of: Option<Source>, go: bool) {
+    app.outside();
+    app.play = None;
+    app.shorts = Some(State { of, length: 1, ear: false, go, asked: None, step: Step::Wait, playing: None });
+    app.dialog = Dialog::Shorts;
+}
+
+fn close(app: &mut App) {
+    hush(app);
+    app.shorts = None;
+    app.dialog = Dialog::None;
+}
+
+fn hush(app: &mut App) {
+    if app.shorts.as_mut().and_then(|s| s.playing.take()).is_some()
+        && let Some(back) = app.play.take().and_then(|p| p.back)
+    {
+        app.seek(back);
+    }
+}
+
+/// Choisit la longue vidéo, depuis l'accueil.
+pub fn choose(app: &mut App) {
+    app.ask(|d, tx| {
+        let sounds = ["mp3", "wav", "m4a", "aac", "ogg", "flac"];
+        let d = d.set_title("Choisir une longue vidéo, ou un enregistrement").add_filter("Vidéos et sons", &[&EXTENSIONS[..], &sounds[..]].concat());
+        if let Some(p) = d.pick_file() {
+            let name = p.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            _ = tx.send(FileMsg::Shorts(Msg::Long(name, read(&p))));
+        }
+    });
+}
+
+fn read(p: &std::path::Path) -> Result<Long, String> {
+    if is_sound(p) {
+        return mine::read(p).map(Long::Voice);
+    }
+    match read_media(p)? {
+        Media::Video(v) => Ok(Long::Film(v)),
+        Media::Image(_) => Err("C'est une image : choisis une vidéo où quelqu'un parle".into()),
+    }
+}
+
+pub fn hear(app: &mut App, m: Msg) {
+    match m {
+        Msg::Long(_, Err(e)) => app.fail(e),
+        Msg::Long(name, Ok(l)) => begin(app, name, l),
+        Msg::Found(key, r) => {
+            let Some(s) = app.shorts.as_mut().filter(|s| matches!(s.step, Step::Search(k) if k == key)) else { return };
+            s.step = match r {
+                Ok(list) => Step::Done(key, list),
+                Err(e) => Step::Bad(e),
+            };
+        }
+    }
+}
+
+/// Un projet neuf avec cette vidéo, et la recherche commence.
+fn begin(app: &mut App, name: String, l: Long) {
+    if app.unsettled() && !app.write_now() {
+        return;
+    }
+    let shape = match &l {
+        Long::Film(v) if v.height as f32 > v.width as f32 * 1.1 => Aspect::Tall,
+        Long::Film(v) if v.width as f32 <= v.height as f32 * 1.1 => Aspect::Square,
+        _ => Aspect::Wide,
+    };
+    let mut p = Project::fresh(shape);
+    p.name = name;
+    if let Long::Voice(a) = &l {
+        let asset = p.keep_audio(a.clone());
+        let id = p.new_id();
+        let mut s = Sound::new(id, asset, a, 0.0);
+        s.voice = true;
+        p.sounds.push(s);
+        p.fit_length();
+    }
+    app.start(p, None);
+    if let Long::Film(v) = l {
+        app.add(Media::Video(v), None, None);
+    }
+    app.doc.sel = None;
+    app.library.tab = super::library::Tab::Words;
+    open(app, None, true);
+}
+
+fn search(app: &mut App, q: Query) {
+    let key = fresh();
+    let p = app.doc.project.clone();
+    if let Some(s) = &mut app.shorts {
+        (s.step, s.asked, s.playing) = (Step::Search(key), Some(q.clone()), None);
+    }
+    app.in_background(move |tx| {
+        let work = std::panic::AssertUnwindSafe(|| find(&p, &q));
+        let r = std::panic::catch_unwind(work).unwrap_or_else(|_| Err("La recherche s'est arrêtée toute seule. Réessaie.".into()));
+        _ = tx.send(FileMsg::Shorts(Msg::Found(key, r)));
+    });
+}
+
+fn find(p: &Project, q: &Query) -> Result<Vec<Item>, String> {
+    let sound = match q.of {
+        Source::Sound(id) => p.audios.get(&id).cloned(),
+        Source::Video(id) => p.videos.get(&id).and_then(|v| v.sound().cloned()),
+    };
+    let a = sound.ok_or("Le son de cette vidéo ne se lit pas")?;
+    let secs = LENGTHS[q.length].0;
+    let list = match &q.script {
+        Some(s) if !q.ear => {
+            let here = p.script_times(q.of, s);
+            shorts::find(s, &a, secs, &|i| here[i].is_some())
+        }
+        _ => shorts::find_by_ear(&a, secs, &q.parts),
+    };
+    let item = |(i, clip): (usize, Clip)| {
+        let made = p.short(q.of, &clip, &shorts::name_of(&clip, i + 1))?;
+        // Quand ses premiers mots sont tous là.
+        let pose = made.subtitles().first().map_or(0.5, |s| s.start + (s.end - s.start) * 0.8).min(made.duration() * 0.9);
+        Some(Item { clip, project: Arc::new(made), pose, on: true })
+    };
+    Ok(list.into_iter().enumerate().filter_map(item).collect())
+}
+
+/// « 12:35 ».
+fn clock(t: f64) -> String {
+    let t = t.max(0.0) as u32;
+    if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) }
+}
+
+enum Act {
+    Play(usize),
+    Open(usize),
+    Export,
+    Listen,
+}
+
+pub fn show(app: &mut App, ctx: &Context) {
+    let Some(mut s) = app.shorts.take().filter(|_| app.open) else {
+        app.dialog = Dialog::None;
+        return;
+    };
+    let voices = app.speakers();
+    let of = s.of.filter(|of| voices.iter().any(|v| v.of == *of)).or(voices.first().map(|v| v.of));
+    s.of = of;
+    if app.play.is_none() {
+        s.playing = None;
+    }
+    let script = of.and_then(|of| app.doc.project.whole_script(of)).cloned();
+    let query = of.map(|of| Query { of, length: s.length, ear: s.ear, script: script.clone().filter(|_| !s.ear), parts: app.doc.project.heard_parts(of) });
+    let able = s.ear || script.is_some();
+    let listening = app.listening.is_some();
+    let stale = query.as_ref().is_some_and(|q| !s.asked.as_ref().is_some_and(|a| a.same(q)));
+    app.shorts = Some(s);
+    if let Some(q) = query.filter(|_| able && stale) {
+        hush(app);
+        search(app, q);
+    }
+    let Some(mut s) = app.shorts.take() else { return };
+    let (mut act, mut done) = (None, false);
+    if s.go && !able && !listening {
+        act = Some(Act::Listen);
+    }
+    s.go = false;
+    let tall = (ctx.content_rect().height() - 120.0).max(260.0);
+    let name = of.and_then(|of| voices.iter().find(|v| v.of == of)).map_or(String::new(), |v| v.name.clone());
+    Modal::new(Id::unique("shorts")).frame(modal()).show(ctx, |ui| {
+        ui.set_width(620.0);
+        ui.horizontal(|ui| {
+            ui.label(strong("Shorts automatiques", 18.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| done |= icon_button(ui, Icon::Close, "Fermer (Échap)").clicked());
+        });
+        if voices.is_empty() {
+            ui.label(weak("Pose d'abord une vidéo où quelqu'un parle."));
+            return;
+        }
+        ui.add(Label::new(weak("Hetsika cherche les passages qui marquent, et chacun devient une vidéo verticale : cadrée sur la personne, sans longs silences, avec ses sous-titres.")).wrap());
+        ui.add_space(6.0);
+        if voices.len() > 1 {
+            ComboBox::from_id_salt("voix des shorts").width(ui.available_width() - 8.0).truncate().selected_text(name.clone()).show_ui(ui, |ui| {
+                voices.iter().for_each(|v| _ = ui.selectable_value(&mut s.of, Some(v.of), &v.name));
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(300.0);
+                ui.label(weak("Durée de chaque short"));
+                let names: Vec<(usize, &str)> = LENGTHS.iter().enumerate().map(|(i, l)| (i, l.1)).collect();
+                segmented(ui, &mut s.length, &names);
+            });
+            ui.vertical(|ui| {
+                ui.label(weak("Langue parlée"));
+                segmented(ui, &mut s.ear, &[(false, "Français, anglais"), (true, "Malgache, autre")]);
+            });
+        });
+        ui.add_space(6.0);
+        if s.ear {
+            ui.add(Label::new(weak("Hetsika ne sait pas encore écrire cette langue : il choisit d'après la voix et les silences. Écoute chaque passage avant de publier ; ces shorts n'ont pas de sous-titres.").size(12.0)).wrap());
+        }
+        // Toujours la même hauteur : la fenêtre ne saute pas quand la liste change.
+        let high = (tall - 190.0).clamp(150.0, 430.0);
+        ui.allocate_ui(vec2(ui.available_width(), high), |ui| {
+            ui.set_min_height(high);
+            body(app, ui, &mut s, able, high, &mut act);
+        });
+        ui.add_space(8.0);
+        foot(ui, &s, &mut act, &mut done);
+    });
+    app.shorts = Some(s);
+    match act {
+        Some(Act::Play(i)) => play(app, i),
+        Some(Act::Open(i)) => return edit(app, i),
+        Some(Act::Export) => return export(app),
+        Some(Act::Listen) => {
+            if let Some(of) = app.shorts.as_ref().and_then(|s| s.of) {
+                app.write_words(of);
+            }
+        }
+        None => {}
+    }
+    if done || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        close(app);
+    }
+}
+
+fn body(app: &mut App, ui: &mut Ui, s: &mut State, able: bool, high: f32, act: &mut Option<Act>) {
+    if !able {
+        if app.listening.is_some() {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+            progress(app, ui, r);
+            ui.label(weak("Il écrit d'abord tout ce qui est dit. Tu peux fermer cette fenêtre et travailler : reviens par l'onglet « Paroles ».").size(12.0));
+        } else if primary(ui, "Écouter et chercher", 36.0).clicked() {
+            *act = Some(Act::Listen);
+        }
+        return;
+    }
+    match &mut s.step {
+        Step::Wait | Step::Search(_) => {
+            ui.horizontal(|ui| {
+                ui.add(Spinner::new().size(18.0).color(LIME));
+                ui.label("Je cherche les passages qui marquent…");
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+        }
+        Step::Bad(e) => _ = ui.add(Label::new(RichText::new(e.as_str()).color(REC)).wrap()),
+        Step::Done(_, list) if list.is_empty() => {
+            ui.add(Label::new("Aucun passage ne se détache. Essaie une autre durée, ou vérifie que quelqu'un parle assez longtemps.").wrap());
+        }
+        Step::Done(key, list) => {
+            ScrollArea::vertical().max_height(high).auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(ui.available_width() - 12.0);
+                for (i, item) in list.iter_mut().enumerate() {
+                    row(app, ui, *key, i, item, s.playing == Some(i), act);
+                }
+            });
+        }
+    }
+}
+
+fn row(app: &mut App, ui: &mut Ui, key: u64, i: usize, item: &mut Item, playing: bool, act: &mut Option<Act>) {
+    let wide = ui.available_width() - 20.0;
+    Frame::new().fill(CARD).corner_radius(10).inner_margin(10).show(ui, |ui| {
+        ui.set_width(wide);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let (r, tile) = ui.allocate_exact_size(TILE, Sense::click());
+            ui.painter().rect_filled(r, 6, Color32::BLACK);
+            let wide = (TILE.x * ui.pixels_per_point()).round() as u32;
+            match app.thumbs.get(&app.engine, &format!("short:{key}:{i}:{wide}"), || (item.project.clone(), item.pose, wide)) {
+                Some(t) => {
+                    let shade = if item.on { Color32::WHITE } else { Color32::from_gray(120) };
+                    ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), shade);
+                }
+                None => ui.ctx().request_repaint_after(std::time::Duration::from_millis(60)),
+            }
+            super::home::round_corners(ui.painter(), r, 6.0, CARD);
+            if tile.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Ouvrir ce short").clicked() {
+                *act = Some(Act::Open(i));
+            }
+            ui.vertical(|ui| {
+                ui.set_height(TILE.y);
+                let c = &item.clip;
+                let title = if c.hook.is_empty() { format!("Passage à {}", clock(c.from)) } else { c.hook.clone() };
+                let mut job = text::LayoutJob::single_section(title.clone(), TextFormat::simple(FontId::new(14.5, bold()), if item.on { TEXT } else { WEAK }));
+                job.wrap.max_width = ui.available_width();
+                job.wrap.max_rows = 2;
+                let all = if c.text.is_empty() { title.clone() } else { c.text.clone() };
+                ui.add(Label::new(job)).on_hover_text(all);
+                let why = c.why.iter().map(|w| w.label()).collect::<Vec<_>>().join(", ");
+                let dot = if why.is_empty() { "" } else { "  ·  " };
+                ui.add(Label::new(weak(format!("{}  ·  à {}{dot}{why}", span(c.secs()), clock(c.from))).size(12.0)).truncate());
+                // La suite, pour juger sans écouter.
+                let rest = c.text.strip_prefix(c.hook.as_str()).unwrap_or("").trim();
+                if !rest.is_empty() {
+                    let mut job = text::LayoutJob::single_section(rest.into(), TextFormat::simple(FontId::proportional(12.5), TEXT.gamma_multiply(0.75)));
+                    (job.wrap.max_width, job.wrap.max_rows) = (ui.available_width(), 2);
+                    ui.add(Label::new(job)).on_hover_text(rest);
+                }
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.horizontal(|ui| {
+                        let button = |ui: &mut Ui, s: &str| ui.add(Button::new(s).fill(HOVER).min_size(vec2(74.0, 26.0)));
+                        if button(ui, if playing { "Arrêter" } else { "Écouter" }).clicked() {
+                            *act = Some(Act::Play(i));
+                        }
+                        if button(ui, "Retoucher").on_hover_text("Dans un projet à part, pour tout retoucher").clicked() {
+                            *act = Some(Act::Open(i));
+                        }
+                        ui.checkbox(&mut item.on, "Exporter");
+                    });
+                });
+            });
+        });
+    });
+}
+
+fn foot(ui: &mut Ui, s: &State, act: &mut Option<Act>, done: &mut bool) {
+    ui.horizontal(|ui| {
+        if let Step::Done(_, list) = &s.step
+            && !list.is_empty()
+        {
+            let n = list.iter().filter(|i| i.on).count();
+            let name = if n > 1 { format!("Exporter les {n} shorts") } else { "Exporter le short".into() };
+            if ui.add_enabled_ui(n > 0, |ui| primary(ui, &name, 36.0)).inner.clicked() {
+                *act = Some(Act::Export);
+            }
+        }
+        *done |= ui.add(Button::new("Fermer").min_size(vec2(0.0, 36.0))).clicked();
+        if let Step::Done(..) = &s.step {
+            ui.label(weak("Le choix est automatique : relis avant de publier.").size(12.0));
+        }
+    });
+}
+
+/// Fait entendre ce passage dans la vidéo d'origine, ou l'arrête.
+fn play(app: &mut App, i: usize) {
+    let now = app.shorts.as_ref().and_then(|s| s.playing);
+    hush(app);
+    let Some(s) = app.shorts.as_mut().filter(|_| now != Some(i)) else { return };
+    let (Some(of), Step::Done(_, list)) = (s.of, &s.step) else { return };
+    let Some(c) = list.get(i).map(|i| &i.clip) else { return };
+    let all = app.doc.project.where_said(of, &[[c.from, c.to]]);
+    if let (Some(a), Some(b)) = (all.first(), all.last()) {
+        s.playing = Some(i);
+        app.preview_span(a[0], b[1]);
+    }
+}
+
+/// Ouvre un short dans son propre projet, déjà rangé avec les autres.
+fn edit(app: &mut App, i: usize) {
+    hush(app);
+    let Some(Step::Done(_, list)) = app.shorts.as_ref().map(|s| &s.step) else { return };
+    let Some(p) = list.get(i).map(|i| (*i.project).clone()) else { return };
+    if app.unsettled() && !app.write_now() {
+        return;
+    }
+    let path: Option<PathBuf> = folder().map(|d| free_path(&d, &file_name(&p.name), "motion")).filter(|f| p.save(f).is_ok());
+    if let Some(f) = &path {
+        app.home.remember(f, None);
+    }
+    app.shorts = None;
+    app.start(p, path);
+    app.seek(0.0);
+    app.say("Ton short est un projet à part. La vidéo d'origine n'a pas changé : tu la retrouves à l'accueil.");
+}
+
+fn export(app: &mut App) {
+    hush(app);
+    let Some(Step::Done(_, list)) = app.shorts.as_ref().map(|s| &s.step) else { return };
+    let list: Vec<_> = list.iter().filter(|i| i.on).map(|i| (i.project.clone(), i.pose)).collect();
+    app.export.shorts(list);
+    app.dialog = Dialog::Export;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monkey::Monkey;
+    use std::time::{Duration, Instant};
+
+    fn wait(m: &mut Monkey, done: impl Fn(&App) -> bool) {
+        let from = Instant::now();
+        while !done(&m.app) {
+            assert!(from.elapsed() < Duration::from_secs(90), "trop long");
+            m.show(vec![], Modifiers::NONE);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    /// Quelqu'un qui parle pendant une bonne minute.
+    fn talk() -> Arc<Audio> {
+        let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../motion-core/tests/voix/francais.ogg");
+        let a = Arc::new(Audio::decode("voix", std::fs::read(at).unwrap()).unwrap());
+        let mut p = Project::fresh(Aspect::Wide);
+        let asset = p.keep_audio(a.clone());
+        while p.duration() < 60.0 || p.sounds.is_empty() {
+            let (id, t) = (p.new_id(), p.sounds.iter().map(|s| s.end() + 1.0).fold(0.0, f64::max));
+            p.sounds.push(Sound::new(id, asset, &a, t));
+            p.fit_length();
+        }
+        let rate = motion_core::audio::RATE;
+        let mut all = vec![[0.0f32; 2]; (p.duration() * rate as f64) as usize];
+        motion_core::audio::Mix::new(&p).read(0, &mut all);
+        let pcm: Vec<_> = motion_core::audio::to_i16(&all).collect();
+        Arc::new(Audio::decode("voix", motion_core::audio::wav(&pcm, rate)).unwrap())
+    }
+
+    fn found(a: &App) -> usize {
+        match a.shorts.as_ref().map(|s| &s.step) {
+            Some(Step::Done(_, l)) => l.len(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn from_a_long_voice_to_a_short_of_its_own() {
+        let mut m = Monkey::new(6);
+        begin(&mut m.app, "Culte".into(), Long::Voice(talk()));
+        assert!(m.app.dialog == Dialog::Shorts && m.app.doc.project.name == "Culte");
+        // L'écoute part toute seule, puis la recherche.
+        wait(&mut m, |a| found(a) > 0);
+        let before = m.app.doc.project.clone();
+
+        play(&mut m.app, 0);
+        assert!(m.app.play.is_some() && m.app.shorts.as_ref().unwrap().playing == Some(0));
+        play(&mut m.app, 0);
+        assert!(m.app.play.is_none() && m.app.shorts.as_ref().unwrap().playing.is_none());
+
+        // Une autre durée fait chercher de nouveau.
+        m.app.shorts.as_mut().unwrap().length = 0;
+        m.show(vec![], Modifiers::NONE);
+        wait(&mut m, |a| found(a) > 0);
+
+        m.app.export.settings.side = 2160;
+        let side = 2160;
+        export(&mut m.app);
+        assert!(m.app.dialog == Dialog::Export && !m.app.export.shapes.picked().is_empty());
+        (0..3).for_each(|_| m.show(vec![], Modifiers::NONE));
+        assert!(m.app.export.path.as_ref().unwrap().parent().unwrap().ends_with("Culte - shorts"));
+        assert_eq!(m.app.doc.project, before);
+        // Fermer l'export ramène à la liste, et la taille habituelle revient.
+        assert_eq!(m.app.export.settings.side, 1080);
+        m.app.dialog = Dialog::None;
+        crate::ui::export::leave(&mut m.app);
+        assert!(m.app.dialog == Dialog::Shorts && m.app.export.settings.side == side && found(&m.app) > 0);
+        edit(&mut m.app, 0);
+        let p = &m.app.doc.project;
+        assert!(m.app.shorts.is_none() && m.app.dialog == Dialog::None);
+        assert!((p.width, p.height) == (1080, 1920) && p.name.starts_with("Short 1") && p.captions.is_some());
+        assert!(m.app.doc.path.as_ref().is_some_and(|f| f.exists()));
+    }
+
+    #[test]
+    fn another_language_needs_no_listening() {
+        let mut m = Monkey::new(7);
+        begin(&mut m.app, "Toriteny".into(), Long::Voice(talk()));
+        m.app.shorts.as_mut().unwrap().go = false;
+        m.app.shorts.as_mut().unwrap().ear = true;
+        m.app.shorts.as_mut().unwrap().length = 0;
+        wait(&mut m, |a| found(a) > 0);
+        assert!(m.app.listening.is_none());
+        let Step::Done(_, l) = &m.app.shorts.as_ref().unwrap().step else { panic!() };
+        assert!(l.iter().all(|i| i.project.captions.is_none() && i.clip.hook.is_empty()));
+    }
+
+    #[test]
+    fn without_a_voice_it_says_so() {
+        let mut m = Monkey::new(8);
+        m.app.start(Project::fresh(Aspect::Wide), None);
+        open(&mut m.app, None, true);
+        (0..4).for_each(|_| m.show(vec![], Modifiers::NONE));
+        assert!(m.app.listening.is_none() && m.app.dialog == Dialog::Shorts);
+        close(&mut m.app);
+        assert!(m.app.shorts.is_none());
+    }
+
+    #[test]
+    fn a_moment_reads_like_a_clock() {
+        assert_eq!([clock(5.0), clock(755.2), clock(3725.0)], ["0:05", "12:35", "1:02:05"]);
+    }
+}
