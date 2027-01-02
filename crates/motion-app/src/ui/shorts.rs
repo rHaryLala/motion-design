@@ -780,7 +780,8 @@ mod tests {
     fn wait(m: &mut Monkey, done: impl Fn(&App) -> bool) {
         let from = Instant::now();
         while !done(&m.app) {
-            assert!(from.elapsed() < Duration::from_secs(90), "trop long");
+            // Une garde contre un blocage, pas une mesure : un vieux Mac chargé écoute dix fois moins vite.
+            assert!(from.elapsed() < Duration::from_secs(400), "trop long");
             m.show(vec![], Modifiers::NONE);
             std::thread::sleep(Duration::from_millis(15));
         }
