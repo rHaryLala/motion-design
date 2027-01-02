@@ -25,6 +25,8 @@ pub struct Ear {
     decoder: Model,
     /// Morceaux de mots. « ▁ » marque le début d'un mot.
     pub pieces: Vec<String>,
+    /// Ceux d'une autre écriture que la nôtre. Le moteur y tombe parfois pendant un chant, et invente des mots.
+    strange: Vec<usize>,
     pool: Arc<ThreadPool>,
     ports: Ports,
 }
@@ -42,6 +44,11 @@ pub struct Token {
     pub id: usize,
     pub from: usize,
     pub to: usize,
+}
+
+/// Une lettre qui ne sert ni au français, ni à l'anglais, ni à leurs voisins.
+fn foreign(c: char) -> bool {
+    c.is_alphabetic() && !matches!(c, '\0'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}')
 }
 
 impl Ear {
@@ -67,8 +74,9 @@ impl Ear {
             ],
             dec_out: [port(&decoder, "outputs")?, port(&decoder, "output_states_1")?, port(&decoder, "output_states_2")?],
         };
-        let pieces = String::from_utf8(p.words).map_err(|_| damaged())?.lines().map(String::from).collect();
-        Ok(Ear { encoder, decoder, pieces, pool: Arc::new(ThreadPool::with_num_threads(cores.max(1))), ports })
+        let pieces: Vec<String> = String::from_utf8(p.words).map_err(|_| damaged())?.lines().map(String::from).collect();
+        let strange = (0..pieces.len()).filter(|i| pieces[*i].contains(foreign)).collect();
+        Ok(Ear { encoder, decoder, pieces, strange, pool: Arc::new(ThreadPool::with_num_threads(cores.max(1))), ports })
     }
 
     /// Reconnaît un passage donné par ses colonnes de 128 bandes.
@@ -105,10 +113,11 @@ impl Ear {
             let mut r = r.into_iter();
             let mut next = || -> Result<_, String> { Ok(r.next().unwrap()) };
             let score: NdTensor<f32, 4> = next()?.try_into().map_err(|e| fail(&e))?;
-            let score: Vec<f32> = score.iter().copied().collect();
+            let mut score: Vec<f32> = score.iter().copied().collect();
             if score.len() <= blank + 1 {
                 return Err(fail(&"taille inattendue"));
             }
+            self.strange.iter().for_each(|i| score[*i] = f32::NEG_INFINITY);
             let best = |s: &[f32]| s.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |b| b.0);
             let (id, mut skip) = (best(&score[..=blank]), best(&score[blank + 1..]));
             if id != blank {

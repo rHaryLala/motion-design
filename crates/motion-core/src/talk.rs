@@ -12,13 +12,30 @@ use std::sync::{Arc, OnceLock};
 #[derive(Default)]
 pub(crate) struct Said {
     spans: OnceLock<Vec<[f64; 2]>>,
+    sung: OnceLock<Vec<[f64; 2]>>,
     busy: AtomicBool,
+    busy_sung: AtomicBool,
 }
 
 impl Audio {
     /// Début et fin de chaque passage parlé, en secondes du fichier.
     pub fn said(&self) -> &[[f64; 2]] {
-        self.said.spans.get_or_init(|| find(&self.pcm))
+        self.said.spans.get_or_init(|| find(&slow(&self.pcm), self.duration()))
+    }
+
+    /// Les longs passages chantés ou joués d'un enregistrement où quelqu'un parle aussi, en secondes du fichier.
+    pub fn sung(&self) -> &[[f64; 2]] {
+        self.said.sung.get_or_init(|| crate::service::sung(&slow(&self.pcm), self.said()))
+    }
+
+    /// Les mêmes, si on les connaît déjà. Sinon on les cherche en tâche de fond.
+    pub fn sung_ready(self: &Arc<Self>) -> Option<&[[f64; 2]]> {
+        let known = self.said.sung.get();
+        if known.is_none() && !self.said.busy_sung.swap(true, Relaxed) {
+            let me = self.clone();
+            std::thread::spawn(move || _ = me.sung());
+        }
+        known.map(Vec::as_slice)
     }
 
     /// Les mêmes, si on les connaît déjà. Sinon l'écoute commence en tâche de fond.
@@ -46,8 +63,12 @@ struct Look {
     tone: f32,
 }
 
-fn looks(pcm: &[[i16; 2]]) -> Vec<Look> {
-    let mut x: Vec<f32> = pcm.chunks(DOWN).map(|c| c.iter().map(|f| f[0] as f32 + f[1] as f32).sum::<f32>() / (c.len() as f32 * 65536.0)).collect();
+fn slow(pcm: &[[i16; 2]]) -> Vec<f32> {
+    pcm.chunks(DOWN).map(|c| c.iter().map(|f| f[0] as f32 + f[1] as f32).sum::<f32>() / (c.len() as f32 * 65536.0)).collect()
+}
+
+fn looks(x: &[f32]) -> Vec<Look> {
+    let mut x = x.to_vec();
     // Sans les grondements : vent, moteur, ventilateur.
     for _ in 0..2 {
         let (mut last, mut y) = (0.0, 0.0f32);
@@ -107,8 +128,9 @@ fn lively(all: &[Look]) -> Option<f32> {
     (hollow > 0.12 && sung > 0.13 && stir > 0.95 && vary > 0.165).then_some(high - 18.0)
 }
 
-fn find(pcm: &[[i16; 2]]) -> Vec<[f64; 2]> {
-    let all = looks(pcm);
+/// Passages parlés d'un son à 8 000 échantillons par seconde, qui dure `end`.
+pub(crate) fn find(x: &[f32], end: f64) -> Vec<[f64; 2]> {
+    let all = looks(x);
     if all.is_empty() {
         return Vec::new();
     }
@@ -131,7 +153,6 @@ fn find(pcm: &[[i16; 2]]) -> Vec<[f64; 2]> {
             }
         }
     }
-    let end = pcm.len() as f64 / RATE as f64;
     let long = runs.into_iter().filter(|r| (r[1] - r[0]) as f64 >= 0.25 * HOPS);
     // Les consonnes du début et de la fin n'ont pas de note.
     long.map(|[a, b]| [(a as f64 / HOPS - 0.12).max(0.0), (b as f64 / HOPS + 0.16).min(end)]).collect()

@@ -453,13 +453,40 @@ fn choose(mut all: Vec<Line>, db: &[f32], secs: [f64; 2], most: f64) -> Vec<Clip
 
 /// Les passages les plus forts d'un texte, du meilleur au moins bon. `keep` : ce qui est encore dans la vidéo.
 pub fn find(s: &Script, a: &Audio, secs: [f64; 2], keep: &dyn Fn(usize) -> bool) -> Vec<Clip> {
-    choose(lines(s, keep), &levels(a), secs, PAUSE)
+    let keep = spoken(s, a.sung(), keep);
+    let mut all = choose(lines(s, &keep), &levels(a), secs, PAUSE);
+    // Un couplet trop court pour être repéré à part : presque rien ne s'y entend comme une parole.
+    // Une voix trop étouffée pour s'y fier partout ne compte pas.
+    let said = |from: f64, to: f64| a.said().iter().map(|s| (s[1].min(to) - s[0].max(from)).max(0.0)).sum::<f64>() / (to - from).max(0.1);
+    if said(0.0, a.duration()) > 0.3 {
+        all.retain(|c| said(c.from, c.to) > 0.3);
+    }
+    all
+}
+
+/// `keep`, sans ce que l'écoute a cru entendre pendant un chant : elle y invente des mots.
+fn spoken<'a>(s: &'a Script, sung: &'a [[f64; 2]], keep: &'a dyn Fn(usize) -> bool) -> impl Fn(usize) -> bool + 'a {
+    move |i| {
+        let t = (s.bits[i].from + s.bits[i].to) / 2.0;
+        keep(i) && !sung.iter().any(|p| t >= p[0] && t < p[1])
+    }
 }
 
 /// Les mêmes, à la voix seule, quelle que soit la langue. `parts` : ce qu'on entend dans la vidéo.
 pub fn find_by_ear(a: &Audio, secs: [f64; 2], parts: &[[f64; 2]]) -> Vec<Clip> {
     let db = levels(a);
-    choose(breaths(a, &db, parts), &db, secs, PAUSE_BLIND)
+    // Un chant n'est pas une parole.
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for p in parts {
+        let mut from = p[0];
+        for s in a.sung().iter().filter(|s| s[1] > p[0] && s[0] < p[1]) {
+            out.push([from, s[0]]);
+            from = s[1];
+        }
+        out.push([from, p[1]]);
+    }
+    out.retain(|p| p[1] > p[0]);
+    choose(breaths(a, &db, &out), &db, secs, PAUSE_BLIND)
 }
 
 /// Les phrases d'un texte : le rang du premier mot, et la fin.
@@ -472,9 +499,11 @@ const ASK: &str = "Voici ce qui est dit dans une vidéo, phrase par phrase.";
 /// Le plus long passage qu'on accepte d'une IA, en secondes.
 const LONGEST: f64 = 180.0;
 
-/// La demande à donner à une IA : ce qui est dit, phrase par phrase avec un numéro, et comment répondre.
-pub fn question(s: &Script, secs: [f64; 2], keep: &dyn Fn(usize) -> bool) -> String {
-    let all = lines(s, keep);
+/// La demande à donner à une IA : ce qui est dit, phrase par phrase avec un numéro, et comment répondre. `sung` : où
+/// l'on chante.
+pub fn question(s: &Script, sung: &[[f64; 2]], secs: [f64; 2], keep: &dyn Fn(usize) -> bool) -> String {
+    let keep = spoken(s, sung, keep);
+    let all = lines(s, &keep);
     let spoken: f64 = all.iter().map(|l| l.to - l.from).sum();
     let many = ((spoken / EACH).round() as usize).clamp(FEW, MANY);
     let mut out = format!(
@@ -544,7 +573,8 @@ pub fn answer(of: Source, s: &Script, a: &Audio, said: &str, keep: &dyn Fn(usize
     if said.contains(ASK) {
         return Err("C'est le texte à envoyer à l'IA, pas sa réponse. Colle-le chez elle, puis copie ce qu'elle répond.".into());
     }
-    let mut all = lines(s, keep);
+    let keep = spoken(s, a.sung(), keep);
+    let mut all = lines(s, &keep);
     weigh(&mut all, &levels(a));
     let rows: Vec<_> = said.lines().filter(|l| !mends(l)).filter_map(told).collect();
     if rows.is_empty() {
@@ -869,7 +899,7 @@ mod tests {
     #[test]
     fn an_ai_chooses_by_number() {
         let (s, a) = speech("Bonjour à tous. Pourquoi as-tu peur ? | Dieu est là. Il ne dort pas. Merci.");
-        let q = question(&s, LENGTHS[0].0, ALL);
+        let q = question(&s, &[], LENGTHS[0].0, ALL);
         assert!(q.contains("[3] (0:01) pourquoi as-tu peur ?") && q.contains("15 à 30 secondes") && !q.contains("  "), "{q}");
         let n: Vec<usize> = q.lines().filter_map(|l| l.strip_prefix('[')?.split_once(']')?.0.parse().ok()).collect();
         assert_eq!(n.len(), 5, "{q}");

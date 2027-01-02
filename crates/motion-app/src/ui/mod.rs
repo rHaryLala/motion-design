@@ -16,6 +16,7 @@ pub mod library;
 pub mod listing;
 pub mod montage;
 pub mod screens;
+pub mod service;
 pub mod shorts;
 mod ai;
 pub mod dress;

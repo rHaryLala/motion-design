@@ -141,7 +141,7 @@ fn probe(s: Shape, near: &Path) -> Result<(), String> {
     }
     hard.finish(&mut |b| out.frame(b))?;
     out.finish()?;
-    let index = Arc::new(index::read(&mut File::open(&path).map_err(e)?)?);
+    let index = Arc::new(index::read(&mut File::open(&path).map_err(e)?, index::Part::Whole)?);
     if index.len() != TRY as usize {
         return Err(format!("{} images relues", index.len()));
     }

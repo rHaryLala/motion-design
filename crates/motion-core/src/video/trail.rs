@@ -176,7 +176,7 @@ impl Task for Trail {
 
 impl Trail {
     pub fn new(path: &Path, index: Arc<Index>, tint: Tint, size: (u32, u32), dir: Option<&Path>) -> Handle<Trail> {
-        let file = dir.map(|d| d.join(format!("{:016x}.suivi", key(path))));
+        let file = dir.map(|d| d.join(format!("{:016x}.suivi", key(path, &index))));
         let book = Book::new(MAGIC, index.len(), file);
         let (steps, cells) = (index.spaced(), cells(size.0 as usize, size.1 as usize));
         Handle(Arc::new(Trail { path: path.into(), index, tint, steps, cells, book, memo: Mutex::default() }))
@@ -593,7 +593,7 @@ mod tests {
 
     fn open(name: &str, dir: Option<&Path>) -> Handle<Trail> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/videos").join(name);
-        let index = super::super::index::read(&mut std::fs::File::open(&path).unwrap()).unwrap();
+        let index = super::super::index::read(&mut std::fs::File::open(&path).unwrap(), super::super::index::Part::All).unwrap();
         Trail::new(&path, Arc::new(index), Tint::default(), (240, 136), dir)
     }
 

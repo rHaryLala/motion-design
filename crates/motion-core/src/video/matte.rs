@@ -60,7 +60,7 @@ impl Task for Matte {
 
 impl Matte {
     pub fn new(path: &Path, index: Arc<Index>, tint: Tint, sight: Sight, dir: Option<&Path>) -> Handle<Matte> {
-        let file = dir.map(|d| d.join(format!("{:016x}.decoupe", key(path))));
+        let file = dir.map(|d| d.join(format!("{:016x}.decoupe", key(path, &index))));
         let book = Book::new(MAGIC, index.len(), file);
         Handle(Arc::new(Matte { path: path.into(), index, tint, sight, book, recent: Mutex::default(), figures: Mutex::default() }))
     }

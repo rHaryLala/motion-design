@@ -883,3 +883,39 @@ fn the_sound_follows_the_speed() {
     assert!(Mix::ready(&q) == Mix::new(&q) && Mix::ready(&q) != mix);
     assert!(Mix::preview(&q, Some(50)) == mix);
 }
+
+#[test]
+fn a_part_of_a_long_recording_is_a_video_of_its_own() {
+    for name in GOOD {
+        let all = open(name);
+        // Au milieu d'un groupe d'images, là où rien n'est complet.
+        let (a, b) = (0.7, 1.5);
+        let v = Video::part(&file(name), a, b).unwrap();
+        assert!((v.duration - 0.8).abs() < 1e-6 && v.from == Some(a) && v != all, "{name} : {}", v.duration);
+        for i in 21..45 {
+            assert_eq!(shown(&v, i as f64 / 30.0 - a + 0.01), i, "{name}");
+        }
+        assert_eq!(shown(&v, 0.0), 21, "{name}");
+        // Le son part au même instant.
+        if let (Some(x), Some(y)) = (all.sound(), v.sound()) {
+            assert!((y.duration() - 0.8).abs() < 1e-3, "{name}");
+            for k in 0..8 {
+                // À un centième près : un son peut commencer juste à la limite.
+                let (t, u) = (k as f64 * 0.1, k as f64 * 0.1 + 0.1);
+                let near = |p: &motion_core::Audio, o: f64, q: &motion_core::Audio, r: f64| p.peak(o + t + 0.01, o + u - 0.01) < q.peak((r + t - 0.01).max(0.0), r + u + 0.01) + 0.03;
+                assert!(near(x, a, y, 0.0) && near(y, 0.0, x, a), "{name} à {t}");
+            }
+        }
+        // Un projet s'en souvient, et la retrouve.
+        let mut p = Project::fresh(motion_core::Aspect::Wide);
+        let id = p.keep_video(Arc::new(v));
+        let f = std::env::temp_dir().join(format!("hetsika-essai-partie-{}-{name}.motion", std::process::id()));
+        p.save(&f).unwrap();
+        let q = Project::load(&f).unwrap();
+        let found = q.videos[&id].find(None).unwrap();
+        assert!(found == *p.videos[&id] && shown(&found, 0.0) == 21, "{name}");
+        _ = std::fs::remove_file(&f);
+    }
+    assert!(Video::part(&file("images-b.mp4"), 1.0, 1.0).is_err() && Video::part(&file("images-b.mp4"), 9.0, 12.0).is_err());
+    assert!(Video::whole(&file("images-b.mp4")).is_ok_and(|v| v.from.is_none()));
+}

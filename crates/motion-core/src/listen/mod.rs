@@ -53,12 +53,17 @@ const HUSH: f64 = 1.5;
 /// Colonnes de 10 ms.
 const HOP: usize = mel::HOP;
 
-/// Les mots dits entre deux instants d'un son. Une liste vide veut dire que personne n'y parle.
-pub fn listen(a: &Audio, span: (f64, f64), job: &Job) -> Result<Vec<Heard>, String> {
+/// L'oreille, si l'ordinateur a la place de la porter.
+pub(crate) fn ready() -> Result<Ear, String> {
     if free_memory().is_some_and(|m| m < ROOM) {
         return Err("L'ordinateur n'a plus assez de mémoire libre pour écouter. Ferme d'autres logiciels, puis réessaie.".into());
     }
-    let ear = Ear::load(cores())?;
+    Ear::load(cores())
+}
+
+/// Les mots dits entre deux instants d'un son. Une liste vide veut dire que personne n'y parle.
+pub fn listen(a: &Audio, span: (f64, f64), job: &Job) -> Result<Vec<Heard>, String> {
+    let ear = ready()?;
     if job.cancelled() {
         return Err("Écoute arrêtée".into());
     }

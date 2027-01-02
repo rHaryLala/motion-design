@@ -213,7 +213,7 @@ impl Step {
 impl Sway {
     /// `size` : taille de l'image redressée.
     pub fn new(path: &Path, index: Arc<Index>, size: (u32, u32), dir: Option<&Path>) -> Handle<Sway> {
-        let book = Book::new(MAGIC, index.len(), dir.map(|d| d.join(format!("{:016x}.calme", key(path)))));
+        let book = Book::new(MAGIC, index.len(), dir.map(|d| d.join(format!("{:016x}.calme", key(path, &index)))));
         let (w, h) = (size.0 as f64, size.1 as f64);
         let size = if index.track.turn % 2 == 1 { (h, w) } else { (w, h) };
         Handle(Arc::new(Sway { path: path.into(), index, book, size }))

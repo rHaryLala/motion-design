@@ -2,6 +2,15 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.26.0
+
+- Un culte entier de deux heures s'ouvre : choisis-le dans « Shorts automatiques ». En quelques secondes, Hetsika sépare les chants et la musique, ceux qui parlent et la prédication, et montre tout sur une bande en couleur
+- La prédication est déjà choisie, même interrompue par un refrain. Tire les bords de la bande, écoute son début et sa fin, ou clique sur une autre partie. Puis « Chercher les shorts », ou « Monter cette partie » pour un projet neuf
+- Prière, lecture, annonces et offrande prennent leur nom quand Hetsika les reconnaît, en français ou en anglais. Sinon, il écrit « Parole ». Trouver la prédication marche dans toutes les langues
+- Une vidéo peut durer jusqu'à 75 minutes dans un projet, au lieu de 20. Plus longue, Hetsika te fait choisir une partie. Rien n'est recopié : ta vidéo reste où elle est
+- Pendant un chant au milieu d'une prédication, l'écoute inventait parfois une phrase, même dans une autre écriture. Ces passages ne deviennent plus des shorts
+- Lire un long son demande beaucoup moins de mémoire
+
 ## 1.25.0
 
 - Les sous-titres ne cachent plus le visage : Hetsika repère les têtes dans la vidéo, pose les mots sous le menton, et les réduit un peu si la place manque. C'est automatique dans les vidéos verticales. Pour un ancien projet : onglet « Sous-titres », rubrique « Place », « Éviter les visages »

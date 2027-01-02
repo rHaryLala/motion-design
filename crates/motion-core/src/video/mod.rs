@@ -39,7 +39,9 @@ use crate::ramp::Pace;
 use crate::steady::Calm;
 use crate::studio::Care;
 use decode::{Planes, Reader};
-use index::{Index, SoundOnly, Tint};
+use crate::service::Skim;
+pub use index::MAX_MINUTES;
+use index::{Index, Part, SoundOnly, Tint};
 use crate::cut::{self, Cut, CutMode, Paint, Touch};
 use crate::want::{Want, wish};
 use crate::wipe::Wipe;
@@ -70,6 +72,8 @@ pub struct Video {
     pub width: u32,
     pub height: u32,
     pub duration: f64,
+    /// L'instant du fichier où elle commence, quand elle n'en est qu'une partie.
+    pub from: Option<f64>,
     file: Option<Opened>,
 }
 
@@ -123,8 +127,8 @@ impl From<f64> for Shot {
 /// Même fichier, dans le même état.
 impl PartialEq for Video {
     fn eq(&self, o: &Video) -> bool {
-        (&self.path, self.is_lost(), self.width, self.height, self.duration)
-            == (&o.path, o.is_lost(), o.width, o.height, o.duration)
+        (&self.path, self.is_lost(), self.width, self.height, self.duration, self.from)
+            == (&o.path, o.is_lost(), o.width, o.height, o.duration, o.from)
     }
 }
 
@@ -181,10 +185,24 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 
 impl Video {
     pub fn open(path: &Path) -> Result<Video, String> {
+        Video::read(path, Part::All)
+    }
+
+    /// Un enregistrement de n'importe quelle longueur, pour en regarder des images et y choisir une partie.
+    pub fn whole(path: &Path) -> Result<Video, String> {
+        Video::read(path, Part::Whole)
+    }
+
+    /// Une partie d'un long enregistrement, entre deux instants. Rien n'est recopié : le fichier reste où il est.
+    pub fn part(path: &Path, from: f64, to: f64) -> Result<Video, String> {
+        Video::read(path, Part::Span([from, to]))
+    }
+
+    fn read(path: &Path, part: Part) -> Result<Video, String> {
         let name = path.file_name().map_or_else(|| "vidéo".into(), |n| n.to_string_lossy().into_owned());
         let fail = |e: String| format!("Vidéo illisible ({name}) : {e}.");
         let mut file = File::open(path).map_err(|e| fail(e.to_string()))?;
-        let index = Arc::new(guarded(|| index::read(&mut file)).map_err(fail)?);
+        let index = Arc::new(guarded(|| index::read(&mut file, part)).map_err(fail)?);
         let t = &index.track;
         let mut reader = Reader::new(path, index.clone(), threads()).map_err(fail)?;
         let first = index.first;
@@ -223,7 +241,7 @@ impl Video {
             index: index.clone(),
         };
         let duration = index.duration;
-        Ok(Video { name, path: path.into(), width, height, duration, file: Some(opened) })
+        Ok(Video { name, path: path.into(), width, height, duration, from: index.span.map(|s| s[0]), file: Some(opened) })
     }
 
     /// Même vidéo, avec une autre façon de reconnaître le sujet.
@@ -238,13 +256,21 @@ impl Video {
         let text = path.to_string_lossy();
         let name = text.rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).unwrap_or("vidéo").to_string();
         let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
-        Video { name, path: path.clone(), width: width.max(1), height: height.max(1), duration, file: None }
+        Video { name, path: path.clone(), width: width.max(1), height: height.max(1), duration, from: None, file: None }
+    }
+
+    /// La même partie, dans ce fichier.
+    pub fn again(&self, path: &Path) -> Result<Video, String> {
+        match self.from {
+            Some(a) => Video::part(path, a, a + self.duration),
+            None => Video::open(path),
+        }
     }
 
     /// Rouvre la vidéo à sa place d'origine, ou près du projet s'il a été déplacé avec elle.
     pub fn find(&self, dir: Option<&Path>) -> Option<Video> {
         if self.path.is_file()
-            && let Ok(v) = Video::open(&self.path)
+            && let Ok(v) = self.again(&self.path)
         {
             return Some(v);
         }
@@ -255,7 +281,7 @@ impl Video {
         near.flat_map(|d| (0..parts.len()).rev().map(move |i| (d, i)))
             .map(|(d, i)| parts[i..].iter().fold(d.to_path_buf(), |d, p| d.join(p)))
             .filter(|p| p.is_file())
-            .filter_map(|p| Video::open(&p).ok())
+            .filter_map(|p| self.again(&p).ok())
             // Un autre fichier peut porter le même nom.
             .find(|v| (v.width, v.height) == (self.width, self.height) && (v.duration - self.duration).abs() < 0.1)
     }
@@ -308,7 +334,9 @@ impl Video {
 
     pub(crate) fn held_sketch(&self, shot: Shot, scale: f32, cut: &Cut, neat: Option<Neat>, wipe: Option<&Wipe>, calm: Option<&Calm>) -> Option<Laid> {
         let f = self.file.as_ref()?;
-        let Some(l) = f.light.get().filter(|l| !l.failed()) else { return self.held_picture(shot, scale, cut, neat, wipe, calm) };
+        // La copie d'une très longue vidéo met du temps à venir : plutôt l'original qu'une image d'un autre moment.
+        let far = |l: &Handle| self.duration > light::ENDLESS && !l.has(f.index.at(shot.t));
+        let Some(l) = f.light.get().filter(|l| !l.failed() && !far(l)) else { return self.held_picture(shot, scale, cut, neat, wipe, calm) };
         let one = |n: usize| {
             let (n, a) = l.picture(n)?;
             let a = neat.and_then(|s| f.neat_light(l, n, scale * self.width as f32 / a.image.width() as f32, s)).unwrap_or(a);
@@ -717,6 +745,14 @@ impl Video {
             .map(Arc::new)
         };
         f.sound.get_or_init(read).as_ref().ok()
+    }
+
+    /// Tout ce qu'on y entend, en léger. `told` reçoit la part déjà lue, et rend faux pour arrêter.
+    pub fn skim(&self, told: &mut dyn FnMut(f32) -> bool) -> Result<Skim, String> {
+        let f = self.file.as_ref().filter(|f| f.index.track.sound).ok_or("Cette vidéo n'a pas de son")?;
+        let t = &f.index.track;
+        let src = SoundOnly::open(&self.path, &t.hidden).map_err(|e| e.to_string())?;
+        Skim::read(Box::new(src), t.sound_shift, Some(self.duration), told)
     }
 
     /// Son de la vidéo à une autre vitesse, s'il est prêt.

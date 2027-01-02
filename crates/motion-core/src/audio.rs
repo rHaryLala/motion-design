@@ -24,8 +24,8 @@ use symphonia::core::meta::MetadataOptions;
 /// Cadence de travail, celle de la vidéo : les sons y sont ramenés à l'ouverture.
 pub const RATE: u32 = 48_000;
 pub const EXTENSIONS: [&str; 10] = ["mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff"];
-/// Au-delà, un son occuperait trop de mémoire.
-const MAX_MINUTES: usize = 20;
+/// Au-delà, un son occuperait trop de mémoire. Un peu plus que la plus longue vidéo : le son d'un de ses morceaux se relit.
+const MAX_MINUTES: usize = 80;
 /// Échantillons résumés par une valeur de l'onde : 5 ms.
 const BUCKET: usize = 240;
 /// Un son plus long est une musique, plus court un bruitage.
@@ -54,9 +54,7 @@ impl Audio {
     pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Audio, String> {
         let bytes = Arc::new(bytes);
         let src = std::io::Cursor::new(Shared(bytes.clone()));
-        let (raw, rate, _) = read(Box::new(src)).map_err(|e| format!("Son illisible ({name}) : {e}"))?;
-        let mut pcm = resample(&raw, rate);
-        drop(raw);
+        let (mut pcm, _) = take(Box::new(src), None).map_err(|e| format!("Son illisible ({name}) : {e}"))?;
         if let Some((skip, keep)) = apart::window(&bytes) {
             pcm.drain(..skip.min(pcm.len()));
             pcm.resize(keep.min(pcm.len() + skip + RATE as usize), [0; 2]);
@@ -69,16 +67,14 @@ impl Audio {
 
     /// Échantillons d'un fichier déjà en 48 kHz, sans rien mesurer.
     pub(crate) fn frames_of(bytes: &'static [u8]) -> Result<Vec<Frame>, String> {
-        let (raw, rate, _) = read(Box::new(std::io::Cursor::new(bytes)))?;
+        let (raw, rate) = read(Box::new(std::io::Cursor::new(bytes)))?;
         if rate == RATE { Ok(raw) } else { Err(format!("{rate} Hz")) }
     }
 
     /// Son d'un fichier vidéo, calé sur ses images : il commence et finit avec elles.
     /// `shift` : décalage à ajouter aux instants du fichier.
     pub fn of_video(src: Box<dyn MediaSource>, shift: f64, duration: f64) -> Result<Audio, String> {
-        let (raw, rate, start) = read(src)?;
-        let mut pcm = resample(&raw, rate);
-        drop(raw);
+        let (mut pcm, start) = take(src, Some([-shift, duration - shift]))?;
         let late = ((start + shift) * RATE as f64).round() as i64;
         if late < 0 {
             pcm.drain(..(-late as usize).min(pcm.len()));
@@ -92,8 +88,23 @@ impl Audio {
     /// Son d'un fichier dont on ne sait lire que cela.
     pub(crate) fn of_file(path: &std::path::Path) -> Result<Audio, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let (raw, rate, _) = read(Box::new(file))?;
-        Ok(Audio::made(resample(&raw, rate)))
+        Ok(Audio::made(take(Box::new(file), None)?.0))
+    }
+
+    /// Durée annoncée par un fichier son, sans le lire en entier.
+    pub fn length(path: &std::path::Path) -> Option<f64> {
+        let mss = MediaSourceStream::new(Box::new(std::fs::File::open(path).ok()?), MediaSourceStreamOptions::default());
+        let f = symphonia::default::get_probe().probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default()).ok()?;
+        let t = f.default_track(TrackType::Audio)?;
+        let rate = t.codec_params.as_ref().and_then(|c| c.audio()).and_then(|a| a.sample_rate)?;
+        Some(t.num_frames? as f64 / rate.max(1) as f64)
+    }
+
+    /// Une partie d'un long enregistrement, entre deux instants du fichier, prête à être rangée dans un projet.
+    pub fn of_part(path: &std::path::Path, part: [f64; 2], name: &str) -> Result<Audio, String> {
+        let bad = |e: String| format!("Son illisible ({name}) : {e}");
+        let file = std::fs::File::open(path).map_err(|e| bad(e.to_string()))?;
+        Audio::of_video(Box::new(file), -part[0], part[1] - part[0]).and_then(|a| a.kept(name)).map_err(bad)
     }
 
     /// Son déjà à la bonne cadence, sans nom ni fichier.
@@ -142,8 +153,9 @@ impl AsRef<[u8]> for Shared {
     }
 }
 
-/// Son décodé, sa cadence et l'instant de son premier échantillon.
-fn read(src: Box<dyn MediaSource>) -> Result<(Vec<Frame>, u32, f64), String> {
+/// Décode le son au fil de la lecture, et donne chaque morceau avec sa cadence et l'instant où il commence. On peut
+/// s'arrêter en route. `part` : instants du fichier qui comptent, le reste n'est pas décodé.
+pub(crate) fn stream(src: Box<dyn MediaSource>, part: Option<[f64; 2]>, give: &mut dyn FnMut(&[Frame], u32, f64) -> bool) -> Result<(), String> {
     let known = |e: Error| match e {
         Error::Unsupported(_) => "ce format n'est pas pris en charge".to_string(),
         e => e.to_string(),
@@ -159,34 +171,74 @@ fn read(src: Box<dyn MediaSource>) -> Result<(Vec<Frame>, u32, f64), String> {
     let mut dec = codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(known)?;
-    let (mut out, mut rate, mut buf, mut start) = (Vec::new(), 0, Vec::new(), None);
+    let (mut rate, mut buf, mut out) = (0, Vec::new(), Vec::new());
     // Un fichier coupé net reste utilisable jusqu'à la coupure.
     while let Ok(Some(packet)) = format.next_packet() {
         if packet.track_id != id {
             continue;
+        }
+        let at = base.and_then(|b| b.calc_time(packet.pts)).map(|t| t.as_secs_f64());
+        if let (Some([from, to]), Some(t)) = (part, at) {
+            // Un décodeur s'appuie sur ce qui précède : on part un peu avant.
+            if t < from - 1.0 {
+                continue;
+            }
+            if t > to + 1.0 {
+                break;
+            }
         }
         match dec.decode(&packet) {
             Ok(a) => {
                 let n = a.spec().channels().count();
                 if rate == 0 {
                     rate = a.spec().rate();
+                    if !(4_000..=768_000).contains(&rate) {
+                        break;
+                    }
                 }
-                start = start.or(base.and_then(|b| b.calc_time(packet.pts)).map(|t| t.as_secs_f64()));
                 buf.resize(a.samples_interleaved(), 0.0f32);
                 a.copy_to_slice_interleaved(&mut buf);
+                out.clear();
                 out.extend(buf.chunks_exact(n.max(1)).map(stereo));
+                if !give(&out, rate, at.unwrap_or(0.0)) {
+                    return Ok(());
+                }
             }
             Err(Error::DecodeError(_)) => {}
             Err(_) => break,
         }
-        if out.len() > rate as usize * 60 * MAX_MINUTES {
-            return Err(format!("il dure plus de {MAX_MINUTES} minutes"));
-        }
     }
-    if out.is_empty() || !(4_000..=768_000).contains(&rate) {
-        return Err("aucun son dans ce fichier".into());
+    Ok(())
+}
+
+/// Son décodé, à sa cadence.
+fn read(src: Box<dyn MediaSource>) -> Result<(Vec<Frame>, u32), String> {
+    let (mut out, mut rate) = (Vec::new(), 0);
+    stream(src, None, &mut |f, r, _| {
+        out.extend_from_slice(f);
+        rate = r;
+        true
+    })?;
+    if out.is_empty() { Err("aucun son dans ce fichier".into()) } else { Ok((out, rate)) }
+}
+
+/// Son décodé et ramené à notre cadence, et l'instant de son premier échantillon.
+fn take(src: Box<dyn MediaSource>, part: Option<[f64; 2]>) -> Result<(Vec<[i16; 2]>, f64), String> {
+    let (mut bend, mut start, mut long) = (None::<Bend>, 0.0, false);
+    stream(src, part, &mut |f, rate, at| {
+        let b = bend.get_or_insert_with(|| {
+            start = at;
+            Bend::new(rate)
+        });
+        b.push(f);
+        long = b.seen > rate as usize * 60 * MAX_MINUTES;
+        !long
+    })?;
+    if long {
+        return Err(format!("il dure plus de {MAX_MINUTES} minutes. Passe par « Shorts automatiques », à l'accueil, pour en choisir une partie"));
     }
-    Ok((out, rate, start.unwrap_or(0.0)))
+    let pcm = bend.map(Bend::end).unwrap_or_default();
+    if pcm.is_empty() { Err("aucun son dans ce fichier".into()) } else { Ok((pcm, start)) }
 }
 
 /// Les décodeurs de la bibliothèque, et l'Opus des enregistrements d'écran et du web.
@@ -223,61 +275,106 @@ fn bessel(x: f64) -> f64 {
     sum
 }
 
-/// Change la cadence sans repliement ni perte d'aigus audible : sinus cardinal fenêtré.
-fn resample(src: &[Frame], rate: u32) -> Vec<[i16; 2]> {
-    let quant = |v: f32| (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
-    if rate == RATE {
-        return src.iter().map(|f| f.map(quant)).collect();
+/// Change la cadence sans repliement ni perte d'aigus audible : sinus cardinal fenêtré. Le son arrive par morceaux, et
+/// le résultat est le même que d'un seul coup : un enregistrement de plusieurs heures ne remplit pas la mémoire.
+struct Bend {
+    rate: u32,
+    up: usize,
+    down: usize,
+    half: usize,
+    table: Vec<f32>,
+    src: Vec<Frame>,
+    /// Échantillons déjà oubliés au début de `src`, et tous ceux qu'on a reçus.
+    gone: usize,
+    seen: usize,
+    out: Vec<[i16; 2]>,
+}
+
+fn quant(v: f32) -> i16 {
+    (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+impl Bend {
+    fn new(rate: u32) -> Bend {
+        let gcd = |mut a: u32, mut b: u32| {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        };
+        let g = gcd(rate, RATE);
+        let (up, down) = ((RATE / g) as usize, (rate / g) as usize);
+        let cut = (RATE as f64 / rate as f64).min(1.0) * 0.95;
+        let half = (24.0 / cut).ceil() as usize;
+        let mut table = vec![0.0f32; if rate == RATE { 0 } else { up * half * 2 }];
+        for (phase, row) in table.chunks_exact_mut(half * 2).enumerate() {
+            let mut w: Vec<f64> = (0..half * 2)
+                .map(|k| {
+                    let x = k as f64 - (half - 1) as f64 - phase as f64 / up as f64;
+                    let a = std::f64::consts::PI * x * cut;
+                    let sinc = if a.abs() < 1e-9 { 1.0 } else { a.sin() / a };
+                    sinc * bessel(8.0 * (1.0 - (x / half as f64).powi(2)).max(0.0).sqrt())
+                })
+                .collect();
+            let sum: f64 = w.iter().sum();
+            w.iter_mut().for_each(|v| *v /= sum);
+            row.iter_mut().zip(w).for_each(|(d, v)| *d = v as f32);
+        }
+        Bend { rate, up, down, half, table, src: Vec::new(), gone: 0, seen: 0, out: Vec::new() }
     }
-    let gcd = |mut a: u32, mut b: u32| {
-        while b != 0 {
-            (a, b) = (b, a % b);
+
+    fn push(&mut self, f: &[Frame]) {
+        self.seen += f.len();
+        if self.rate == RATE {
+            return self.out.extend(f.iter().map(|f| f.map(quant)));
         }
-        a
-    };
-    let g = gcd(rate, RATE);
-    let (up, down) = ((RATE / g) as usize, (rate / g) as usize);
-    let cut = (RATE as f64 / rate as f64).min(1.0) * 0.95;
-    let half = (24.0 / cut).ceil() as usize;
-    let mut table = vec![0.0f32; up * half * 2];
-    for (phase, row) in table.chunks_exact_mut(half * 2).enumerate() {
-        let mut w: Vec<f64> = (0..half * 2)
-            .map(|k| {
-                let x = k as f64 - (half - 1) as f64 - phase as f64 / up as f64;
-                let a = std::f64::consts::PI * x * cut;
-                let sinc = if a.abs() < 1e-9 { 1.0 } else { a.sin() / a };
-                sinc * bessel(8.0 * (1.0 - (x / half as f64).powi(2)).max(0.0).sqrt())
-            })
-            .collect();
-        let sum: f64 = w.iter().sum();
-        w.iter_mut().for_each(|v| *v /= sum);
-        row.iter_mut().zip(w).for_each(|(d, v)| *d = v as f32);
+        self.src.extend_from_slice(f);
+        if self.src.len() > 1 << 20 {
+            self.run(((self.seen - self.half - 1) as u64 * self.up as u64 / self.down as u64) as usize);
+            let keep = (self.out.len() as u64 * self.down as u64 / self.up as u64) as usize;
+            let old = keep.saturating_sub(self.half + 1).saturating_sub(self.gone);
+            self.src.drain(..old);
+            self.gone += old;
+        }
     }
-    let n = (src.len() as u64 * up as u64).div_ceil(down as u64) as usize;
-    let mut out = vec![[0i16; 2]; n];
-    let one = |i: usize| {
-        let at = i as u64 * down as u64;
-        let (base, phase) = ((at / up as u64) as usize, (at % up as u64) as usize);
-        let row = &table[phase * half * 2..][..half * 2];
-        let mut acc = [0.0f32; 2];
-        // Le premier coefficient correspond à l'échantillon base - half + 1.
-        let skip = (half - 1).saturating_sub(base);
-        let from = (base + skip + 1).saturating_sub(half);
-        for (w, s) in row[skip..].iter().zip(src.get(from..).unwrap_or(&[])) {
-            acc[0] += w * s[0];
-            acc[1] += w * s[1];
+
+    fn end(mut self) -> Vec<[i16; 2]> {
+        if self.rate != RATE {
+            self.run((self.seen as u64 * self.up as u64).div_ceil(self.down as u64) as usize);
         }
-        acc.map(quant)
-    };
-    let cores = std::thread::available_parallelism().map_or(4, |c| c.get());
-    let size = n.div_ceil(cores).max(1);
-    std::thread::scope(|sc| {
-        for (k, part) in out.chunks_mut(size).enumerate() {
-            let one = &one;
-            sc.spawn(move || part.iter_mut().enumerate().for_each(|(i, d)| *d = one(k * size + i)));
-        }
-    });
-    out
+        self.out
+    }
+
+    /// Calcule les échantillons jusqu'au rang `to`.
+    fn run(&mut self, to: usize) {
+        let first = self.out.len();
+        self.out.resize(to.max(first), [0; 2]);
+        let (src, half, gone, table) = (&self.src, self.half, self.gone, &self.table);
+        let (up, down) = (self.up as u64, self.down as u64);
+        let one = |i: usize| {
+            let at = i as u64 * down;
+            let (base, phase) = ((at / up) as usize, (at % up) as usize);
+            let row = &table[phase * half * 2..][..half * 2];
+            let mut acc = [0.0f32; 2];
+            // Le premier coefficient correspond à l'échantillon base - half + 1.
+            let skip = (half - 1).saturating_sub(base);
+            let from = (base + skip + 1).saturating_sub(half) - gone;
+            for (w, s) in row[skip..].iter().zip(src.get(from..).unwrap_or(&[])) {
+                acc[0] += w * s[0];
+                acc[1] += w * s[1];
+            }
+            acc.map(quant)
+        };
+        let out = &mut self.out[first..];
+        let cores = std::thread::available_parallelism().map_or(4, |c| c.get());
+        let size = out.len().div_ceil(cores).max(1);
+        std::thread::scope(|sc| {
+            for (k, part) in out.chunks_mut(size).enumerate() {
+                let one = &one;
+                sc.spawn(move || part.iter_mut().enumerate().for_each(|(i, d)| *d = one(first + k * size + i)));
+            }
+        });
+    }
 }
 
 // ---------------------------------------------------------------- sons posés sur la vidéo

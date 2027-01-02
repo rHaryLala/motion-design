@@ -48,6 +48,7 @@ pub mod scene;
 pub mod script;
 pub mod dress;
 pub mod post;
+pub mod service;
 pub mod shorts;
 pub mod kit;
 pub mod sfx;

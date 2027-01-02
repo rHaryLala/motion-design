@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub fn frame(app: &mut App, v: &Arc<Video>, t: f64, height: f32) -> Option<TextureHandle> {
     let (w, h) = (v.width as f32, v.height as f32);
     let px = (height * app.ppp).ceil().max(8.0);
-    let key = format!("film:{}:{t:.3}:{px}:{}", v.path.display(), v.is_lost());
+    let key = format!("film:{}:{:?}:{t:.3}:{px}:{}", v.path.display(), v.from, v.is_lost());
     app.thumbs.get(&app.engine, &key, || {
         let mut p = Project::empty("film", v.width, v.height);
         let mut s = Scene::new(1, "film", 1.0, Fill::none());

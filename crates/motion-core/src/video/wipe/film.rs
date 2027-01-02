@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn a_long_passage_waits_on_the_disk_and_looks_the_same() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/videos/ombre.mp4");
-        let index = Arc::new(super::super::super::index::read(&mut std::fs::File::open(&path).unwrap()).unwrap());
+        let index = Arc::new(super::super::super::index::read(&mut std::fs::File::open(&path).unwrap(), super::super::super::index::Part::All).unwrap());
         let dir = std::env::temp_dir().join(format!("motion-film-{}", std::process::id()));
         let film = |aside: Option<Store>| Film::fill(&path, &index, Tint::default(), 4..25, aside, || true).unwrap();
         let (a, b) = (film(None), film(Store::aside(&dir)));

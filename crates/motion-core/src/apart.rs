@@ -44,7 +44,7 @@ pub(crate) fn window(bytes: &[u8]) -> Option<(usize, usize)> {
 
 impl Audio {
     /// Le même son, avec son nom, son rythme et un fichier à ranger dans le projet.
-    fn kept(&self, name: &str) -> Result<Audio, String> {
+    pub(crate) fn kept(&self, name: &str) -> Result<Audio, String> {
         let bytes = pack(self.bare())?;
         let mut a = self.bare();
         (a.name, a.bytes, a.rhythm) = (name.into(), bytes, Rhythm::listen(&self.pcm));

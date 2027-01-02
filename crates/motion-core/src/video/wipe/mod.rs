@@ -147,7 +147,7 @@ impl Wiper {
     fn new(all: &Wipers, wipe: &Wipe) -> Wiper {
         let text = serde_json::to_string(wipe).unwrap_or_default();
         let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
-        let stem = format!("{:016x}-{hash:016x}-", key(&all.path));
+        let stem = format!("{:016x}-{hash:016x}-", key(&all.path, &all.index));
         let dir = all.dir.get().cloned();
         // Ce qu'une fois précédente a laissé.
         let files = dir.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());

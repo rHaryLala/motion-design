@@ -12,7 +12,7 @@ use crate::own;
 use crate::sound::Player;
 use crate::theme::*;
 use crate::ui::timeline::Spot;
-use crate::ui::{mend, captions, check, color, export, help, home, inspector, library, montage, power, retouch, shorts, sounds, stage, timeline, update, voice, words};
+use crate::ui::{mend, captions, check, color, export, help, home, inspector, library, montage, power, retouch, service, shorts, sounds, stage, timeline, update, voice, words};
 use eframe::egui::{self, *};
 use motion_core::audio::EXTENSIONS;
 use motion_core::video::{self, For};
@@ -96,6 +96,8 @@ pub(crate) enum FileMsg {
     Montage(montage::Msg),
     /// Des nouvelles des shorts automatiques.
     Shorts(shorts::Msg),
+    /// Des nouvelles d'un culte entier, dont on choisit une partie.
+    Service(service::Msg),
     /// Enregistrement choisi dans « Ma voix ».
     Voice(Result<Arc<Audio>, String>),
     /// Bruitage lu, et son moment fort.
@@ -145,6 +147,8 @@ pub enum Dialog {
     Montage,
     /// Tirer des vidéos verticales d'une longue prise de parole.
     Shorts,
+    /// Choisir une partie d'un long enregistrement.
+    Service,
     /// Corriger les mots mal entendus avec une IA.
     Mend,
     /// Donner un nom à un modèle qu'on garde.
@@ -288,6 +292,7 @@ pub struct App {
     pub voice: Option<voice::State>,
     pub montage: Option<montage::State>,
     pub shorts: Option<shorts::State>,
+    pub service: Option<service::State>,
     pub mend: Option<mend::State>,
     pub dress: crate::ui::dress::State,
     /// Projet dont les détourages de vidéo ont été demandés.
@@ -439,6 +444,7 @@ impl App {
             voice: None,
             montage: None,
             shorts: None,
+            service: None,
             mend: None,
             dress: crate::ui::dress::State::open(),
             cut_for: None,
@@ -785,7 +791,7 @@ impl App {
                     .add_filter("Photos et vidéos", &[&PHOTOS[..], &video::EXTENSIONS[..]].concat()),
             };
             if let Some(p) = d.pick_file() {
-                _ = tx.send(FileMsg::Media(read_media(&p), on, None));
+                _ = tx.send(service::media(&p, on, None));
             }
         });
     }
@@ -850,7 +856,8 @@ impl App {
         self.ask(move |d, tx| {
             let d = d.set_title(format!("Où est « {} » ?", lost.name)).add_filter("Vidéos", &video::EXTENSIONS);
             if let Some(p) = d.pick_file() {
-                _ = tx.send(FileMsg::Found(read_media(&p), lost));
+                let r = if lost.from.is_some() { lost.again(&p).map(|v| Media::Video(Arc::new(v))) } else { read_media(&p) };
+                _ = tx.send(FileMsg::Found(r, lost));
             }
         });
     }
@@ -1825,6 +1832,7 @@ impl App {
                 FileMsg::Sound(Ok(_), ..) => {}
                 FileMsg::Montage(m) => montage::hear(self, m),
                 FileMsg::Shorts(m) => shorts::hear(self, m),
+                FileMsg::Service(m) => service::hear(self, m),
                 FileMsg::Voice(Ok(a)) => self.voice.iter_mut().for_each(|s| s.take(a.clone())),
                 FileMsg::Voice(Err(e)) => self.fail(e),
                 FileMsg::Sound(Err(e), ..) => self.fail(e),
@@ -1910,7 +1918,7 @@ impl App {
                 self.in_background(move |tx| _ = tx.send(FileMsg::Sound(mine::read(&p), None, None)));
             } else if self.open && !pours {
                 let on = if is_video(&p) { on.take() } else { None };
-                self.in_background(move |tx| _ = tx.send(FileMsg::Media(read_media(&p), on, at)));
+                self.in_background(move |tx| _ = tx.send(service::media(&p, on, at)));
             }
         }
     }
@@ -1925,6 +1933,18 @@ impl App {
         }
         if !seen.is_empty() {
             let seen = gather(&seen);
+            if let ([one], Spot::Track(..)) = (&seen[..], on)
+                && is_video(one)
+            {
+                let one = one.clone();
+                self.in_background(move |tx| {
+                    _ = tx.send(match service::whole(&one, service::MOST) {
+                        Some(w) => FileMsg::Service(service::Msg::Open(w, service::Goal::Add(None, None))),
+                        None => FileMsg::Placed(vec![read_media(&one)], on),
+                    })
+                });
+                return;
+            }
             self.in_background(move |tx| _ = tx.send(FileMsg::Placed(seen.iter().map(|p| read_media(p)).collect(), on)));
         }
     }
@@ -2075,6 +2095,7 @@ impl App {
             Dialog::Voice => voice::show(self, ctx),
             Dialog::Montage => montage::show(self, ctx),
             Dialog::Shorts => shorts::show(self, ctx),
+            Dialog::Service => service::show(self, ctx),
             Dialog::Mend => mend::show(self, ctx),
             Dialog::Shortcuts => help::show(self, ctx),
             Dialog::Power(_) => power::show(self, ctx),
@@ -2393,6 +2414,7 @@ impl App {
         ctx.request_repaint();
         (self.play, self.rec, self.show, self.dialog) = (None, false, None, Dialog::None);
         (self.retouch, self.voice, self.listening, self.captions) = (None, None, None, Default::default());
+        self.service = None;
         self.doc.sel = None;
         match self.falls.0 {
             1 => self.say("Hetsika a rencontré une erreur et l'a évitée. Ton travail est intact."),

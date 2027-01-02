@@ -19,6 +19,10 @@ use std::time::{Duration, SystemTime};
 /// Plus grand côté d'une image, réduit pour une vidéo de plus de cinq minutes.
 const SIDE: usize = 1600;
 const LONG_SIDE: usize = 1000;
+/// Et davantage pour une vidéo de plus de vingt minutes.
+const ENDLESS_SIDE: usize = 640;
+/// Une vidéo si longue que sa copie met du temps à venir.
+pub const ENDLESS: f64 = 1200.0;
 /// Cadence au-delà de laquelle on saute des images.
 pub const FPS: f64 = 30.0;
 const QUALITY: u8 = 72;
@@ -73,7 +77,7 @@ impl Light {
             stop: AtomicBool::new(false),
             recent: Mutex::default(),
         });
-        let target = dir.join(format!("{:016x}.apercu", key(path)));
+        let target = dir.join(format!("{:016x}.apercu", key(path, &index)));
         if light.resume(&target).is_none() {
             let (me, path) = (light.clone(), path.to_owned());
             std::thread::spawn(move || {
@@ -193,7 +197,7 @@ impl Light {
         let mut reader = Reader::new(path, index.clone(), threads())?;
         reader.seek(index.first, 0)?;
         let lanes = threads();
-        let side = if index.duration > 300.0 { LONG_SIDE } else { SIDE };
+        let side = if index.duration > ENDLESS { ENDLESS_SIDE } else if index.duration > 300.0 { LONG_SIDE } else { SIDE };
         let mut at = MAGIC.len() as u64;
         std::thread::scope(|sc| {
             let (mut give, mut take) = (Vec::new(), Vec::new());
@@ -278,11 +282,14 @@ pub fn squeeze(p: &Planes, tint: Tint, turn: u8, side: usize, quality: u8) -> Op
     Some(out)
 }
 
-/// Un fichier modifié ou remplacé donne une autre clé.
-pub fn key(path: &Path) -> u64 {
+/// Un fichier modifié ou remplacé donne une autre clé, une autre partie du même aussi.
+pub fn key(path: &Path, index: &Index) -> u64 {
     let meta = fs::metadata(path).ok();
     let time = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
-    let text = format!("{}|{}|{}", path.display(), meta.map_or(0, |m| m.len()), time.map_or(0, |t| t.as_nanos()));
+    let mut text = format!("{}|{}|{}", path.display(), meta.map_or(0, |m| m.len()), time.map_or(0, |t| t.as_nanos()));
+    if let Some([a, b]) = index.span {
+        text += &format!("|{a:.3}|{b:.3}");
+    }
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 

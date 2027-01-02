@@ -202,7 +202,7 @@ impl Side {
 
 impl Paths {
     pub fn new(path: &Path, index: Arc<Index>, dir: Option<&Path>) -> Handle {
-        let file = dir.map(|d| d.join(format!("{:016x}.point", key(path))));
+        let file = dir.map(|d| d.join(format!("{:016x}.point", key(path, &index))));
         let runs = file.as_deref().and_then(|f| fs::read(f).ok()).and_then(|b| unfold(&b, index.len())).unwrap_or_default();
         let state = State { runs, ..State::default() };
         Handle(Arc::new(Paths {
@@ -719,7 +719,7 @@ mod tests {
 
     fn open(name: &str, dir: Option<&Path>) -> Handle {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/videos").join(name);
-        let index = super::super::index::read(&mut fs::File::open(&path).unwrap()).unwrap();
+        let index = super::super::index::read(&mut fs::File::open(&path).unwrap(), super::super::index::Part::All).unwrap();
         Paths::new(&path, Arc::new(index), dir)
     }
 

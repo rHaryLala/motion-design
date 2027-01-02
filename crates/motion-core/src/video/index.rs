@@ -75,6 +75,8 @@ pub struct Index {
     pub duration: f64,
     /// Nombre d'images que le décodeur doit garder avant d'être sûr de l'ordre d'affichage.
     pub depth: usize,
+    /// Les instants du fichier où elle commence et finit, quand ce n'en est qu'une partie.
+    pub span: Option<[f64; 2]>,
 }
 
 /// Écart minimal entre deux images de la copie légère.
@@ -83,9 +85,20 @@ pub const GAP: f64 = 0.75 / super::light::FPS;
 const FLUID: f64 = 23.8;
 
 /// Au-delà, le son et la copie légère prendraient trop de place.
-pub const MAX_MINUTES: f64 = 20.0;
+pub const MAX_MINUTES: f64 = 75.0;
 
-pub fn read(f: &mut File) -> Result<Index, String> {
+/// Ce qu'on prend d'un fichier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    /// Tout, s'il n'est pas trop long.
+    All,
+    /// Tout, même très long : pour en regarder des images, pas pour le monter.
+    Whole,
+    /// Ce qui va d'un instant à un autre. Le reste du fichier n'existe plus.
+    Span([f64; 2]),
+}
+
+pub fn read(f: &mut File, part: Part) -> Result<Index, String> {
     let len = f.metadata().map_err(|e| e.to_string())?.len();
     let mut head = [0u8; 12];
     f.read_exact(&mut head).map_err(|_| "le fichier est vide ou incomplet")?;
@@ -99,11 +112,11 @@ pub fn read(f: &mut File) -> Result<Index, String> {
         | [_, _, _, _, b'm', b'd', b'a', b't', ..] => mp4::read(f, len)?,
         _ => return Err("ce type de fichier n'est pas pris en charge (MP4, MOV et MKV le sont)".into()),
     };
-    Index::new(track, len)
+    Index::new(track, len, part)
 }
 
 impl Index {
-    fn new(mut t: Track, len: u64) -> Result<Index, String> {
+    fn new(mut t: Track, len: u64, part: Part) -> Result<Index, String> {
         // Un enregistrement interrompu reste utilisable jusqu'à la coupure.
         t.samples.retain(|s| s.pts.is_finite() && s.size > 0);
         let whole = t.samples.iter().position(|s| s.at.saturating_add(s.size as u64) > len);
@@ -128,8 +141,23 @@ impl Index {
         let step = if step > 1e-4 { step } else { 1.0 / 30.0 };
         let end = last + step - origin;
         let duration = t.len.map_or(end, |l| if l > step { end.min(l) } else { end });
-        if duration > MAX_MINUTES * 60.0 {
-            return Err(format!("elle dure plus de {MAX_MINUTES:.0} minutes. Coupe-la d'abord"));
+        if let Part::Span([a, b]) = part {
+            let (a, b) = (a.max(0.0), b.min(duration));
+            if !(b - a >= step) {
+                return Err("cette partie est vide".into());
+            }
+            let pts = |i: usize| t.samples[i].pts - origin;
+            // De la dernière image complète d'avant, à la première d'après : un décodeur ne peut ni partir ni finir ailleurs.
+            let head = (0..n).rev().find(|i| t.samples[*i].key && pts(*i) <= a + 1e-4).unwrap_or(0);
+            let tail = (head + 1..n).find(|i| t.samples[*i].key && pts(*i) >= b).unwrap_or(n);
+            t.samples.truncate(tail);
+            t.samples.drain(..head);
+            t.samples.iter_mut().for_each(|s| s.pts -= origin + a);
+            (t.sound_shift, t.len) = (t.sound_shift - origin - a, Some(b - a));
+            return Ok(Index { span: Some([a, b]), ..Index::new(t, u64::MAX, Part::All)? });
+        }
+        if part == Part::All && duration > MAX_MINUTES * 60.0 {
+            return Err(format!("elle dure plus de {MAX_MINUTES:.0} minutes. Ouvre-la seule pour en choisir une partie"));
         }
         // Images déjà décodées qui doivent encore attendre celle-ci.
         let depth = (0..n)
@@ -143,7 +171,7 @@ impl Index {
             s.pts -= origin;
         }
         t.sound_shift -= origin;
-        Ok(Index { track: t, order, rank, first, step, usual, duration, depth })
+        Ok(Index { track: t, order, rank, first, step, usual, duration, depth, span: None })
     }
 
     pub fn len(&self) -> usize {

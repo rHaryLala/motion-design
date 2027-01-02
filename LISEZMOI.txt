@@ -273,7 +273,7 @@ la photo ne se déforme pas. « Cadrage » choisit la partie montrée.
 « Papier déchiré », « Scotch » et « Confettis » se trouvent dans l'onglet « Éléments ».
 
 LES VIDÉOS
-Formats lus : MP4, MOV et MKV en H.264 ou H.265 (téléphones, enregistrements d'écran), jusqu'à 20 minutes.
+Formats lus : MP4, MOV et MKV en H.264 ou H.265 (téléphones, enregistrements d'écran), jusqu'à 75 minutes. Plus longue, tu en choisis une partie.
 Les vidéos téléchargées de YouTube sont souvent en VP9 ou AV1 : le logiciel le dit et ne les lit pas.
 Lâche une vidéo sur la photo d'un modèle pour la remplacer. Elle garde ses animations et ses effets.
 Tire les bords de sa barre dans la timeline pour la couper. À droite, glisse le cadre vert
@@ -352,6 +352,10 @@ un peu à chaque coupe. Un plan de coupe posé par-dessus le cache.
 DES SHORTS À PARTIR D'UNE LONGUE VIDÉO
 Pour une prédication, une conférence, un témoignage. Rien ne part sur Internet, sauf si tu demandes à une IA en ligne.
 1. Sur l'accueil, clique sur « Shorts automatiques » et choisis la vidéo, ou l'enregistrement de la voix.
+   Si c'est un culte entier, Hetsika l'écoute d'abord et montre ses parties en couleur : chants, paroles,
+   prédication. La prédication est déjà choisie. Vérifie son début et sa fin avec « Écouter le début » et « Écouter la
+   fin », tire les bords de la bande si besoin, puis « Chercher les shorts ». « Monter cette partie » en fait un projet
+   sans chercher de shorts. Une partie dure 75 minutes au plus.
    Dans un projet déjà ouvert : à gauche, onglet « Paroles », « Trouver les passages forts… ».
 2. Le logiciel écoute tout, puis propose les passages qui marquent, et dit pourquoi il les a choisis.
    Plus la vidéo est longue, plus l'écoute dure.
@@ -521,7 +525,7 @@ Une vidéo déjà posée : glisse-la sur la ligne des sons, ou clic droit, « Ga
 « Séparer le son » garde la vidéo, et met son son à part, en bas, pour le couper ou le déplacer sans elle.
 
 LE SON
-Formats lus : MP3, WAV, M4A, OGG, FLAC, AIFF, jusqu'à 20 minutes par fichier.
+Formats lus : MP3, WAV, M4A, OGG, FLAC, AIFF, jusqu'à 80 minutes par fichier.
 La musique joue sur toute la vidéo et s'éteint en douceur à la fin.
 Posé en premier, dans un projet vide, un son lui donne sa longueur : tes vidéos se rangent dessous, l'une après l'autre.
 Un son court se place à la tête de lecture ; glisse-le pour le caler sur l'image.

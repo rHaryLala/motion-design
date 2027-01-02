@@ -199,7 +199,11 @@ pub fn choose(app: &mut App) {
         let d = d.set_title("Choisir une longue vidéo, ou un enregistrement").add_filter("Vidéos et sons", &[&EXTENSIONS[..], &sounds[..]].concat());
         if let Some(p) = d.pick_file() {
             let name = p.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-            _ = tx.send(FileMsg::Shorts(Msg::Long(name, read(&p))));
+            // Un culte entier : on choisit d'abord la prédication.
+            _ = tx.send(match super::service::whole(&p, super::service::LONG) {
+                Some(w) => FileMsg::Service(super::service::Msg::Open(w, super::service::Goal::New)),
+                None => FileMsg::Shorts(Msg::Long(name, read(&p))),
+            });
         }
     });
 }
@@ -243,9 +247,16 @@ pub fn hear(app: &mut App, m: Msg) {
 }
 
 /// Un projet neuf avec cette vidéo, et la recherche commence.
-fn begin(app: &mut App, name: String, l: Long) {
+pub(super) fn begin(app: &mut App, name: String, l: Long) {
+    if lay(app, name, l) {
+        open(app, None, true);
+    }
+}
+
+/// Un projet neuf avec cette vidéo.
+pub(super) fn lay(app: &mut App, name: String, l: Long) -> bool {
     if app.unsettled() && !app.write_now() {
-        return;
+        return false;
     }
     let shape = match &l {
         Long::Film(v) if v.height as f32 > v.width as f32 * 1.1 => Aspect::Tall,
@@ -268,7 +279,7 @@ fn begin(app: &mut App, name: String, l: Long) {
     }
     app.doc.sel = None;
     app.library.tab = super::library::Tab::Words;
-    open(app, None, true);
+    true
 }
 
 fn search(app: &mut App, q: Query) {
@@ -320,7 +331,7 @@ fn find(whole: &Project, q: &Query) -> Result<Vec<Item>, String> {
 }
 
 /// « 12:35 ».
-fn clock(t: f64) -> String {
+pub(super) fn clock(t: f64) -> String {
     let t = t.max(0.0) as u32;
     if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) }
 }
@@ -351,6 +362,10 @@ pub fn show(app: &mut App, ctx: &Context) {
     let able = s.ear || script.is_some();
     let by_ai = s.ai && !s.ear;
     let listening = app.listening.is_some();
+    // Savoir où l'on chante prend un instant : on s'y met avant d'en avoir besoin.
+    if let Some(a) = of.filter(|_| able).and_then(|of| sound_of(&app.doc.project, of)) {
+        a.sung_ready();
+    }
     let stale = query.as_ref().is_some_and(|q| !s.asked.as_ref().is_some_and(|a| a.same(q)));
     app.shorts = Some(s);
     if let Some(q) = query.filter(|q| able && stale && (!by_ai || q.said.is_some())) {
@@ -565,6 +580,14 @@ fn body(app: &mut App, ui: &mut Ui, s: &mut State, able: bool, high: f32, act: &
     }
 }
 
+/// Le son de cette voix, s'il est déjà lu.
+fn sound_of(p: &Project, of: Source) -> Option<Arc<Audio>> {
+    match of {
+        Source::Sound(id) => p.audios.get(&id).cloned(),
+        Source::Video(id) => p.videos.get(&id)?.sound_ready().cloned(),
+    }
+}
+
 /// La demande pour l'IA, avec ce qui est encore dans la vidéo.
 fn ask(app: &mut App) -> Option<String> {
     let s = app.shorts.as_mut()?;
@@ -572,7 +595,9 @@ fn ask(app: &mut App) -> Option<String> {
     let script = p.whole_script(s.of?)?;
     let here = p.script_times(s.of?, script);
     s.trip = Trip { copied: true, wrong: None };
-    Some(shorts::question(script, LENGTHS[s.length].0, &|i| here[i].is_some()))
+    let sound = sound_of(p, s.of?);
+    let sung = sound.as_ref().and_then(|a| a.sung_ready()).unwrap_or_default();
+    Some(shorts::question(script, sung, LENGTHS[s.length].0, &|i| here[i].is_some()))
 }
 
 fn row(app: &mut App, ui: &mut Ui, slot: &str, i: usize, item: &mut Item, playing: bool, act: &mut Option<Act>) {

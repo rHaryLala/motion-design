@@ -2125,18 +2125,25 @@ struct VideoFile {
     width: u32,
     height: u32,
     duration: f64,
+    /// Où elle commence dans le fichier, quand elle n'en est qu'une partie.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<f64>,
 }
 
 fn save_videos<S: Serializer>(m: &BTreeMap<u64, Arc<Video>>, s: S) -> Result<S::Ok, S::Error> {
     s.collect_map(m.iter().map(|(id, v)| {
         let path = v.path.to_string_lossy().into_owned();
-        (id, VideoFile { path, width: v.width, height: v.height, duration: v.duration })
+        (id, VideoFile { path, width: v.width, height: v.height, duration: v.duration, from: v.from })
     }))
 }
 
 fn load_videos<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, Arc<Video>>, D::Error> {
     let raw = BTreeMap::<u64, VideoFile>::deserialize(d)?;
-    let one = |v: VideoFile| Arc::new(Video::lost(v.path.into(), v.width, v.height, v.duration));
+    let one = |v: VideoFile| {
+        let mut lost = Video::lost(v.path.into(), v.width, v.height, v.duration);
+        lost.from = v.from.filter(|a| a.is_finite() && *a >= 0.0);
+        Arc::new(lost)
+    };
     Ok(raw.into_iter().map(|(id, v)| (id, one(v))).collect())
 }
 
