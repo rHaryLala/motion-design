@@ -22,6 +22,10 @@ pub struct Dress {
     pub speaker: String,
     /// La phrase de la fin.
     pub ending: String,
+    /// La chaîne YouTube où voir la vidéo entière.
+    pub channel: String,
+    /// L'adresse de la vidéo entière, pour le texte à publier.
+    pub link: String,
 }
 
 impl Dress {
@@ -31,7 +35,9 @@ impl Dress {
             logo: Some(crate::templates::logo()),
             house: "Université Adventiste Zurcher".into(),
             speaker: String::new(),
-            ending: "La prédication entière\nest sur notre chaîne".into(),
+            ending: ENDING.into(),
+            channel: String::new(),
+            link: String::new(),
         }
     }
 
@@ -43,10 +49,14 @@ impl Dress {
     }
 }
 
+pub const ENDING: &str = "La vidéo intégrale\nest sur YouTube";
+
 const FONT: &str = "Inter Tight";
 const LINE: f32 = 1.14;
 const W: f32 = 1080.0;
 const H: f32 = 1920.0;
+/// Ce que l'image prend d'une couverture.
+const COVER: f32 = 1120.0;
 /// Hauteur du bandeau, avec et sans titre.
 const BAND: f32 = 600.0;
 const SLIM: f32 = 330.0;
@@ -178,6 +188,51 @@ impl Put<'_> {
     }
 }
 
+impl Put<'_> {
+    /// Le nom de la chaîne, derrière un bouton de lecture.
+    fn channel(&mut self, d: &Dress, y: f32, when: (f64, f64)) {
+        let name = d.channel.trim();
+        if name.is_empty() {
+            return;
+        }
+        let (ink, pad) = (d.ink(), 92.0 + 24.0);
+        let (s, size) = lay(&name.replace(' ', "\u{a0}"), 500, 50.0, 900.0 - pad, 90.0);
+        let wide = LAYOUTS.get(&TextProps { tracking: -18.0, ..TextProps::new(&s, FONT, 500, size) }).area.map_or(0.0, |a| a.w());
+        let x = (W - wide - pad) / 2.0;
+        let fade = || Some(Motion::new(Preset::Fade, 0.6).smooth());
+        let l = self.rect("Bouton", ink, 92.0, 64.0, (x + 46.0, y), when);
+        if let Kind::Shape(s) = &mut l.kind {
+            s.radius = 18.0;
+        }
+        l.enter = fade();
+        let l = self.add("Lecture", Kind::Shape(ShapeProps::new(ShapeKind::Triangle, 26.0, 24.0)), (x + 48.0, y), when);
+        (l.fill, l.rot, l.enter) = (Fill::solid(d.color), 90.0.into(), fade());
+        let l = self.text("Chaîne", (s, size), 500, ink, Align::Left, 900.0 - pad, (x + pad, y), when);
+        l.enter = rise(0.8, 0.0);
+    }
+
+    /// Le logo et un nom, côte à côte.
+    fn sign(&mut self, d: &Dress, y: f32, when: (f64, f64)) {
+        let mut x = LEFT;
+        if let Some(a) = &d.logo {
+            let (w, h) = (a.image.width() as f32, a.image.height() as f32);
+            let k = 120.0 / w.max(h);
+            let asset = self.p.keep_asset(a.clone());
+            self.add("Logo", Kind::Image(ImageProps::new(asset, vec2(w * k, h * k))), (x + w * k / 2.0, y), when);
+            x += w * k + 28.0;
+        }
+        let names: Vec<&str> = [&d.speaker, &d.house].into_iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let n = names.len() as f32;
+        for (i, name) in names.iter().enumerate() {
+            let room = W - LEFT - x;
+            let (most, weight) = if i == 0 { (50.0, 600) } else { (40.0, 500) };
+            let size = lay(&name.replace(' ', "\u{a0}"), weight, most, room, 90.0).1;
+            let at = y + (i as f32 - (n - 1.0) / 2.0) * 58.0;
+            self.text("Nom", (name.to_string(), size), weight, d.ink(), Align::Left, room, (x, at), when);
+        }
+    }
+}
+
 /// Les images clés d'une valeur qui va de `a` à `b` entre deux instants, pour un calque posé à `start`.
 fn slide(a: Vec2, b: Vec2, from: f64, start: f64, end: f64) -> Anim<Vec2> {
     let (x, y) = (from - start, from + FALL - start);
@@ -198,6 +253,46 @@ fn slide(a: Vec2, b: Vec2, from: f64, start: f64, end: f64) -> Anim<Vec2> {
 }
 
 impl Project {
+    /// La couverture de ce short : son image à l'instant `t`, et le titre en grand sur la couleur de la maison. Une
+    /// image fixe, à prendre à l'instant 0. Ce qui compte tient au milieu : les grilles des réseaux coupent le haut
+    /// et le bas.
+    pub fn cover(&self, d: &Dress, title: &str, t: f64) -> Project {
+        const LONG: f64 = 1.0;
+        let when = (0.0, LONG);
+        let mut p = self.clone();
+        (p.captions, p.name) = (None, format!("{} - couverture", self.name));
+        p.sounds.clear();
+        p.scripts.clear();
+        let from = (t.max(0.0), t.max(0.0) + 1e-6);
+        let mut film = p.scenes[0].layers.iter().filter(|l| l.take().is_some()).find(|l| l.start <= from.1 && l.end > from.0).cloned();
+        if let Some(l) = &mut film
+            && let Kind::Image(i) = &mut l.kind
+            && let Some(take) = &mut i.video
+        {
+            let long = self.videos.get(&i.asset).map_or(f64::MAX, |v| v.duration);
+            take.from = take.source(t - l.start, long);
+            (take.muted, take.volume) = (true, 1.0.into());
+            // Un peu de vidéo sous le bord de la couleur : pas de liseré.
+            let high = COVER + 4.0;
+            i.mount = Some(Mount::new(MountStyle::Full));
+            i.size = vec2(W, high).into();
+            (l.start, l.end, l.pos, l.scale) = (0.0, LONG, vec2(W / 2.0, high / 2.0).into(), vec2(1.0, 1.0).into());
+        }
+        let shown = film.is_some();
+        p.scenes[0].layers = film.into_iter().collect();
+        let mut b = Put { p: &mut p };
+        let top = if shown { COVER } else { 0.0 };
+        b.rect("Couleur", d.color, W, H - top, (W / 2.0, (top + H) / 2.0), when);
+        let (a, z) = if shown { (COVER + 52.0, 1500.0) } else { (420.0, 1400.0) };
+        if !title.trim().is_empty() {
+            let set = lay(title, 700, if shown { 124.0 } else { 150.0 }, W - 2.0 * LEFT, z - a);
+            b.text("Titre", set, 700, d.ink(), Align::Left, W - 2.0 * LEFT, (LEFT, (a + z) / 2.0), when);
+        }
+        b.sign(d, 1592.0, when);
+        p.fit_length();
+        p
+    }
+
     /// Ce short, habillé. Sans titre, le bandeau ne porte que le logo et le nom.
     pub fn dressed(&self, d: &Dress, title: &str) -> Project {
         let mut p = self.clone();
@@ -289,6 +384,7 @@ impl Project {
             let y = if d.logo.is_some() { 1210.0 + tall / 2.0 } else { H / 2.0 };
             let l = b.text("Phrase de fin", set, 700, ink, Align::Center, 920.0, (W / 2.0, y), (card + 0.7, last));
             l.enter = rise(1.1, 0.0);
+            b.channel(d, y + tall / 2.0 + 84.0, (card + 1.0, last));
         }
         p.fit_length();
         if let Some(of) = of {

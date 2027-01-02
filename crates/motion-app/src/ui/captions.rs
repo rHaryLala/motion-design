@@ -841,10 +841,15 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         if look.style != Style::Single {
             choice(ui, "Lignes", &mut look.rows, &[(1, "Une"), (2, "Deux au plus"), (3, "Trois au plus")]);
         }
+        if look.y != old.y {
+            // Placé à la main : il reste où on l'a mis.
+            look.dodge = false;
+        }
+        switch(ui, "Éviter les visages", &mut look.dodge);
         ui.label(weak("Tu peux aussi glisser le texte dans l'image."));
         let new = Look::new(look.style, w, h);
         if (look.x, look.y) != (new.x, new.y) && ui.button("Remettre à sa place").clicked() {
-            (look.x, look.y) = (new.x, new.y);
+            (look.x, look.y, look.dodge) = (new.x, new.y, new.dodge);
         }
     });
     let mut all = false;
@@ -900,7 +905,7 @@ fn strong_words(app: &mut App, ui: &mut Ui, s: &Shown) {
 fn turn(old: &Look, style: Style, w: u32, h: u32) -> Look {
     let (was, new) = (Look::new(old.style, w, h), Look::new(style, w, h));
     let moved = |v: f32, o: f32, n: f32| if (v - o).abs() > 1e-3 { v } else { n };
-    Look { x: moved(old.x, was.x, new.x), y: moved(old.y, was.y, new.y), ..new }
+    Look { x: moved(old.x, was.x, new.x), y: moved(old.y, was.y, new.y), dodge: if old.dodge == was.dodge { new.dodge } else { old.dodge }, ..new }
 }
 
 /// Un style, montré tel qu'il sera.

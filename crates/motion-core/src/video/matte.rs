@@ -695,6 +695,36 @@ mod tests {
     }
 
     #[test]
+    fn captions_keep_off_the_face() {
+        // Une tête ronde au milieu, son menton aux six dixièmes de l'image.
+        fn face(_: &Pixmap) -> Mask {
+            let on = |x: f32, y: f32| ((x - 100.0) / 20.0).powi(2) + ((y - 45.0) / 27.0).powi(2) < 1.0 || ((x - 100.0).abs() < 45.0 && y > 78.0);
+            Mask { w: 200, h: 120, data: (0..200 * 120).map(|i| on((i % 200) as f32, (i / 200) as f32) as u8 * 255).collect() }
+        }
+        let mut p = kept(open("images-b.mp4", face), Default::default());
+        let id = p.add_caption(0.5).unwrap();
+        assert!(p.write_caption(id, 0, "Notre thème est un seul cœur"));
+        let mut look = crate::captions::Look::new(crate::captions::Style::Stack, p.width, p.height);
+        assert!(look.dodge);
+        (look.y, look.dodge) = (0.4, false);
+        p.restyle(look.clone());
+        let before = crate::captions::area(&p, 1.0).unwrap().1;
+        assert!(before.y0 < 500.0, "{before:?}");
+        look.dodge = true;
+        p.restyle(look);
+        // Rien n'est encore connu : il attend à sa place, et demande à savoir.
+        assert_eq!(crate::captions::area(&p, 1.0).unwrap().1, before);
+        let asked = p.people([1.0].into_iter())[&50].clone();
+        assert!(!asked.is_empty());
+        p.videos[&50].find_people(For::Preview, asked, None, None);
+        finish(&p.videos[&50]);
+        let after = crate::captions::area(&p, 1.0).unwrap().1;
+        assert!(after.y0 > 560.0 && after.y1 <= 960.0 * 0.881 && after.h() <= before.h(), "{after:?}");
+        // Toute la phrase reste à la même hauteur.
+        assert_eq!(crate::captions::area(&p, 0.6).unwrap().1.y0, after.y0);
+    }
+
+    #[test]
     fn a_failure_is_told_and_stops_the_export() {
         fn look(_: &Pixmap) -> Mask {
             panic!("essai")

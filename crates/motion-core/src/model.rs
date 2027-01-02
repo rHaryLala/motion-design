@@ -2771,7 +2771,7 @@ impl Project {
     }
 
     /// Comme `each_shot`, avec la scène, l'instant où elle en est, et le calque.
-    fn each_film<'a>(
+    pub(crate) fn each_film<'a>(
         &'a self,
         times: impl Iterator<Item = f64>,
         mut f: impl FnMut(usize, &'a Scene, f64, &'a Layer, &'a ImageProps, &'a Arc<Video>, Shot),
@@ -2799,9 +2799,10 @@ impl Project {
                 out.entry(p.asset).or_default().extend(v.ranks(shot));
             }
         });
-        for (id, ranks) in self.watched(times.into_iter()) {
+        for (id, ranks) in self.watched(times.iter().copied()) {
             out.entry(id).or_default().extend(ranks);
         }
+        self.faces_sought(&times, &mut out);
         out
     }
 

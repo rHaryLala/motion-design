@@ -72,6 +72,9 @@ pub struct Look {
     /// Largeur que le texte peut prendre, en part de l'image.
     pub width: f32,
     pub rows: u8,
+    /// Descend sous les visages, et se fait plus petit s'il le faut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dodge: bool,
 }
 
 fn yes() -> bool {
@@ -103,6 +106,7 @@ impl Look {
             y: if tall { 0.8 } else { 0.9 },
             width: if tall { 0.86 } else { 0.8 },
             rows: if tall { 2 } else { 1 },
+            dodge: tall,
         };
         match style {
             Style::Film => Look {
@@ -159,6 +163,9 @@ impl Look {
         }
         if self.rows == old.rows {
             self.rows = new.rows;
+        }
+        if self.dodge == old.dodge {
+            self.dodge = new.dodge;
         }
     }
 
@@ -241,5 +248,13 @@ impl Look {
         let free = (p.height as f32 - 2.0 * m - at.h()).max(1.0);
         self.x = ((at.center().0 + dx) / p.width as f32).clamp(0.0, 1.0);
         self.y = ((at.y0 + dy - m) / free).clamp(0.0, 1.0);
+        // Placé à la main : il reste où on l'a mis.
+        self.dodge = false;
+    }
+
+    /// Le même, avec le haut de son bloc, de hauteur `h`, à `top`.
+    pub(super) fn from_top(&self, p: &Project, top: f32, h: f32) -> Look {
+        let m = MARGIN * p.width.min(p.height) as f32;
+        Look { y: ((top - m) / (p.height as f32 - 2.0 * m - h).max(1.0)).clamp(0.0, 1.0), ..self.clone() }
     }
 }

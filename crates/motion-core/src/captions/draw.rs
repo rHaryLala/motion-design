@@ -108,8 +108,13 @@ pub fn area(p: &Project, t: f64) -> Option<(Shown, Box2)> {
     p.captions.as_ref().filter(|c| c.shown)?;
     let s = p.subtitle_at(t)?;
     let look = p.look_of(s.id)?;
-    let area = if look.style == Style::Stack { stack::compose(p, look, &s, t)?.area } else { compose(p, look, &s, t)?.area };
+    let area = block(p, &super::clear::placed(p, look, &s, t), &s, t)?;
     Some((s, area))
+}
+
+/// La place que prend un sous-titre avec cette apparence.
+pub(super) fn block(p: &Project, look: &Look, s: &Shown, t: f64) -> Option<Box2> {
+    Some(if look.style == Style::Stack { stack::compose(p, look, s, t)?.area } else { compose(p, look, s, t)?.area })
 }
 
 fn part(t: f64, from: f64, dur: f64) -> f32 {
@@ -123,6 +128,7 @@ pub(crate) fn draw(dst: &mut Pixmap, p: &Project, t: f64, k: f32) {
     }
     let Some(s) = p.subtitle_at(t) else { return };
     let Some(look) = p.look_of(s.id) else { return };
+    let look = &*super::clear::placed(p, look, &s, t);
     if look.style == Style::Stack {
         if let Some(b) = stack::compose(p, look, &s, t) {
             let alpha = if s.joined[1] { 1.0 } else { part(s.end, t, 0.14) };

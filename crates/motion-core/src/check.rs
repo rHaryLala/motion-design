@@ -28,6 +28,8 @@ pub enum Fault {
     Black,
     Cropped,
     Hidden,
+    /// Des sous-titres sur un visage.
+    Face,
     Faint,
     Small,
     Short,
@@ -55,7 +57,7 @@ impl Fault {
     pub fn family(self) -> Family {
         use Fault::*;
         match self {
-            Leftover | Cropped | Hidden | Faint | Small | Short | Spelling => Family::Texts,
+            Leftover | Cropped | Hidden | Face | Faint | Small | Short | Spelling => Family::Texts,
             Example | Lost | Black | Blurry | Stretched => Family::Pictures,
             Loud | Quiet | Covered | Chopped => Family::Sound,
         }
@@ -82,6 +84,8 @@ pub enum Fix {
     Gain(f32),
     Under { ids: Vec<u64> },
     Fade { ids: Vec<u64> },
+    /// Les sous-titres évitent les visages.
+    Dodge,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +136,7 @@ pub fn check(p: &Project, pace: &Pace) -> Option<Vec<Remark>> {
     pace.at(0.02).then_some(())?;
     texts(&p, pace, &mut out)?;
     pictures(&p, pace, &mut out)?;
+    faces(&p, pace, &mut out)?;
     black(&p, &mut out);
     pace.at(0.8).then_some(())?;
     sound(&p, &mut out);
@@ -666,6 +671,45 @@ fn pictures(p: &Project, pace: &Pace, out: &mut Vec<Remark>) -> Option<()> {
 const BLURRY: f32 = 0.24;
 
 /// Écrans noirs entre deux plans : personne n'y a rien posé.
+/// Des sous-titres posés sur un visage. On regarde l'image finie, à quelques-uns d'entre eux.
+fn faces(p: &Project, pace: &Pace, out: &mut Vec<Remark>) -> Option<()> {
+    const MANY: usize = 8;
+    let Some(c) = p.captions.as_ref().filter(|c| c.shown) else { return Some(()) };
+    let all: Vec<_> = p.subtitles().into_iter().filter(|s| p.look_of(s.id).is_some_and(|l| !l.dodge)).collect();
+    let filmed = p.layers().any(|l| matches!(l.kind, Kind::Image(_) | Kind::Block(_)));
+    if all.is_empty() || !filmed || c.items.is_empty() {
+        return Some(());
+    }
+    let Ok(brain) = crate::cut::Brain::load(crate::cut::Net::Person) else { return Some(()) };
+    let mut bare = p.clone();
+    bare.captions = None;
+    let n = all.len().min(MANY);
+    let (mut met, mut first) = (0, None);
+    for k in 0..n {
+        pace.at(0.7 + 0.1 * k as f32 / n as f32).then_some(())?;
+        let s = &all[(k * 2 + 1) * all.len() / (2 * n)];
+        let t = s.start + (s.end - s.start) * 0.8;
+        let Some((_, area)) = crate::captions::area(p, t) else { continue };
+        let o = Options { quality: Quality::Full, ..Options::fit(p, (p.width / 2).max(2)) };
+        let Ok(m) = brain.mask(&render(&bare, t, &o), None) else { continue };
+        let (w, h) = (p.width as f32, p.height as f32);
+        let hides = |f: &crate::center::Figure| {
+            let [x, top, chin, wide] = f.head;
+            let face = Box2::new((x - wide / 2.0) * w, top * h, (x + wide / 2.0) * w, chin * h);
+            wide > 0.07 && over(&area, &face) > 0.15
+        };
+        if crate::center::figures(&m).iter().any(hides) {
+            met += 1;
+            first.get_or_insert((t, s.id));
+        }
+    }
+    if let Some((at, id)) = first.filter(|_| met * 4 >= n) {
+        let text = "Les sous-titres cachent le visage".into();
+        out.push(Remark { fault: Fault::Face, at, on: Some(id), text, fix: Some(Fix::Dodge), key: "visage".into() });
+    }
+    Some(())
+}
+
 fn black(p: &Project, out: &mut Vec<Remark>) {
     let flat = p.flat();
     let s = &flat.scenes[0];
@@ -871,6 +915,12 @@ impl Project {
                         }
                     });
                 }
+                true
+            }
+            Fix::Dodge => {
+                let Some(c) = &mut self.captions else { return false };
+                c.look.dodge = true;
+                c.items.iter_mut().filter_map(|i| i.look.as_mut()).for_each(|l| l.dodge = true);
                 true
             }
             Fix::Under { ids } => self.each_sound(ids, |s| s.under = Some(crate::talk::UNDER)),

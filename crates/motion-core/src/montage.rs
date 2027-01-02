@@ -225,6 +225,40 @@ pub fn look(film: &Film, brain: Option<&Brain>, go: &(dyn Fn() -> bool + Sync)) 
     Some(out)
 }
 
+impl Project {
+    /// Les instants de ce short qui feraient une bonne couverture, le meilleur d'abord : nets, bien éclairés, sans
+    /// geste flou. Vide s'il n'y a pas de vidéo. S'arrête si `go` devient faux.
+    pub fn poses(&self, go: &dyn Fn() -> bool) -> Vec<f64> {
+        const MANY: usize = 10;
+        let mut all: Vec<Moment> = Vec::new();
+        let films: Vec<&Layer> = self.scenes[0].layers.iter().filter(|l| l.take().is_some()).collect();
+        let long = films.iter().map(|l| l.end).fold(0.0, f64::max);
+        for k in 0..MANY {
+            // Ni la toute première image, ni la dernière : on y ouvre ou ferme la bouche.
+            let t = long * (k as f64 + 0.5) / MANY as f64;
+            let Some(l) = films.iter().find(|l| l.start <= t && l.end > t) else { continue };
+            let Kind::Image(ImageProps { asset, video: Some(take), .. }) = &l.kind else { continue };
+            let Some(v) = self.videos.get(asset) else { continue };
+            if !go() {
+                return Vec::new();
+            }
+            let scale = (640.0 / v.width.max(v.height) as f32).min(1.0);
+            let at = take.source(t - l.start, v.duration);
+            let next = (at + (2.0 / v.rate().max(1.0)).max(1.0 / 15.0)).min(v.duration);
+            let (Some(a), Some(b)) = (v.picture(at, scale), v.picture(next, scale)) else { continue };
+            let (sharp, light, one) = measure(&a.image);
+            let two = measure(&b.image).2;
+            let stir = one.iter().zip(&two).map(|(a, b)| (a - b).abs()).sum::<f32>() / one.len() as f32;
+            all.push(Moment { t, sharp, stir, light });
+        }
+        // Ici, moins ça bouge, mieux c'est.
+        let most = all.iter().map(|m| m.sharp).fold(1e-6, f32::max);
+        let worth = |m: &Moment| m.sharp / most + 0.3 * m.light - (m.stir / 0.04).min(1.0) * 0.4;
+        all.sort_by(|a, b| worth(b).total_cmp(&worth(a)));
+        all.into_iter().map(|m| m.t).collect()
+    }
+}
+
 /// Qualité d'un instant : net, bien exposé, avec un peu de mouvement mais sans secousse.
 fn grade(m: &Moment, all: &[Moment]) -> f32 {
     let most = all.iter().map(|m| m.sharp).fold(1e-6, f32::max);

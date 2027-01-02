@@ -2,6 +2,7 @@
 //! écrits à la main, et se retouchent un par un.
 
 pub(crate) mod cut;
+mod clear;
 mod draw;
 mod look;
 pub mod mend;

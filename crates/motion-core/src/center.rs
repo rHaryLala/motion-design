@@ -75,12 +75,14 @@ pub struct Figure {
     pub h: f32,
     /// Part de l'image qu'il couvre.
     pub mass: f32,
+    /// Sa tête : milieu, haut, menton et largeur. Nulle si l'on ne la reconnaît pas.
+    pub head: [f32; 4],
 }
 
 impl Figure {
     fn mix(&self, o: &Figure, k: f32) -> Figure {
         let m = |a: f32, b: f32| a + (b - a) * k;
-        Figure { x: m(self.x, o.x), y: m(self.y, o.y), w: m(self.w, o.w), h: m(self.h, o.h), mass: m(self.mass, o.mass) }
+        Figure { x: m(self.x, o.x), y: m(self.y, o.y), w: m(self.w, o.w), h: m(self.h, o.h), mass: m(self.mass, o.mass), head: if k < 0.5 { self.head } else { o.head } }
     }
 
     fn dot(m: &Mark) -> Figure {
@@ -139,7 +141,52 @@ fn figure(m: &Mask, from: usize, to: usize) -> Option<Figure> {
     let (sum, at) = thick.iter().enumerate().fold((0.0, 0.0), |(s, a), (i, c)| (s + c * c, a + c * c * (i as f64 + 0.5)));
     let (w, h) = (m.w as f32, m.h as f32);
     let x = (from as f32 + (at / sum) as f32) / w;
-    Some(Figure { x, y: (y0 + y1) as f32 / 2.0 / h, w: (x1 - x0) as f32 / w, h: (y1 - y0) as f32 / h, mass })
+    let head = head(m, (x * w) as usize, (x1 - x0) / 5).unwrap_or_default();
+    Some(Figure { head, x, y: (y0 + y1) as f32 / 2.0 / h, w: (x1 - x0) as f32 / w, h: (y1 - y0) as f32 / h, mass })
+}
+
+/// La tête d'une silhouette dont le buste est vers la colonne `x`, à `reach` près. On descend depuis le haut du crâne :
+/// une tête est un peu plus haute que large, et les épaules ne viennent qu'après.
+fn head(m: &Mask, x: usize, reach: usize) -> Option<[f32; 4]> {
+    let (from, to) = (x.saturating_sub(reach), (x + reach).min(m.w - 1));
+    // Le plus large trait du masque, sur cette ligne, qui passe par là.
+    let row = |y: usize| {
+        let on = |x: usize| m.data[y * m.w + x] > 127;
+        let mut best: Option<(usize, usize)> = None;
+        let mut x = from;
+        while x <= to {
+            if !on(x) {
+                x += 1;
+                continue;
+            }
+            let a = (0..=x).rev().take_while(|x| on(*x)).last()?;
+            let b = (x..m.w).take_while(|x| on(*x)).last()? + 1;
+            if best.is_none_or(|r| b - a > r.1 - r.0) {
+                best = Some((a, b));
+            }
+            x = b + 1;
+        }
+        best
+    };
+    let top = (0..m.h).find(|y| row(*y).is_some())?;
+    let mut rows: Vec<(usize, usize)> = Vec::new();
+    for y in top..m.h {
+        // Une barbe ou un col de la couleur du décor coupe parfois la silhouette sous le menton.
+        let here = row(y);
+        rows.extend(here);
+        let n = rows.len();
+        // La moitié du milieu, sans le sommet du crâne ni le cou.
+        let mut wide: Vec<usize> = rows[n / 4..(n * 3 / 4).max(n / 4 + 1)].iter().map(|r| r.1 - r.0).collect();
+        wide.sort_unstable();
+        let w = wide[wide.len() / 2];
+        if n as f32 >= w as f32 * if here.is_some() { 1.38 } else { 0.9 } && n >= 4 {
+            let mid = rows[n / 2];
+            let tiny = (w as f32) < 0.02 * m.w as f32;
+            return (!tiny).then_some([(mid.0 + mid.1) as f32 / 2.0 / m.w as f32, top as f32 / m.h as f32, (top + n) as f32 / m.h as f32, w as f32 / m.w as f32]);
+        }
+        here?;
+    }
+    None
 }
 
 /// Ce que montrent ensemble plusieurs groupes. Rien s'ils ne tiennent pas dans la fenêtre, large de `share`.
@@ -154,7 +201,7 @@ fn together(all: &[Figure], share: f32) -> Option<Figure> {
     }
     let (x, y) = b.center();
     let mass = all.iter().map(|f| f.mass).sum();
-    (b.w() * ROOM <= share).then_some(Figure { x, y, w: b.w(), h: b.h(), mass })
+    (b.w() * ROOM <= share).then_some(Figure { x, y, w: b.w(), h: b.h(), mass, head: [0.0; 4] })
 }
 
 /// Le sujet, instant après instant, parmi tous ceux qu'on voit : tout le monde si l'on tient d'habitude dans la
@@ -366,7 +413,7 @@ fn on_photo(a: &Arc<Asset>, c: &Center, share: f32) -> (Vec<Option<Figure>>, boo
         return (vec![Some(Figure::dot(m))], true);
     }
     if a.has_holes() {
-        let of = |[x0, y0, x1, y1]: [f32; 4]| Figure { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, w: x1 - x0, h: y1 - y0, mass: 1.0 };
+        let of = |[x0, y0, x1, y1]: [f32; 4]| Figure { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, w: x1 - x0, h: y1 - y0, mass: 1.0, head: [0.0; 4] };
         return (vec![a.bounds(false).map(of)], true);
     }
     if !a.mask_done() {
@@ -575,7 +622,7 @@ mod tests {
     use super::*;
 
     fn at(x: f32, w: f32, mass: f32) -> Figure {
-        Figure { x, y: 0.5, w, h: 0.6, mass }
+        Figure { x, y: 0.5, w, h: 0.6, mass, head: [0.0; 4] }
     }
 
     #[test]
@@ -592,6 +639,25 @@ mod tests {
         assert!((all[0].x - 0.25).abs() < 0.02 && (all[1].x - 0.79).abs() < 0.01, "{all:?}");
         assert!((all[0].h - 0.8).abs() < 0.05 && all[0].mass > all[1].mass);
         assert!(figures(&Mask { w: 20, h: 20, data: vec![90; 400] }).is_empty());
+    }
+
+    #[test]
+    fn a_head_is_told_from_the_shoulders() {
+        // Une tête ovale, un cou, des épaules ; une main levée sur le côté.
+        let mut m = Mask { w: 200, h: 200, data: vec![0; 40_000] };
+        for y in 0..200 {
+            for x in 0..200 {
+                let (u, v) = (x as f32 - 100.0, y as f32 - 60.0);
+                let on = (u / 20.0).powi(2) + (v / 27.0).powi(2) < 1.0 || (u.abs() < 9.0 && (80..100).contains(&y)) || (u.abs() < 50.0 && y >= 98) || ((140..150).contains(&x) && y > 20);
+                m.data[y * 200 + x] = on as u8 * 255;
+            }
+        }
+        let [x, top, chin, w] = figures(&m)[0].head;
+        assert!((x - 0.5).abs() < 0.03 && (top - 0.165).abs() < 0.02 && (chin - 0.435).abs() < 0.05 && (w - 0.19).abs() < 0.04, "{x} {top} {chin} {w}");
+        // Un simple bloc, trop étroit ou trop bas pour finir une tête, n'en a pas.
+        let mut m = Mask { w: 200, h: 100, data: vec![0; 20_000] };
+        (0..200 * 30).for_each(|i| m.data[200 * 70 + i] = 255);
+        assert_eq!(figures(&m)[0].head, [0.0; 4]);
     }
 
     #[test]

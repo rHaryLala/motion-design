@@ -54,6 +54,9 @@ pub struct Clip {
     pub score: f32,
     /// Phrases qu'une IA a corrigées : l'ancienne et la nouvelle.
     pub mended: Vec<[String; 2]>,
+    /// Ce qu'une IA propose d'écrire en le publiant, et ses mots-clés, sans dièse.
+    pub note: String,
+    pub tags: Vec<String>,
 }
 
 impl Clip {
@@ -420,7 +423,7 @@ fn clip(all: &[Line], (i, j): (usize, usize), score: f32, most: f64) -> Clip {
     why.sort_by_key(|w| std::cmp::Reverse(weight(w)));
     why.truncate(3);
     let (a, b) = (&part[0], &part[part.len() - 1]);
-    Clip { from: a.from, to: b.to + b.after.min(0.4), cuts, hook: hook.trim().into(), text, why, score, mended: Vec::new() }
+    Clip { from: a.from, to: b.to + b.after.min(0.4), cuts, hook: hook.trim().into(), text, why, score, mended: Vec::new(), note: String::new(), tags: Vec::new() }
 }
 
 fn choose(mut all: Vec<Line>, db: &[f32], secs: [f64; 2], most: f64) -> Vec<Clip> {
@@ -485,8 +488,10 @@ pub fn question(s: &Script, secs: [f64; 2], keep: &dyn Fn(usize) -> bool) -> Str
          Évite les annonces, les salutations et les consignes à la salle. Mieux vaut peu de bons passages que beaucoup de moyens. \
          Le texte a été écrit par un logiciel qui écoute : quelques mots peuvent être faux.\n\n\
          Réponds seulement avec une ligne par passage, le meilleur d'abord, sous cette forme : numéro de la première phrase, tiret, \
-         numéro de la dernière phrase, barre verticale, titre court dans la langue de la vidéo. Par exemple :\n\
-         120-164 | Tu n'es jamais seul\n\n\
+         numéro de la dernière phrase, barre verticale, titre court, barre verticale, une ou deux phrases pour présenter la vidéo sur les réseaux sociaux, \
+         barre verticale, trois à cinq mots-clés séparés par des virgules. Tout dans la langue de la vidéo. Les phrases \
+         disent seulement ce que la personne dit vraiment, avec des mots simples, sans émoji. Par exemple :\n\
+         120-164 | Tu n'es jamais seul | Quand tout le monde part, quelqu'un reste. Un message pour ceux qui traversent une tempête. | espoir, courage, foi\n\n\
          Ensuite, pour les phrases de ces passages où le logiciel a mal entendu un mot, ajoute une ligne qui commence par le \
          signe égal, avec la phrase entière corrigée. Par exemple :\n\
          =120 | Pourquoi as-tu encore peur ?\n{}\n\nLe texte :\n",
@@ -499,8 +504,17 @@ pub fn question(s: &Script, secs: [f64; 2], keep: &dyn Fn(usize) -> bool) -> Str
     out
 }
 
-/// « 12-18 | Titre », avec ce que les IA mettent autour : puces, gras, tableau, crochets, heure.
-fn told(row: &str) -> Option<(usize, usize, String)> {
+/// Une ligne de réponse.
+struct Told {
+    from: usize,
+    to: usize,
+    title: String,
+    note: String,
+    tags: Vec<String>,
+}
+
+/// « 12-18 | Titre | Présentation | mots, clés », avec ce que les IA mettent autour : puces, gras, tableau, crochets, heure.
+fn told(row: &str) -> Option<Told> {
     let row = row.replace(['*', '`', '[', ']', '#'], "");
     let row = row.trim_start_matches(|c: char| !c.is_ascii_digit());
     // « 1. 12-18 | … » : le premier nombre ne fait que compter.
@@ -514,8 +528,10 @@ fn told(row: &str) -> Option<(usize, usize, String)> {
         Some((a, b)) => (a.trim().parse().ok()?, b.trim().parse().ok()?),
         None => (span.trim().parse().ok()?, span.trim().parse().ok()?),
     };
-    let title = title.split('|').map(str::trim).find(|t| !t.is_empty()).unwrap_or("");
-    Some((a, b, title.trim_matches(|c: char| c.is_whitespace() || "\"“”«»".contains(c)).chars().take(90).collect()))
+    let bare = |t: &str, most: usize| t.trim_matches(|c: char| c.is_whitespace() || "\"“”«»".contains(c)).chars().take(most).collect::<String>();
+    let mut cells = title.split('|').map(str::trim).filter(|t| !t.is_empty());
+    let (title, note, tags) = (cells.next().unwrap_or(""), cells.next().unwrap_or(""), cells.next().unwrap_or(""));
+    Some(Told { from: a, to: b, title: bare(title, 90), note: bare(note, 500), tags: crate::post::tags(tags) })
 }
 
 /// « =120 | Phrase corrigée ».
@@ -546,7 +562,7 @@ pub fn answer(of: Source, s: &Script, a: &Audio, said: &str, keep: &dyn Fn(usize
         }
     }
     let mut out: Vec<Clip> = Vec::new();
-    for (from, to, title) in rows {
+    for Told { from, to, title, note, tags } in rows {
         let find = |n: usize| all.iter().position(|l| l.at == n);
         let (Some(i), Some(j)) = (find(from), find(to)) else { continue };
         // Deux morceaux que le montage a séparés ne se suivent plus.
@@ -560,7 +576,7 @@ pub fn answer(of: Source, s: &Script, a: &Audio, said: &str, keep: &dyn Fn(usize
         if !title.is_empty() {
             c.hook = title;
         }
-        c.why = vec![Why::Sense];
+        (c.why, c.note, c.tags) = (vec![Why::Sense], note, tags);
         let own = fixes.iter().filter(|(n, _)| (all[i].at..=all[j].at).contains(n));
         c.mended = own.map(|(_, f)| [f.phrase.text(), f.text.clone()]).collect();
         out.push(c);
@@ -889,7 +905,7 @@ mod tests {
 
     #[test]
     fn a_name_fits_in_a_file() {
-        let c = Clip { from: 0.0, to: 1.0, cuts: vec![], hook: "« Pourquoi as-tu encore peur : de quoi ? »".into(), text: String::new(), why: vec![], score: 0.0, mended: vec![] };
+        let c = Clip { from: 0.0, to: 1.0, cuts: vec![], hook: "« Pourquoi as-tu encore peur : de quoi ? »".into(), text: String::new(), why: vec![], score: 0.0, mended: vec![], note: String::new(), tags: vec![] };
         assert_eq!(name_of(&c, 1), "Short 1 - Pourquoi as-tu encore peur de");
     }
 
@@ -902,6 +918,15 @@ mod tests {
         let mut all = vec![film(0.0, 4.0), film(4.0, 5.0), film(5.0, 9.0), film(9.0, 12.0)];
         punch(&mut all);
         assert_eq!(all.iter().map(|l| l.scale.v.x).collect::<Vec<_>>(), [1.0, 1.0, PUNCH, 1.0]);
+    }
+
+    #[test]
+    fn an_ai_also_writes_what_to_post() {
+        let t = told("| **3-5** | « Lève-toi » | Un message simple. | #foi, confiance en Dieu |").unwrap();
+        assert_eq!((t.from, t.to, &*t.title, &*t.note), (3, 5, "Lève-toi", "Un message simple."));
+        assert_eq!(t.tags, ["foi", "ConfianceEnDieu"]);
+        let t = told("3-5 | Lève-toi").unwrap();
+        assert!(t.title == "Lève-toi" && t.note.is_empty() && t.tags.is_empty());
     }
 
     #[test]
@@ -933,6 +958,12 @@ mod tests {
         let Kind::Shape(z) = &band.kind else { panic!() };
         let full = z.size.keys.last().unwrap();
         assert!(full.v.y == 1920.0 && band.start + full.t <= q.scenes[0].layers[0].end + 0.11, "{full:?}");
+        // Sans vidéo, la couverture est toute en couleur ; aucun son, rien qui bouge.
+        let v = bare.cover(&d, "Lève-toi", 3.0);
+        assert!(v.sounds.is_empty() && v.subtitles().is_empty() && v.poses(&|| true).is_empty());
+        assert_eq!(v.scenes[0].layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Couleur", "Titre", "Logo", "Nom", "Nom"]);
+        let c = bare.dressed(&Dress { channel: "UAZ Média".into(), ..d.clone() }, "Lève-toi");
+        assert!(c.scenes[0].layers.iter().any(|l| matches!(&l.kind, Kind::Text(t) if t.text == "UAZ Média")));
         // Sans titre ni nom, il reste un bandeau mince, et les mots commencent tout de suite.
         let n = bare.dressed(&Dress { logo: None, house: "".into(), ending: " ".into(), ..d.clone() }, "  ");
         assert_eq!(n.scenes[0].layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Fond", "Bandeau", "Nom"]);

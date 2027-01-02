@@ -216,7 +216,7 @@ pub fn snapshot(p: &Project, t: f64, s: &Settings, path: &Path) -> Result<(), St
     cut_all(p, std::iter::once(t), &Progress::default())?;
     let pm = render(p, t, &o);
     fault(p).map_or(Ok(()), Err)?;
-    save_png(&pm, path)
+    if path.extension().is_some_and(|e| e == "jpg") { save_jpg(&pm, path) } else { save_png(&pm, path) }
 }
 
 /// Une image vide à la place d'une vidéo passerait inaperçue : mieux vaut ne pas partir.
@@ -328,6 +328,16 @@ impl Drop for Pass<'_> {
     fn drop(&mut self) {
         self.0.videos.values().for_each(|v| v.release());
     }
+}
+
+fn save_jpg(pm: &Pixmap, path: &Path) -> Result<(), String> {
+    let err = |e: &dyn std::fmt::Display| format!("Écriture impossible ({}) : {e}", path.display());
+    let rgb: Vec<u8> = pm.data().chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+    let mut file = BufWriter::new(File::create(path).map_err(|e| err(&e))?);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 93)
+        .encode(&rgb, pm.width(), pm.height(), image::ExtendedColorType::Rgb8)
+        .map_err(|e| err(&e))?;
+    std::io::Write::flush(&mut file).map_err(|e| err(&e))
 }
 
 fn save_png(pm: &Pixmap, path: &Path) -> Result<(), String> {
