@@ -100,12 +100,17 @@ pub struct State {
 
 impl Item {
     /// Prend les derniers réglages et le dernier titre.
-    fn wear(&mut self, d: &super::dress::State) {
+    fn wear(&mut self, d: &super::dress::State, n: usize) {
         let want = (d.turn, self.title.clone());
         if self.worn.as_ref() == Some(&want) {
             return;
         }
         self.project = d.on(&self.bare, &self.title);
+        // Le fichier porte le titre qu'on a écrit.
+        if d.on && self.title != title_of(&self.clip.hook) {
+            let named = Clip { hook: self.title.clone(), ..self.clip.clone() };
+            Arc::make_mut(&mut self.project).name = shorts::name_of(&named, n);
+        }
         (self.worn, self.look) = (Some(want), fresh());
         let all = self.project.subtitles();
         // Quand le bandeau est en place, et que les premiers mots sont tous là.
@@ -314,7 +319,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     if let Step::Done(_, list) = &mut s.step
         && (calm || !typing)
     {
-        list.iter_mut().for_each(|i| i.wear(&app.dress));
+        list.iter_mut().enumerate().for_each(|(n, i)| i.wear(&app.dress, n + 1));
     }
     let (mut act, mut done, mut stop) = (None, false, false);
     let length = s.length;
@@ -596,7 +601,7 @@ fn play(app: &mut App, i: usize) {
 /// Ce qui vient d'être écrit compte, même si l'image n'a pas encore suivi.
 fn settle(app: &mut App) {
     if let Some(Step::Done(_, list)) = app.shorts.as_mut().map(|s| &mut s.step) {
-        list.iter_mut().for_each(|i| i.wear(&app.dress));
+        list.iter_mut().enumerate().for_each(|(n, i)| i.wear(&app.dress, n + 1));
     }
 }
 
@@ -771,6 +776,8 @@ mod tests {
             l[0].title = "Un autre titre".into();
         }
         assert!(said(&mut m.app, "Un autre titre") && !said(&mut m.app, "Le plus beau passage"));
+        let Step::Done(_, l) = &m.app.shorts.as_ref().unwrap().step else { panic!() };
+        assert_eq!(l[0].project.name, "Short 1 - Un autre titre");
         m.app.dress.switch(false);
         assert!(!said(&mut m.app, "Hery"));
     }
