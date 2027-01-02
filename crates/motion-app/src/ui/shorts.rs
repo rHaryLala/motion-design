@@ -44,6 +44,8 @@ struct Query {
     length: usize,
     /// À la voix seule, pour une langue que l'écoute n'écrit pas.
     ear: bool,
+    /// Ce qu'une IA a répondu, quand c'est elle qui choisit.
+    said: Option<Arc<str>>,
     script: Option<Arc<Script>>,
     parts: Vec<[f64; 2]>,
 }
@@ -54,7 +56,7 @@ impl Query {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        known && (self.of, self.length, self.ear) == (o.of, o.length, o.ear) && self.parts == o.parts
+        known && (self.of, self.length, self.ear, &self.said) == (o.of, o.length, o.ear, &o.said) && self.parts == o.parts
     }
 }
 
@@ -70,6 +72,12 @@ pub struct State {
     of: Option<Source>,
     length: usize,
     ear: bool,
+    /// Une IA en ligne choisit, et ce qu'elle a répondu.
+    ai: bool,
+    said: Option<Arc<str>>,
+    /// Ce qui n'allait pas dans sa réponse.
+    wrong: Option<String>,
+    copied: bool,
     /// Écouter et chercher sans attendre un clic.
     go: bool,
     asked: Option<Query>,
@@ -89,7 +97,7 @@ fn fresh() -> u64 {
 pub fn open(app: &mut App, of: Option<Source>, go: bool) {
     app.outside();
     app.play = None;
-    app.shorts = Some(State { of, length: 1, ear: false, go, asked: None, step: Step::Wait, playing: None });
+    app.shorts = Some(State { of, length: 1, ear: false, ai: false, said: None, wrong: None, copied: false, go, asked: None, step: Step::Wait, playing: None });
     app.dialog = Dialog::Shorts;
 }
 
@@ -137,6 +145,11 @@ pub fn hear(app: &mut App, m: Msg) {
             let Some(s) = app.shorts.as_mut().filter(|s| matches!(s.step, Step::Search(k) if k == key)) else { return };
             s.step = match r {
                 Ok(list) => Step::Done(key, list),
+                // On peut recoller tout de suite une autre réponse.
+                Err(e) if s.ai => {
+                    (s.said, s.asked, s.wrong) = (None, None, Some(e));
+                    Step::Wait
+                }
                 Err(e) => Step::Bad(e),
             };
         }
@@ -195,7 +208,11 @@ fn find(p: &Project, q: &Query) -> Result<Vec<Item>, String> {
     let list = match &q.script {
         Some(s) if !q.ear => {
             let here = p.script_times(q.of, s);
-            shorts::find(s, &a, secs, &|i| here[i].is_some())
+            let keep = |i: usize| here[i].is_some();
+            match &q.said {
+                Some(said) => shorts::answer(s, &a, said, &keep)?,
+                None => shorts::find(s, &a, secs, &keep),
+            }
         }
         _ => shorts::find_by_ear(&a, secs, &q.parts),
     };
@@ -219,6 +236,8 @@ enum Act {
     Open(usize),
     Export,
     Listen,
+    Ask,
+    Again,
 }
 
 pub fn show(app: &mut App, ctx: &Context) {
@@ -233,17 +252,19 @@ pub fn show(app: &mut App, ctx: &Context) {
         s.playing = None;
     }
     let script = of.and_then(|of| app.doc.project.whole_script(of)).cloned();
-    let query = of.map(|of| Query { of, length: s.length, ear: s.ear, script: script.clone().filter(|_| !s.ear), parts: app.doc.project.heard_parts(of) });
+    let query = of.map(|of| Query { of, length: s.length, ear: s.ear, said: s.said.clone().filter(|_| s.ai && !s.ear), script: script.clone().filter(|_| !s.ear), parts: app.doc.project.heard_parts(of) });
     let able = s.ear || script.is_some();
+    let by_ai = s.ai && !s.ear;
     let listening = app.listening.is_some();
     let stale = query.as_ref().is_some_and(|q| !s.asked.as_ref().is_some_and(|a| a.same(q)));
     app.shorts = Some(s);
-    if let Some(q) = query.filter(|_| able && stale) {
+    if let Some(q) = query.filter(|q| able && stale && (!by_ai || q.said.is_some())) {
         hush(app);
         search(app, q);
     }
     let Some(mut s) = app.shorts.take() else { return };
-    let (mut act, mut done) = (None, false);
+    let (mut act, mut done, mut stop) = (None, false, false);
+    let length = s.length;
     if s.go && !able && !listening {
         act = Some(Act::Listen);
     }
@@ -280,11 +301,18 @@ pub fn show(app: &mut App, ctx: &Context) {
             });
         });
         ui.add_space(6.0);
-        if s.ear {
+        if !s.ear {
+            let who = [(false, "Hetsika choisit, hors ligne"), (true, "Une IA en ligne choisit, d'après le sens")];
+            if segmented(ui, &mut s.ai, &who) {
+                (s.said, s.wrong, s.copied, s.asked, s.step) = (None, None, false, None, Step::Wait);
+                stop = true;
+            }
+            ui.add_space(6.0);
+        } else {
             ui.add(Label::new(weak("Hetsika ne sait pas encore écrire cette langue : il choisit d'après la voix et les silences. Écoute chaque passage avant de publier ; ces shorts n'ont pas de sous-titres.").size(12.0)).wrap());
         }
         // Toujours la même hauteur : la fenêtre ne saute pas quand la liste change.
-        let high = (tall - 190.0).clamp(150.0, 430.0);
+        let high = (tall - 224.0).clamp(150.0, 430.0);
         ui.allocate_ui(vec2(ui.available_width(), high), |ui| {
             ui.set_min_height(high);
             body(app, ui, &mut s, able, high, &mut act);
@@ -292,7 +320,15 @@ pub fn show(app: &mut App, ctx: &Context) {
         ui.add_space(8.0);
         foot(ui, &s, &mut act, &mut done);
     });
+    // L'IA a répondu pour une autre durée ou une autre voix : on lui redemande.
+    if s.said.is_some() && (s.length != length || s.of != of) {
+        (s.said, s.asked, s.copied, s.step) = (None, None, false, Step::Wait);
+        stop = true;
+    }
     app.shorts = Some(s);
+    if stop {
+        hush(app);
+    }
     match act {
         Some(Act::Play(i)) => play(app, i),
         Some(Act::Open(i)) => return edit(app, i),
@@ -300,6 +336,17 @@ pub fn show(app: &mut App, ctx: &Context) {
         Some(Act::Listen) => {
             if let Some(of) = app.shorts.as_ref().and_then(|s| s.of) {
                 app.write_words(of);
+            }
+        }
+        Some(Act::Ask) => {
+            if let Some(q) = ask(app) {
+                ctx.copy_text(q);
+            }
+        }
+        Some(Act::Again) => {
+            hush(app);
+            if let Some(s) = &mut app.shorts {
+                (s.said, s.asked, s.step) = (None, None, Step::Wait);
             }
         }
         None => {}
@@ -319,6 +366,9 @@ fn body(app: &mut App, ui: &mut Ui, s: &mut State, able: bool, high: f32, act: &
             *act = Some(Act::Listen);
         }
         return;
+    }
+    if s.ai && !s.ear && s.said.is_none() {
+        return steps(ui, s, act);
     }
     match &mut s.step {
         Step::Wait | Step::Search(_) => {
@@ -340,6 +390,76 @@ fn body(app: &mut App, ui: &mut Ui, s: &mut State, able: bool, high: f32, act: &
                 }
             });
         }
+    }
+}
+
+/// La demande pour l'IA, avec ce qui est encore dans la vidéo.
+fn ask(app: &mut App) -> Option<String> {
+    let s = app.shorts.as_mut()?;
+    let p = &app.doc.project;
+    let script = p.whole_script(s.of?)?;
+    let here = p.script_times(s.of?, script);
+    (s.copied, s.wrong) = (true, None);
+    Some(shorts::question(script, LENGTHS[s.length].0, &|i| here[i].is_some()))
+}
+
+const SITES: [(&str, &str); 3] = [("Claude", "https://claude.ai/new"), ("ChatGPT", "https://chatgpt.com/"), ("Gemini", "https://gemini.google.com/app")];
+
+/// Ouvre une page dans le navigateur.
+fn browse(url: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    r.is_ok()
+}
+
+/// Les trois gestes pour faire choisir une IA.
+fn steps(ui: &mut Ui, s: &mut State, act: &mut Option<Act>) {
+    let line = |ui: &mut Ui, n: usize, what: &str, add: &mut dyn FnMut(&mut Ui)| {
+        Frame::new().fill(CARD).corner_radius(10).inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(strong(n.to_string(), 18.0).color(LIME));
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.add(Label::new(what).wrap());
+                    ui.add_space(4.0);
+                    ui.horizontal(add);
+                });
+            });
+        });
+    };
+    let button = |ui: &mut Ui, s: &str| ui.add(Button::new(s).fill(HOVER).min_size(vec2(90.0, 30.0))).clicked();
+    line(ui, 1, "Copie le texte de la vidéo. La demande pour l'IA est déjà écrite dedans.", &mut |ui| {
+        if primary(ui, if s.copied { "Copier de nouveau" } else { "Copier le texte" }, 30.0).clicked() {
+            *act = Some(Act::Ask);
+        }
+        if s.copied {
+            ui.label(RichText::new("Copié").color(LIME));
+        }
+    });
+    line(ui, 2, "Ouvre l'IA de ton choix, colle le texte et envoie. Puis copie sa réponse.", &mut |ui| {
+        for (name, url) in SITES {
+            if button(ui, name) && !browse(url) {
+                s.wrong = Some(format!("Le navigateur ne s'ouvre pas. Va toi-même sur {url}"));
+            }
+        }
+    });
+    line(ui, 3, "Reviens ici et colle sa réponse : tes shorts se préparent.", &mut |ui| {
+        if button(ui, "Coller la réponse") {
+            ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+        }
+    });
+    if let Some(e) = &s.wrong {
+        ui.add(Label::new(RichText::new(e.as_str()).color(REC)).wrap());
+    }
+    ui.add(Label::new(weak("Il faut Internet et un compte chez cette IA. Elle reçoit seulement le texte que tu colles, jamais ta vidéo ni ton son.").size(12.0)).wrap());
+    let pasted = ui.input(|i| i.events.iter().find_map(|e| if let Event::Paste(t) = e { Some(t.clone()) } else { None }));
+    if let Some(t) = pasted {
+        (s.said, s.wrong, s.asked, s.step) = (Some(t.into()), None, None, Step::Wait);
     }
 }
 
@@ -376,7 +496,7 @@ fn row(app: &mut App, ui: &mut Ui, key: u64, i: usize, item: &mut Item, playing:
                 let dot = if why.is_empty() { "" } else { "  ·  " };
                 ui.add(Label::new(weak(format!("{}  ·  à {}{dot}{why}", span(c.secs()), clock(c.from))).size(12.0)).truncate());
                 // La suite, pour juger sans écouter.
-                let rest = c.text.strip_prefix(c.hook.as_str()).unwrap_or("").trim();
+                let rest = c.text.strip_prefix(c.hook.as_str()).unwrap_or(&c.text).trim();
                 if !rest.is_empty() {
                     let mut job = text::LayoutJob::single_section(rest.into(), TextFormat::simple(FontId::proportional(12.5), TEXT.gamma_multiply(0.75)));
                     (job.wrap.max_width, job.wrap.max_rows) = (ui.available_width(), 2);
@@ -410,9 +530,12 @@ fn foot(ui: &mut Ui, s: &State, act: &mut Option<Act>, done: &mut bool) {
                 *act = Some(Act::Export);
             }
         }
+        if s.ai && !s.ear && s.said.is_some() && ui.add(Button::new("Redemander").min_size(vec2(0.0, 36.0))).on_hover_text("Revenir aux trois étapes, pour coller une autre réponse").clicked() {
+            *act = Some(Act::Again);
+        }
         *done |= ui.add(Button::new("Fermer").min_size(vec2(0.0, 36.0))).clicked();
         if let Step::Done(..) = &s.step {
-            ui.label(weak("Le choix est automatique : relis avant de publier.").size(12.0));
+            ui.label(weak("Écoute-les en entier avant de publier.").size(12.0));
         }
     });
 }
@@ -557,6 +680,34 @@ mod tests {
         assert!(m.app.listening.is_none() && m.app.dialog == Dialog::Shorts);
         close(&mut m.app);
         assert!(m.app.shorts.is_none());
+    }
+
+    #[test]
+    fn an_ai_can_choose_instead() {
+        let mut m = Monkey::new(9);
+        begin(&mut m.app, "Culte".into(), Long::Voice(talk()));
+        wait(&mut m, |a| found(a) > 0);
+        m.app.shorts.as_mut().unwrap().ai = true;
+        m.app.shorts.as_mut().unwrap().step = Step::Wait;
+        (0..3).for_each(|_| m.show(vec![], Modifiers::NONE));
+        // Rien ne se cherche tant qu'elle n'a pas répondu.
+        assert!(found(&m.app) == 0 && matches!(m.app.shorts.as_ref().unwrap().step, Step::Wait));
+        let q = ask(&mut m.app).unwrap();
+        let n: Vec<&str> = q.lines().filter_map(|l| Some(l.strip_prefix('[')?.split_once(']')?.0)).collect();
+        assert!(n.len() > 3, "{q}");
+        // Une mauvaise réponse se dit, et on peut recoller.
+        let before = m.app.doc.project.clone();
+        for bad in [q.as_str(), "Désolé, je ne peux pas."] {
+            m.show(vec![Event::Paste(bad.into())], Modifiers::NONE);
+            wait(&mut m, |a| a.shorts.as_ref().unwrap().wrong.is_some());
+            assert!(m.app.shorts.as_ref().unwrap().said.is_none());
+        }
+        m.show(vec![Event::Paste(format!("1. **{}-{}** | Le plus beau passage", n[1], n[2]))], Modifiers::NONE);
+        wait(&mut m, |a| found(a) > 0);
+        assert_eq!(m.app.doc.project, before);
+        let Step::Done(_, l) = &m.app.shorts.as_ref().unwrap().step else { panic!() };
+        assert!(l.len() == 1 && l[0].clip.hook == "Le plus beau passage" && l[0].project.captions.is_some());
+        assert_eq!(l[0].project.name, "Short 1 - Le plus beau passage");
     }
 
     #[test]

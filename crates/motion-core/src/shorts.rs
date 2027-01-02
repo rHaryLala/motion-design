@@ -19,6 +19,8 @@ pub enum Why {
     Loud,
     Hush,
     Room,
+    /// Une IA l'a choisi, d'après le sens.
+    Sense,
 }
 
 impl Why {
@@ -32,6 +34,7 @@ impl Why {
             Why::Loud => "la voix s'élève",
             Why::Hush => "suivi d'un silence",
             Why::Room => "la salle répond",
+            Why::Sense => "choisi par l'IA",
         }
     }
 }
@@ -130,6 +133,8 @@ fn among(list: &str, w: &str) -> bool {
 /// Une phrase, ou un souffle de parole quand on n'a pas de texte.
 #[derive(Clone, Debug, Default)]
 struct Line {
+    /// Le rang de son premier mot : il ne change pas quand on retire un autre passage.
+    at: usize,
     from: f64,
     to: f64,
     text: String,
@@ -176,7 +181,7 @@ fn lines(s: &Script, keep: &dyn Fn(usize) -> bool) -> Vec<Line> {
             if now.as_ref().is_some_and(|l| l.whole || l.after > 0.7 && new || l.after > LOST || l.after > 0.0 && l.text.split(' ').count() > ENDLESS) {
                 close(&mut now, false);
             }
-            let l = now.get_or_insert_with(|| Line { from: b.from, ..Line::default() });
+            let l = now.get_or_insert_with(|| Line { at: i, from: b.from, ..Line::default() });
             if l.after > 0.0 {
                 l.cuts.extend(shorten(l.to, b.from, PAUSE).filter(|_| !l.room));
                 (l.after, l.room) = (0.0, false);
@@ -451,6 +456,95 @@ pub fn find_by_ear(a: &Audio, secs: [f64; 2], parts: &[[f64; 2]]) -> Vec<Clip> {
     choose(breaths(a, &db, parts), &db, secs, PAUSE_BLIND)
 }
 
+/// Par quoi commence la demande : elle se reconnaît si on la recolle à la place de la réponse.
+const ASK: &str = "Voici ce qui est dit dans une vidéo, phrase par phrase.";
+/// Le plus long passage qu'on accepte d'une IA, en secondes.
+const LONGEST: f64 = 180.0;
+
+/// La demande à donner à une IA : ce qui est dit, phrase par phrase avec un numéro, et comment répondre.
+pub fn question(s: &Script, secs: [f64; 2], keep: &dyn Fn(usize) -> bool) -> String {
+    let all = lines(s, keep);
+    let spoken: f64 = all.iter().map(|l| l.to - l.from).sum();
+    let many = ((spoken / EACH).round() as usize).clamp(FEW, MANY);
+    let mut out = format!(
+        "{ASK} Le numéro de la phrase est entre crochets, puis le moment où elle commence.\n\n\
+         Choisis jusqu'à {many} passages qui feraient les meilleures vidéos courtes pour les réseaux sociaux. Chaque passage :\n\
+         - est une suite de phrases sans trou, de {} à {} secondes environ ;\n\
+         - se comprend seul, sans rien savoir du reste ;\n\
+         - commence par une phrase qui donne envie d'écouter ;\n\
+         - porte une idée complète et finit sur une vraie fin : une question garde sa réponse, un récit sa conclusion ;\n\
+         - respecte ce que la personne veut dire : ne prends pas une phrase qui dirait autre chose hors de son contexte.\n\
+         Évite les annonces, les salutations et les consignes à la salle. Mieux vaut peu de bons passages que beaucoup de moyens. \
+         Le texte a été écrit par un logiciel qui écoute : quelques mots peuvent être faux.\n\n\
+         Réponds seulement avec une ligne par passage, le meilleur d'abord, sous cette forme : numéro de la première phrase, tiret, \
+         numéro de la dernière phrase, barre verticale, titre court dans la langue de la vidéo. Par exemple :\n\
+         120-164 | Tu n'es jamais seul\n\nLe texte :\n",
+        secs[0], secs[1]
+    );
+    for l in &all {
+        let t = l.from as u32;
+        out += &format!("[{}] ({}:{:02}) {}\n", l.at, t / 60, t % 60, l.text);
+    }
+    out
+}
+
+/// « 12-18 | Titre », avec ce que les IA mettent autour : puces, gras, tableau, crochets, heure.
+fn told(row: &str) -> Option<(usize, usize, String)> {
+    let row = row.replace(['*', '`', '[', ']', '#'], "");
+    let row = row.trim_start_matches(|c: char| !c.is_ascii_digit());
+    // « 1. 12-18 | … » : le premier nombre ne fait que compter.
+    let row = match row.split_once(['.', ')']) {
+        Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest.trim_start_matches(|c: char| !c.is_ascii_digit()),
+        _ => row,
+    };
+    let (span, title) = row.split_once('|')?;
+    let span = span.to_lowercase().replace('à', "-").replace(['–', '—', '−', '‑'], "-");
+    let (a, b) = match span.split_once('-') {
+        Some((a, b)) => (a.trim().parse().ok()?, b.trim().parse().ok()?),
+        None => (span.trim().parse().ok()?, span.trim().parse().ok()?),
+    };
+    let title = title.split('|').map(str::trim).find(|t| !t.is_empty()).unwrap_or("");
+    Some((a, b, title.trim_matches(|c: char| c.is_whitespace() || "\"“”«»".contains(c)).chars().take(90).collect()))
+}
+
+/// Les passages qu'une IA a choisis, d'après sa réponse à `question`.
+pub fn answer(s: &Script, a: &Audio, said: &str, keep: &dyn Fn(usize) -> bool) -> Result<Vec<Clip>, String> {
+    if said.contains(ASK) {
+        return Err("C'est le texte à envoyer à l'IA, pas sa réponse. Colle-le chez elle, puis copie ce qu'elle répond.".into());
+    }
+    let mut all = lines(s, keep);
+    weigh(&mut all, &levels(a));
+    let rows: Vec<_> = said.lines().filter_map(told).collect();
+    if rows.is_empty() {
+        return Err("Je ne trouve pas de passage dans ce texte. Copie toute la réponse de l'IA, puis colle-la ici.".into());
+    }
+    let mut out: Vec<Clip> = Vec::new();
+    for (from, to, title) in rows {
+        let find = |n: usize| all.iter().position(|l| l.at == n);
+        let (Some(i), Some(j)) = (find(from), find(to)) else { continue };
+        // Deux morceaux que le montage a séparés ne se suivent plus.
+        if j < i || all[i..j].iter().any(|l| l.last) {
+            continue;
+        }
+        let mut c = clip(&all, (i, j), 0.0, PAUSE);
+        if c.secs() > LONGEST || out.iter().any(|o| (o.from, o.to) == (c.from, c.to)) {
+            continue;
+        }
+        if !title.is_empty() {
+            c.hook = title;
+        }
+        c.why = vec![Why::Sense];
+        out.push(c);
+        if out.len() == MANY {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return Err("Les passages de cette réponse ne vont pas avec cette vidéo. Copie le texte de nouveau et refais la demande.".into());
+    }
+    Ok(out)
+}
+
 impl Project {
     /// Le short que devient ce passage : un projet vertical à part, qui montre le même fichier.
     pub fn short(&self, of: Source, c: &Clip, name: &str) -> Option<Project> {
@@ -723,6 +817,38 @@ mod tests {
             assert!((back.duration() - q.duration()).abs() < 1e-6 && back.subtitles().len() == q.subtitles().len());
         }
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn an_ai_chooses_by_number() {
+        let (s, a) = speech("Bonjour à tous. Pourquoi as-tu peur ? | Dieu est là. Il ne dort pas. Merci.");
+        let q = question(&s, LENGTHS[0].0, ALL);
+        assert!(q.contains("[3] (0:01) pourquoi as-tu peur ?") && q.contains("15 à 30 secondes") && !q.contains("  "), "{q}");
+        let n: Vec<usize> = q.lines().filter_map(|l| l.strip_prefix('[')?.split_once(']')?.0.parse().ok()).collect();
+        assert_eq!(n.len(), 5, "{q}");
+        let row = format!("{}-{}", n[1], n[3]);
+        for said in [
+            format!("{row} | N'aie pas peur"),
+            format!("Voici 3 passages de 15 à 30 secondes :\n\n1. **{row}** | « N'aie pas peur »\n\nBonne vidéo !"),
+            format!("| Phrases | Titre |\n|---|---|\n| [{}] – [{}] | N'aie pas peur |", n[1], n[3]),
+            format!("- {} à {} | N'aie pas peur | 20 s\n{row} | Le même\n900-950 | Ailleurs", n[1], n[3]),
+        ] {
+            let c = answer(&s, &a, &said, ALL).unwrap();
+            assert_eq!(c.len(), 1, "{said}");
+            assert_eq!((c[0].hook.as_str(), c[0].why.as_slice()), ("N'aie pas peur", &[Why::Sense][..]), "{said}");
+            assert!(c[0].text.starts_with("pourquoi") && c[0].text.ends_with("dort pas.") && c[0].cuts.len() == 1, "{:?}", c[0]);
+        }
+        // Une seule phrase, et l'ordre de l'IA.
+        let c = answer(&s, &a, &format!("{0}-{0} | B\n{1} | A", n[3], n[1]), ALL).unwrap();
+        assert!(c.len() == 2 && c[0].hook == "B" && c[1].hook == "A");
+        for bad in ["", "Je ne peux pas.", "Entre 15 et 30 secondes | oui", "18-12 | à l'envers", "99999999999999999999999-3 | trop", &q] {
+            assert!(answer(&s, &a, bad, ALL).is_err(), "{bad}");
+        }
+        // Retirer un passage ne change pas le numéro des autres, et rien n'enjambe le trou.
+        let (gone, end) = (n[2], n[3]);
+        let keep = |i: usize| !(gone..end).contains(&i);
+        assert!(answer(&s, &a, &format!("{row} | X"), &keep).is_err());
+        assert_eq!(answer(&s, &a, &format!("{0}-{0} | X", n[3]), &keep).unwrap()[0].text, "il ne dort pas.");
     }
 
     #[test]

@@ -24,7 +24,7 @@ const HINTS: [&str; 39] = [
     "« Format », en haut, refait la mise en page pour YouTube, TikTok ou un carré, et chaque format garde ses retouches. À l'export, coche ceux que tu veux : ils sortent tous d'un coup.",
     "Un lower third ou une intro qui te plaît : choisis ses calques, clic droit, « Garder comme modèle ». Il est là pour tous tes projets, et « Partager » le donne à ton équipe.",
     "« Montage automatique », sur l'accueil : dépose tes vidéos et ta musique, écris un titre. Hetsika coupe sur les temps, et tout se modifie ensuite dans la timeline.",
-    "« Shorts automatiques », sur l'accueil : choisis une longue vidéo, une prédication par exemple. Hetsika propose ses passages les plus forts en vidéos verticales sous-titrées. Écoute-les avant de publier.",
+    "« Shorts automatiques », sur l'accueil : choisis une longue vidéo, une prédication par exemple. Hetsika propose ses passages les plus forts en vidéos verticales sous-titrées. Une IA en ligne peut aussi choisir, d'après le sens. Écoute-les avant de publier.",
     "« Titre dans le décor » : glisse cet effet sur un titre posé sur une vidéo. Il passe derrière les immeubles, les arbres ou une personne.",
     "Un clic sur un modèle dans la timeline choisit tous ses calques, et Suppr les enlève tous. Pour un seul, clique-le dans l'image, ou Alt+clic.",
     "Double-clique sur un texte pour l'écrire.",

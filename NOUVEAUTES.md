@@ -2,6 +2,11 @@
 
 Le texte sous un numéro devient celui de la version publiée. Hetsika en montre le début quand il se met à jour.
 
+## 1.22.0
+
+- « Shorts automatiques » : une IA en ligne peut maintenant choisir les passages d'après le sens. Hetsika prépare le texte et la demande, tu les colles dans Claude, ChatGPT ou Gemini, tu recolles la réponse, et les shorts se préparent avec leurs titres
+- L'IA reçoit seulement le texte que tu colles, jamais ta vidéo ni ton son. Sans Internet, Hetsika choisit tout seul comme avant
+
 ## 1.21.0
 
 - « Shorts automatiques », sur l'accueil : choisis une longue vidéo, une prédication par exemple. Hetsika écoute tout, cherche les phrases qui marquent, et propose plusieurs vidéos verticales : cadrées sur la personne, sans longs silences, voix améliorée, avec les sous-titres « Mots empilés »
